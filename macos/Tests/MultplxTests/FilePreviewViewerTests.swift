@@ -227,43 +227,6 @@ struct FilePreviewViewerTests {
         }
     }
 
-    /// Exercise the receipt recognizer's public admission callback directly.
-    /// The tracker takes the release synchronously, without asking AppKit to
-    /// arbitrate a second gesture for an invisible window.
-    @discardableResult
-    private func admitPress<Content: View>(at start: CGPoint, draggingTo end: CGPoint? = nil,
-                                           text: NSTextView, in view: HostedView<Content>) throws -> NSGestureRecognizer {
-        let recognizer = try #require(text.gestureRecognizers.first {
-            $0.delaysPrimaryMouseButtonEvents && $0.delegate === $0 && $0.target == nil && $0.action == nil
-        })
-        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
-            try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)) === text)
-            let event = try #require(NSEvent.mouseEvent(
-                with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
-            try #require(event.window === view.window)
-            return event
-        }
-        let down = try mouse(.leftMouseDown, start)
-        let drag = try end.map { try mouse(.leftMouseDragged, $0) }
-        let up = try mouse(.leftMouseUp, end ?? start)
-        var admitted = false
-        var received: NSEvent?
-        view.window.sendClick(down: down, drag: drag, up: up, pointerOnly: true) { event in
-            guard event === down else { return }
-            admitted = recognizer.delegate?.gestureRecognizer?(
-                recognizer, shouldAttemptToRecognizeWith: event) == true
-            received = view.window.nextEvent(matching: .leftMouseUp, until: .distantPast,
-                                             inMode: .eventTracking, dequeue: true)
-        }
-        try #require(admitted && received === up)
-        let route = view.window.lastMessageRoute
-        try #require(route.contains("tracked-up") && route.contains("routed-up"))
-        try #require(route.contains("routed-drag") == (drag != nil))
-        return recognizer
-    }
-
     private enum ReceiptInteraction {
         case selection, adjacentRelease, shortDrag, admittedClick, trackedShortDrag
         case open(String, fromLeft: CGFloat? = nil, folder: String)
@@ -293,119 +256,70 @@ struct FilePreviewViewerTests {
         try await exercise(.detached)
     }
 
+    @MainActor private final class ReceiptLifetime {
+        weak var detachedText: NSTextView?
+    }
+
     private func exercise(_ interaction: ReceiptInteraction, line: Int = #line) async throws {
-        weak var releasedText: NSTextView?
+        let lifetime = ReceiptLifetime()
         try await PromptTrackingLoop().run {
-            let previews = FilePreviewNavigation()
-            let receipt = FilePreviewReceipt(text: """
-            ✅ [Overview](file:///tmp/First/Notes.txt)
-            Report [Other](sandbox:/tmp/Second/Notes.txt)
-            Again [Repeat](file:///tmp/First/Notes.txt)
-            [Left](file:///tmp/First/Notes.txt)[Right](sandbox:/tmp/Second/Notes.txt)
-            """)
-            #expect(receipt.actions.count == 2)
-            let view = HostedView(receipt.filePreviewLinks(for: AgentFixture.target("leaf"))
-                .environment(previews)
-                .environment(\.accessibilityEnabled, true), width: 480, height: 180)
-            defer { view.close() }
+            try await runReceipt(interaction, line: line, lifetime: lifetime)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while lifetime.detachedText != nil {
+            try #require(ContinuousClock.now < deadline, "Discarded receipt text view was not released")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func runReceipt(_ interaction: ReceiptInteraction, line: Int, lifetime: ReceiptLifetime) async throws {
+        let previews = FilePreviewNavigation()
+        let receipt = FilePreviewReceipt(text: """
+        ✅ [Overview](file:///tmp/First/Notes.txt)
+        Report [Other](sandbox:/tmp/Second/Notes.txt)
+        Again [Repeat](file:///tmp/First/Notes.txt)
+        [Left](file:///tmp/First/Notes.txt)[Right](sandbox:/tmp/Second/Notes.txt)
+        """)
+        #expect(receipt.actions.count == 2)
+        let view = HostedView(receipt.filePreviewLinks(for: AgentFixture.target("leaf"))
+            .environment(previews)
+            .environment(\.accessibilityEnabled, true), width: 480, height: 180)
+        defer { view.close() }
+        let fixture = try ReceiptFixture(view: view, previews: previews, interaction: interaction, line: line)
+        try await fixture.run(lifetime)
+    }
+
+    @MainActor private final class ReceiptFixture<Content: View> {
+        let view: HostedView<Content>
+        let previews: FilePreviewNavigation
+        let interaction: ReceiptInteraction
+        let line: Int
+        let text: NSTextView
+        let layout: NSLayoutManager
+        let container: NSTextContainer
+
+        init(view: HostedView<Content>, previews: FilePreviewNavigation,
+             interaction: ReceiptInteraction, line: Int) throws {
             let text = try #require(view.views(NSTextView.self).first)
-            let layout = try #require(text.layoutManager)
-            let container = try #require(text.textContainer)
+            self.view = view
+            self.previews = previews
+            self.interaction = interaction
+            self.line = line
+            self.text = text
+            layout = try #require(text.layoutManager)
+            container = try #require(text.textContainer)
             view.window.simulatesKeyWindow = true
             try #require(view.window.isKeyWindow && !view.window.canBecomeKey)
+        }
 
-            // AppKit can finish a release on the next turn even when the current
-            // selection or document already matches an immediate assertion.
-            @MainActor final class Turn { var finished = false }
-            @MainActor func finishDispatch() async throws {
-                let turn = Turn()
-                RunLoop.main.perform(inModes: [.default]) {
-                    MainActor.assumeIsolated { turn.finished = true }
-                }
-                try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
-            }
-
-            @MainActor func click(_ position: CGPoint, releasingAt release: CGPoint? = nil) async throws {
-                try view.clickMessage(position, releasingAt: release)
-                try await finishDispatch()
-            }
-
-            @MainActor func drag(from start: CGPoint, to end: CGPoint) async throws {
-                try view.drag(from: start, to: end)
-                try await finishDispatch()
-            }
-
-            @MainActor func point(_ label: String, fromLeft offset: CGFloat? = nil,
-                                  selectedOnly: Bool = false) throws -> CGPoint {
-                view.host.layoutSubtreeIfNeeded()
-                layout.ensureLayout(for: container)
-                let labelRange = (text.string as NSString).range(of: label)
-                try #require(labelRange.location != NSNotFound)
-                let range = selectedOnly ? NSIntersectionRange(labelRange, text.selectedRange()) : labelRange
-                try #require(range.length > 0)
-                let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-                let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
-                let origin = text.textContainerOrigin
-                let x = offset.map { rect.minX + $0 } ?? rect.midX
-                let position = CGPoint(x: x, y: rect.midY)
-                let hit = layout.glyphIndex(for: position, in: container)
-                try #require(hit < layout.numberOfGlyphs)
-                let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: hit, length: 1), in: container)
-                try #require(glyphRect.contains(position))
-                let character = layout.characterIndexForGlyph(at: hit)
-                if let offset {
-                    // Test the last glyph on the left and the first on the right.
-                    try #require(character == range.location + (offset < 0 ? -1 : 0))
-                } else {
-                    try #require(NSLocationInRange(character, range), "Missed the glyphs of \(label)")
-                }
-                let local = CGPoint(x: x + origin.x, y: rect.midY + origin.y)
-                try #require(text.visibleRect.contains(local))
-                try #require(view.host.hitTest(text.convert(local, to: view.host.superview)) === text)
-                return text.convert(local, to: view.host)
-            }
-
-            @MainActor func trackedClick(_ point: CGPoint, draggingTo drag: CGPoint? = nil,
-                                         releasingAt release: CGPoint? = nil, line: Int = #line) throws {
-                let tracker = ReceiptTracker(target: nil, action: nil)
-                text.addGestureRecognizer(tracker)
-                defer { text.removeGestureRecognizer(tracker) }
-                try view.clickMessage(point, draggingTo: drag, releasingAt: release)
-                // AppKit may track the release before the helper sees mouse-down.
-                let route = view.window.lastMessageRoute
-                try #require(route.contains("tracked-up") && route.contains("routed-up"),
-                             "Missing synchronous release at \(line) \(route)")
-            }
-
-            @MainActor func expectDocument(_ folder: String) async throws {
-                try await view.wait(for: "receipt \(interaction)", line: line) { previews.current != nil }
-                #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(interaction)")
-                #expect(!previews.canGoBack, "Repeated activation for \(interaction)")
-            }
-
+        func run(_ lifetime: ReceiptLifetime) async throws {
             try #require(view.window.makeFirstResponder(text))
             try await finishDispatch()
             let start = try point("Overview")
             let end = try point("Other")
             switch interaction {
             case .selection:
-                let first = (text.string as NSString).range(of: "Overview")
-                try #require(first.location != NSNotFound)
-                text.setSelectedRange(NSRange(location: first.location, length: 0))
-                text.moveRightAndModifySelection(nil)
-                #expect(text.selectedRange() == NSRange(location: first.location, length: 1))
-                #expect(!previews.isPresented)
-                try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
-                #expect(!previews.isPresented)
-                text.setSelectedRange(.init(location: 0, length: 0))
-                try await drag(from: start, to: end)
-                try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
-                #expect(!previews.isPresented)
-
-                // A click on selected text can move slightly without becoming a drag.
-                let press = try point("Other", selectedOnly: true)
-                try await click(press, releasingAt: CGPoint(x: press.x + 1, y: press.y))
-                try await expectDocument("Second")
+                try await checkSelection(from: start, to: end)
 
             case .adjacentRelease:
                 let left = try point("Right", fromLeft: -1)
@@ -418,22 +332,12 @@ struct FilePreviewViewerTests {
 
             case .admittedClick:
                 // A positive control for the same delegate and release path.
-                try admitPress(at: end, text: text, in: view)
+                try admitPress(at: end)
                 try await finishDispatch()
                 try await expectDocument("Second")
 
             case .trackedShortDrag:
-                let moved = CGPoint(x: start.x + 1, y: start.y)
-                // A manually admitted press bypasses AppKit's mouse-down dispatch.
-                // Keep both presses on the same recognizer and delivery path.
-                // The native selection and first click run together in .selection.
-                let dragRecognizer = try admitPress(at: start, draggingTo: moved, text: text, in: view)
-                try await finishDispatch()
-                #expect(!previews.isPresented)
-                let clickRecognizer = try admitPress(at: end, text: text, in: view)
-                try #require(clickRecognizer === dragRecognizer)
-                try await finishDispatch()
-                try await expectDocument("Second")
+                try await checkTrackedShortDrag(from: start, to: end)
 
             case let .open(label, offset, folder):
                 try await click(point(label, fromLeft: offset))
@@ -445,13 +349,7 @@ struct FilePreviewViewerTests {
                 try await expectDocument("Second")
 
             case .trackedCancellation:
-                let left = try point("Right", fromLeft: -1)
-                try trackedClick(left, releasingAt: point("Right", fromLeft: 1))
-                try await finishDispatch()
-                #expect(!previews.isPresented)
-                try trackedClick(start, draggingTo: end)
-                try await finishDispatch()
-                #expect(!previews.isPresented)
+                try await checkTrackedCancellation(from: start, to: end)
 
             case .lostFocus:
                 try trackedClick(end)
@@ -460,24 +358,173 @@ struct FilePreviewViewerTests {
                 #expect(!previews.isPresented)
 
             case .superseded:
-                // This pair deliberately shares one turn to supersede the queued release.
-                try trackedClick(end)
-                try view.clickMessage(start)
-                try await finishDispatch()
-                try await expectDocument("First")
+                try await checkSupersession(from: end, to: start)
 
             case .detached:
                 try trackedClick(end)
-                releasedText = text
+                lifetime.detachedText = text
                 view.window.contentView = nil
                 try await finishDispatch()
                 #expect(!previews.isPresented)
             }
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while releasedText != nil {
-            try #require(ContinuousClock.now < deadline, "Discarded receipt text view was not released")
-            try await Task.sleep(for: .milliseconds(10))
+
+        private func checkSelection(from start: CGPoint, to end: CGPoint) async throws {
+            let first = (text.string as NSString).range(of: "Overview")
+            try #require(first.location != NSNotFound)
+            text.setSelectedRange(NSRange(location: first.location, length: 0))
+            text.moveRightAndModifySelection(nil)
+            #expect(text.selectedRange() == NSRange(location: first.location, length: 1))
+            #expect(!previews.isPresented)
+            try await click(CGPoint(x: view.host.bounds.maxX - 16, y: end.y))
+            #expect(!previews.isPresented)
+            text.setSelectedRange(.init(location: 0, length: 0))
+            try await drag(from: start, to: end)
+            try await view.wait(for: "selection across receipt links") { text.selectedRange().length > 1 }
+            #expect(!previews.isPresented)
+
+            // A click on selected text can move slightly without becoming a drag.
+            let press = try point("Other", selectedOnly: true)
+            try await click(press, releasingAt: CGPoint(x: press.x + 1, y: press.y))
+            try await expectDocument("Second")
+        }
+
+        private func checkTrackedShortDrag(from start: CGPoint, to end: CGPoint) async throws {
+            let moved = CGPoint(x: start.x + 1, y: start.y)
+            // A manually admitted press bypasses AppKit's mouse-down dispatch.
+            // Keep both presses on the same recognizer and delivery path.
+            // The native selection and first click run together in .selection.
+            let dragRecognizer = try admitPress(at: start, draggingTo: moved)
+            try await finishDispatch()
+            #expect(!previews.isPresented)
+            let clickRecognizer = try admitPress(at: end)
+            try #require(clickRecognizer === dragRecognizer)
+            try await finishDispatch()
+            try await expectDocument("Second")
+        }
+
+        private func checkTrackedCancellation(from start: CGPoint, to end: CGPoint) async throws {
+            let left = try point("Right", fromLeft: -1)
+            try trackedClick(left, releasingAt: point("Right", fromLeft: 1))
+            try await finishDispatch()
+            #expect(!previews.isPresented)
+            try trackedClick(start, draggingTo: end)
+            try await finishDispatch()
+            #expect(!previews.isPresented)
+        }
+
+        private func checkSupersession(from first: CGPoint, to second: CGPoint) async throws {
+            // This pair deliberately shares one turn to supersede the queued release.
+            try trackedClick(first)
+            try view.clickMessage(second)
+            try await finishDispatch()
+            try await expectDocument("First")
+        }
+
+        // AppKit can finish a release on the next turn even when the current
+        // selection or document already matches an immediate assertion.
+        @MainActor private final class Turn { var finished = false }
+
+        private func finishDispatch() async throws {
+            let turn = Turn()
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { turn.finished = true }
+            }
+            try await view.wait(for: "end of receipt mouse tracking") { turn.finished }
+        }
+
+        private func click(_ position: CGPoint, releasingAt release: CGPoint? = nil) async throws {
+            try view.clickMessage(position, releasingAt: release)
+            try await finishDispatch()
+        }
+
+        private func drag(from start: CGPoint, to end: CGPoint) async throws {
+            try view.drag(from: start, to: end)
+            try await finishDispatch()
+        }
+
+        private func point(_ label: String, fromLeft offset: CGFloat? = nil,
+                           selectedOnly: Bool = false) throws -> CGPoint {
+            view.host.layoutSubtreeIfNeeded()
+            layout.ensureLayout(for: container)
+            let labelRange = (text.string as NSString).range(of: label)
+            try #require(labelRange.location != NSNotFound)
+            let range = selectedOnly ? NSIntersectionRange(labelRange, text.selectedRange()) : labelRange
+            try #require(range.length > 0)
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            let origin = text.textContainerOrigin
+            let x = offset.map { rect.minX + $0 } ?? rect.midX
+            let position = CGPoint(x: x, y: rect.midY)
+            let hit = layout.glyphIndex(for: position, in: container)
+            try #require(hit < layout.numberOfGlyphs)
+            let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: hit, length: 1), in: container)
+            try #require(glyphRect.contains(position))
+            let character = layout.characterIndexForGlyph(at: hit)
+            if let offset {
+                // Test the last glyph on the left and the first on the right.
+                try #require(character == range.location + (offset < 0 ? -1 : 0))
+            } else {
+                try #require(NSLocationInRange(character, range), "Missed the glyphs of \(label)")
+            }
+            let local = CGPoint(x: x + origin.x, y: rect.midY + origin.y)
+            try #require(text.visibleRect.contains(local))
+            try #require(view.host.hitTest(text.convert(local, to: view.host.superview)) === text)
+            return text.convert(local, to: view.host)
+        }
+
+        private func trackedClick(_ point: CGPoint, draggingTo drag: CGPoint? = nil,
+                                  releasingAt release: CGPoint? = nil, line: Int = #line) throws {
+            let tracker = ReceiptTracker(target: nil, action: nil)
+            text.addGestureRecognizer(tracker)
+            defer { text.removeGestureRecognizer(tracker) }
+            try view.clickMessage(point, draggingTo: drag, releasingAt: release)
+            // AppKit may track the release before the helper sees mouse-down.
+            let route = view.window.lastMessageRoute
+            try #require(route.contains("tracked-up") && route.contains("routed-up"),
+                         "Missing synchronous release at \(line) \(route)")
+        }
+
+        private func expectDocument(_ folder: String) async throws {
+            try await view.wait(for: "receipt \(interaction)", line: line) { previews.current != nil }
+            #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt", "\(interaction)")
+            #expect(!previews.canGoBack, "Repeated activation for \(interaction)")
+        }
+
+        /// Exercise the receipt recognizer's public admission callback directly.
+        /// The tracker takes the release synchronously, without asking AppKit to
+        /// arbitrate a second gesture for an invisible window.
+        @discardableResult
+        private func admitPress(at start: CGPoint, draggingTo end: CGPoint? = nil) throws -> NSGestureRecognizer {
+            let recognizer = try #require(text.gestureRecognizers.first {
+                $0.delaysPrimaryMouseButtonEvents && $0.delegate === $0 && $0.target == nil && $0.action == nil
+            })
+            func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+                try #require(view.host.hitTest(view.host.convert(point, to: view.host.superview)) === text)
+                let event = try #require(NSEvent.mouseEvent(
+                    with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+                try #require(event.window === view.window)
+                return event
+            }
+            let down = try mouse(.leftMouseDown, start)
+            let drag = try end.map { try mouse(.leftMouseDragged, $0) }
+            let up = try mouse(.leftMouseUp, end ?? start)
+            var admitted = false
+            var received: NSEvent?
+            view.window.sendClick(down: down, drag: drag, up: up, pointerOnly: true) { event in
+                guard event === down else { return }
+                admitted = recognizer.delegate?.gestureRecognizer?(
+                    recognizer, shouldAttemptToRecognizeWith: event) == true
+                received = view.window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                                 inMode: .eventTracking, dequeue: true)
+            }
+            try #require(admitted && received === up)
+            let route = view.window.lastMessageRoute
+            try #require(route.contains("tracked-up") && route.contains("routed-up"))
+            try #require(route.contains("routed-drag") == (drag != nil))
+            return recognizer
         }
     }
 
