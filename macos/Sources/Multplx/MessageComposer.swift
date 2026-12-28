@@ -800,7 +800,7 @@ private struct DraftChipLabel<Icon: View>: View {
 /// the responder chain, with no scroller controls even in legacy mode.
 private struct DraftChipScroll<Content: View>: NSViewRepresentable {
     let count: Int
-    let content: Content
+    let content: (@escaping (Int) -> Void) -> Content
 
     func makeNSView(context: Context) -> Clip {
         let clip = Clip()
@@ -811,7 +811,8 @@ private struct DraftChipScroll<Content: View>: NSViewRepresentable {
     }
 
     func updateNSView(_ clip: Clip, context: Context) {
-        let root = AnyView(content.fixedSize().environment(\.self, context.environment))
+        let row = content { [weak clip] index in clip?.reveal(index) }
+        let root = AnyView(row.fixedSize().environment(\.self, context.environment))
         let document: NSHostingView<AnyView>
         if let current = clip.documentView as? NSHostingView<AnyView> {
             document = current
@@ -839,11 +840,21 @@ private struct DraftChipScroll<Content: View>: NSViewRepresentable {
             guard let documentView, let button = window?.firstResponder as? NSView,
                   button !== documentView, button.isDescendant(of: documentView) else { return }
             let target = button.convert(button.bounds, to: documentView)
+            if contentView.bounds.width < DraftChipMetrics.bezel.width {
+                documentView.scrollToVisible(target)
+            } else {
+                let pitch = DraftChipMetrics.bezel.width + DraftChipMetrics.gap
+                reveal(Int(target.midX / pitch))
+            }
+        }
+
+        func reveal(_ index: Int) {
+            guard let documentView, let button = window?.firstResponder as? NSView,
+                  button.isDescendant(of: documentView) else { return }
             let width = DraftChipMetrics.bezel.width
-            let pitch = width + DraftChipMetrics.gap
-            let x = floor(target.midX / pitch) * pitch
+            let x = CGFloat(index) * (width + DraftChipMetrics.gap)
             let chip = NSRect(x: x, y: 0, width: width, height: DraftChipMetrics.target)
-            documentView.scrollToVisible(contentView.bounds.width >= width ? chip : target)
+            documentView.scrollToVisible(chip)
         }
 
         override func scrollWheel(with event: NSEvent) {
@@ -865,6 +876,26 @@ private struct DraftChipScroll<Content: View>: NSViewRepresentable {
     }
 }
 
+/// AppKit moves focus immediately but its responder can retain the previous
+/// frame through SwiftUI layout. Recheck the actual focused slot only when
+/// focus or its position changes, so manual scrolling stays independent.
+private struct DraftChipFocus: ViewModifier {
+    let index: Int
+    let reveal: ((Int) -> Void)?
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        if let reveal {
+            content.focused($focused)
+                .onChange(of: focused ? index : nil) { _, current in
+                    if let current { reveal(current) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
@@ -873,13 +904,13 @@ struct AttachmentRow: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            chips.fixedSize(horizontal: true, vertical: false)
+            chips().fixedSize(horizontal: true, vertical: false)
             if onRemove != nil {
-                DraftChipScroll(count: chats.count + attachments.count, content: chips)
+                DraftChipScroll(count: chats.count + attachments.count) { reveal in chips(reveal: reveal) }
                     .frame(height: DraftChipMetrics.target)
             } else {
                 ScrollView(.horizontal) {
-                    chips
+                    chips()
                 }
                 .scrollIndicators(.hidden)
                 .fixedSize(horizontal: false, vertical: true)
@@ -907,9 +938,9 @@ struct AttachmentRow: View {
         .help("Skill · \(attachment.name)")
     }
 
-    private var chips: some View {
+    private func chips(reveal: ((Int) -> Void)? = nil) -> some View {
         HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
-            ForEach(chats) { chat in
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
                 if let onRemoveChat {
                     DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
                               removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
@@ -919,11 +950,12 @@ struct AttachmentRow: View {
                             .accessibilityIdentifier("chat-reference")
                             .help(chat.help)
                     }
+                    .modifier(DraftChipFocus(index: index, reveal: reveal))
                 } else {
                     ChatReferenceChip(chat: chat)
                 }
             }
-            ForEach(attachments) { attachment in
+            ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
                 if attachment.isSkill, let onRemove {
                     DraftChip(removeLabel: "Remove skill \(attachment.name)", removeID: "chat-skill-remove",
                               remove: { onRemove(attachment) }) {
@@ -933,10 +965,12 @@ struct AttachmentRow: View {
                             .accessibilityIdentifier("chat-skill")
                             .help("Skill · \(attachment.name)")
                     }
+                    .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
                 } else if attachment.isSkill {
                     skillChip(attachment)
                 } else {
                     AttachmentChip(attachment: attachment, onRemove: onRemove)
+                        .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
                 }
             }
         }

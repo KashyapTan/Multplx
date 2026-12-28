@@ -187,4 +187,78 @@ struct DraftChipTests {
             #expect(offset == (forward ? 0 : document.bounds.width - scroll.contentView.bounds.width))
         }
     }
+
+    @Test(arguments: [1.0, 1.3])
+    func mixedDraftRevealsWriterWhenTheFocusedSlotMoves(_ zoom: CGFloat) async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let main = ChatFixture.agent(state: "idle", turn: nil)
+        let host = NativeHostStore(home: home, transport: ChatPeer(ChatFixture.projection([main])))
+        await host.refresh()
+        let files = ["note.txt", "Horizon.png", "Final update.txt", "Plan.md", "Zebra.txt"].map { name in
+            ChatAttachment(id: UUID(), name: name, url: home.appending(path: name),
+                           isImage: name.hasSuffix(".png"), byteCount: 1)
+        }
+        let digest = String(repeating: "a", count: 64)
+        let skill = ChatAttachment(reference: "skill_\(digest)_\(digest)_oncall")
+        let draft = MessageDraft()
+        draft.text = "Keep this draft"
+        draft.chatReferences = [
+            ChatReference(id: "current", name: "Current", role: "implementer", sessionTitle: "Current",
+                          state: "idle", updatedAtMs: 0, currentSession: true),
+            earlier
+        ]
+        draft.attachments = files + [skill]
+        let previews = FilePreviewNavigation()
+        let composer = MessageComposer(placeholder: "Message", editorID: "chat-composer",
+                                       retainedDraft: draft, recipient: main, compact: true) { _, _ in
+            Issue.record("No submission during keyboard traversal")
+        }
+        let width: CGFloat = zoom == 1 ? 424 : 310
+        let content = composer.frame(width: width).environment(host).environment(previews)
+            .environment(\.accessibilityEnabled, true).workspaceScale(zoom)
+        let view = HostedView(content, width: 560, height: 240)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        let editor = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "chat-composer" })
+        let scroll = try #require(view.views(NSScrollView.self).first { $0.documentView?.bounds.width == 757 })
+        let document = try #require(scroll.documentView)
+        var left: CGFloat { scroll.contentView.bounds.minX }
+        var end: CGFloat { document.bounds.width - scroll.contentView.bounds.width }
+        try #require(view.window.makeFirstResponder(editor))
+
+        // Shift-Tab from the editor. Include any OS-dependent preview stops.
+        func move(to slot: Int, forward: Bool) throws {
+            for _ in 0..<20 {
+                if forward { view.window.selectNextKeyView(nil) }
+                else { view.window.selectPreviousKeyView(nil) }
+                guard let responder = view.window.firstResponder as? NSView,
+                      responder.isDescendant(of: document) else { continue }
+                let frame = responder.convert(responder.bounds, to: document)
+                if abs(frame.minX - CGFloat(95 * slot + 68)) < 1 { return }
+            }
+            Issue.record("Did not reach remove action \(slot)")
+        }
+        try move(to: 7, forward: false)
+        try await view.wait(for: "trailing skill") { abs(left - end) < 1 }
+        try move(to: 1, forward: false)
+        // Reflow while Writer has focus. AppKit's key view can keep the old
+        // frame even though the focused SwiftUI control now occupies slot 0.
+        draft.chatReferences.removeFirst()
+        try await view.wait(for: "Writer visible after reflow") {
+            document.bounds.width == 662 && abs(left) < 1
+        }
+        try move(to: 6, forward: true)
+        try await view.wait(for: "skill after rapid Tab") { abs(left - end) < 1 }
+        try move(to: 0, forward: false)
+        try await view.wait(for: "Writer after rapid Shift-Tab") { abs(left) < 1 }
+        let responder = view.window.firstResponder
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                        wheel1: 0, wheel2: -110, wheel3: 0))
+        document.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(abs(left - 110) < 1 && view.window.firstResponder === responder)
+        #expect(draft.text == "Keep this draft" && draft.attachments == files + [skill])
+        #expect(draft.chatReferences == [earlier] && !previews.isPresented)
+    }
 }
