@@ -461,6 +461,7 @@ fn late_verified_report_waits_for_explicit_review_after_parent_failure_and_resta
             .handle(&request(
                 "revise",
                 Command::Send {
+                    chat_reference_ids: vec![],
                     target: child.clone(),
                     text: "Additional work".into(),
                     attachments: vec![],
@@ -540,6 +541,7 @@ fn child_queue_under_failed_coordinator_cannot_dispatch_and_can_be_cancelled() {
         (
             "send",
             Command::Send {
+                chat_reference_ids: vec![],
                 target: child.clone(),
                 text: "Additional work".into(),
                 attachments: vec![],

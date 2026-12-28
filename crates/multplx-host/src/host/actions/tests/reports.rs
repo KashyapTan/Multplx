@@ -173,6 +173,7 @@ fn steering_parent_preserves_explicit_delivery_of_the_two_source_writer() {
         .apply(
             "steer",
             &Command::Send {
+                chat_reference_ids: vec![],
                 target: main.clone(),
                 text: "Lead with the urgent finding".into(),
                 attachments: vec![],

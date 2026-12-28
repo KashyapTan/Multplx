@@ -157,7 +157,12 @@ impl State {
                 self.tree.submitted(target, answer)?;
             }
         }
-        self.tree.submitted(target, message)
+        self.tree.submitted(target, message)?;
+        self.chats
+            .get_mut(&target.conversation_id)
+            .expect("submitted chat")
+            .accept_references(message);
+        Ok(())
     }
 
     fn validate_destination(

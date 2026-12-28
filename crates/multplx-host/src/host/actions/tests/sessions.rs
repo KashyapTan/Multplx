@@ -213,6 +213,7 @@ fn selected_session_survives_restart_with_distinct_sender_and_replay_fences() {
         &request(
             "second",
             Command::Send {
+                chat_reference_ids: vec![],
                 target: fresh.clone(),
                 text: "Second".into(),
                 attachments: vec![],
@@ -310,6 +311,7 @@ fn large_retained_queues_do_not_spend_the_new_sessions_frame_budget() {
         &request(
             "message",
             Command::Send {
+                chat_reference_ids: vec![],
                 target: fresh.clone(),
                 text: "New work".into(),
                 attachments: vec![],
@@ -561,3 +563,6 @@ fn automatic_uses_the_verified_provider_default_and_leaves_the_old_override_alon
     );
     assert!(host.runs.is_empty());
 }
+
+#[path = "sessions/references.rs"]
+mod references;

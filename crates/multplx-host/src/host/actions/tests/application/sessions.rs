@@ -99,6 +99,7 @@ fn additional_root_keeps_authority_without_observing_foreign_assignment_state() 
         &mut host,
         "send",
         Command::Send {
+            chat_reference_ids: vec![],
             target: fresh.clone(),
             text: "Review".into(),
             attachments: vec![],

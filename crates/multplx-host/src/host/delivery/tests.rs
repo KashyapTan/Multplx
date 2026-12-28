@@ -29,6 +29,7 @@ fn handle(host: &mut Host, id: &str, command: Command) -> Reply {
 
 fn send(target: &Target, attachments: Vec<String>) -> Command {
     Command::Send {
+        chat_reference_ids: vec![],
         target: target.clone(),
         mode: BusyMode::Queue,
         text: "Same input".into(),
@@ -120,6 +121,7 @@ fn identical_sends_keep_separate_identity_after_edit_deletion_and_restart() {
         &mut host,
         "edit",
         Command::Edit {
+            chat_reference_ids: vec![],
             target: target.clone(),
             item_id: held.id,
             text: "Edited".into(),
@@ -504,6 +506,7 @@ fn edit_inspection_distinguishes_a_lost_upload_from_an_applied_edit() {
         },
     );
     let edit = |file| Command::Edit {
+        chat_reference_ids: vec![],
         target: target.clone(),
         item_id: "original@2".into(),
         text: "Edited".into(),
@@ -698,6 +701,7 @@ fn live_stop_rejects_an_unsettled_turn_and_is_available_after_guidance() {
         match transition {
             "steer" => {
                 let steer = Command::Send {
+                    chat_reference_ids: vec![],
                     target: target.clone(),
                     text: "Guidance".into(),
                     mode: BusyMode::Steer,
@@ -792,6 +796,7 @@ fn saved_interruption_follow_up_is_bound_to_the_original_session_and_assignment(
     let mut state = host.store.state().clone();
     let chat = state.chat(&target).unwrap();
     let send = Command::Send {
+        chat_reference_ids: vec![],
         target: target.clone(),
         mode: BusyMode::InterruptAndFollowUp,
         text: "read this".into(),

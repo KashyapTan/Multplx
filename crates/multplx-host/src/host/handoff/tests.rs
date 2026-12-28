@@ -637,6 +637,7 @@ fn same_assignment_fresh_receipts_and_explicit_resume_for_saved_inputs() {
     chat.apply(
         "draft",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: child.clone(),
             text: "Do not silently forward this".into(),
             mode: BusyMode::Queue,

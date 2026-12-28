@@ -235,6 +235,7 @@ mod tests {
             .apply(
                 "queued",
                 &Command::Send {
+                    chat_reference_ids: vec![],
                     target: second.clone(),
                     text: "Original work".into(),
                     attachments: vec![],

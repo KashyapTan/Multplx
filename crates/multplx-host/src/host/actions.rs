@@ -175,6 +175,7 @@ impl State {
         for c in self.chats.values().filter(|c| visible(&c.agent.target)) {
             let mut agent = c.project(self);
             agent.messages.clear();
+            self.project_references(c, &mut agent);
             used += serde_json::to_vec(&agent).map_err(|e| e.to_string())?.len();
         }
         if used > MAX_FRAME_BYTES * 2 / 3 {
@@ -369,6 +370,8 @@ impl State {
                 needs_session_recovery: false,
                 follow_up_message_id: None,
                 prompt_suggestion: None,
+                chat_reference: None,
+                chat_references: Default::default(),
                 saved_images: vec![],
                 can_compact: false,
                 can_handoff: false,
@@ -405,6 +408,7 @@ impl State {
                     pending_handoff: None,
                     handoff: None,
                     created_pulls: Default::default(),
+                    references: Default::default(),
                     usage_cache: None,
                     image_tool_advertised: true,
                     session_defaults: None,
@@ -782,9 +786,6 @@ impl Host {
                 .to_owned()
                 .into());
         }
-        if name == "mx_application" {
-            self.authorize_application(actor, &args)?;
-        }
         let chat = &self.store.state().chats[&actor.conversation_id];
         let inventory = chat.tool_inventory();
         let id = chat.tool_receipt(call);
@@ -803,6 +804,9 @@ impl Host {
         }
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
+            if name == "mx_application" {
+                self.authorize_application(actor, &args)?;
+            }
             // Generic receipt IDs span a whole provider session. A retry must
             // never return an earlier execution's image inventory or claim
             // that an old selection was displayed in a different turn.
@@ -845,6 +849,20 @@ impl Host {
                     .resolve_review_repair(actor, &snapshot, binding, text)
             },
         )?;
+        if name == "mx_application" {
+            // Reuse the closed application envelope on old and new provider
+            // sessions. A live read never writes or replays a tool receipt.
+            if let Action::Application(request) = &invocation.action
+                && let crate::application::Request::Inspect {
+                    operation,
+                    arguments,
+                } = request.as_ref()
+                && operation == "read_chat_reference"
+            {
+                return Ok(Some(self.store.state().read_reference(actor, arguments)?));
+            }
+            self.authorize_application(actor, &args)?;
+        }
         invocation.id = id;
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
             return Err(Fault(

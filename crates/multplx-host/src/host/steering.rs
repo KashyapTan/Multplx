@@ -41,6 +41,9 @@ impl Chat {
             _ => return false,
         }
         .into();
+        if status == SteerStatus::Accepted {
+            self.accept_references(id);
+        }
         true
     }
 

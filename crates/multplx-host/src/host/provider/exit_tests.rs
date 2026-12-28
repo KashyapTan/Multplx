@@ -24,6 +24,7 @@ fn send(id: &str, target: &Target) -> Request {
     request(
         id,
         Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             text: format!("Input for {id}"),
             mode: BusyMode::Queue,

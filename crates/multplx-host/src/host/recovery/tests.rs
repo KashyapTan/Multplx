@@ -290,6 +290,7 @@ fn cancelled_orphan_requires_proof_and_never_creates_a_successor() {
             allow: true,
         },
         Command::Send {
+            chat_reference_ids: vec![],
             target: current.clone(),
             text: "Retry".into(),
             mode: BusyMode::Queue,

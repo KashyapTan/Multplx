@@ -25,6 +25,7 @@ fn queued(target: &Target, text: &str) -> Request {
     request(
         "send",
         Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             text: text.into(),
             attachments: vec![],
@@ -137,6 +138,7 @@ fn held_edit_and_receipt_survive_lost_connection_without_resubmitting() {
     ));
     assert_eq!(second.store.cursor(), cursor);
     let edit = Command::Edit {
+        chat_reference_ids: vec![],
         target: agent.target,
         item_id: agent.queue[0].id.clone(),
         text: "Revised".into(),

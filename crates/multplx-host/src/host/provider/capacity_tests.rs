@@ -181,6 +181,7 @@ fn concurrency_overlaps_100_workers_with_chat_refills_and_drains() {
     handle(request(
         "question",
         Command::Send {
+            chat_reference_ids: vec![],
             target: main.clone(),
             text: "Check progress".into(),
             attachments: vec![],

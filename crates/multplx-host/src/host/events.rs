@@ -4,7 +4,7 @@ use super::*;
 mod outcomes;
 mod projection;
 mod records;
-mod search;
+pub(super) mod search;
 mod tasks;
 use crate::coordinator::{Wake, key, same_assignment};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};

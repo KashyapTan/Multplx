@@ -21,7 +21,7 @@ struct Record<'a> {
     time: Option<u64>,
 }
 
-fn public(text: &str) -> bool {
+pub(in crate::host) fn public(text: &str) -> bool {
     !text.contains("\u{2063}MULTPLX_OP:")
         && !text.trim_start().starts_with("[mx-from-")
         && !text
@@ -31,7 +31,7 @@ fn public(text: &str) -> bool {
         && !settings::sensitive(text)
 }
 
-fn label(value: &str) -> Option<String> {
+pub(in crate::host) fn label(value: &str) -> Option<String> {
     if value.trim().is_empty() || !public(value) {
         return None;
     }

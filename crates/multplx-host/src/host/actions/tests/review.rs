@@ -399,6 +399,7 @@ fn a_late_user_message_or_changed_review_blocks_repair() {
         &mut host,
         "user",
         Command::Send {
+            chat_reference_ids: vec![],
             target: review.clone(),
             text: "Wait for my changes".into(),
             attachments: vec![],

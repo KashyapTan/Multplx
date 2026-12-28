@@ -272,6 +272,7 @@ mod tests {
         chat.apply(
             "direct",
             &Command::Send {
+                chat_reference_ids: vec![],
                 target: chat.agent.target.clone(),
                 text: "Review".into(),
                 attachments: vec![],

@@ -976,6 +976,7 @@ impl Host {
             instructions.push_str("\nA previous turn in this conversation has an unknown outcome. Earlier actions may already have taken effect. Review current work before acting. Never repeat a request or tool action solely because its result is missing.");
         }
         state.append_routed_guidance(chat, &mut instructions);
+        state.restore_references(chat, &mut instructions);
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::checkout_guidance(
             &self.home,
@@ -1286,6 +1287,7 @@ impl Host {
                         if let Some(context) = chat.take_handoff_context(&message.id) {
                             message.text = context;
                         }
+                        state.attach_references(cid, &mut message);
                         control = Some(if attachments.is_empty() {
                             Control::Start {
                                 id: message.id,
@@ -1827,6 +1829,7 @@ fn terminal_fixture(outcome: Outcome) -> (State, Target, ProcessProof) {
     chat.apply(
         "request",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             text: "review".into(),
             attachments: vec![],
@@ -2487,6 +2490,7 @@ fn result_guidance_is_private_to_automatic_main_completion_turns() {
         let result = human.chat(&main).unwrap().apply(
             "human",
             &Command::Send {
+                chat_reference_ids: vec![],
                 target: main.clone(),
                 text: notice.text.clone(),
                 mode,

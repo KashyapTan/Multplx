@@ -29,6 +29,7 @@ fn live(host: &Host) -> (State, Target) {
     chat.apply(
         "input",
         &Command::Send {
+            chat_reference_ids: vec![],
             target: target.clone(),
             text: "Show the result".into(),
             mode: BusyMode::Queue,
