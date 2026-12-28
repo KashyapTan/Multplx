@@ -449,6 +449,9 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     }
     fs::remove_file(lab.controls.join("individual-inventory")).unwrap();
     let side = side_chat::question(&mut host, agent(&ready, &author));
+    // The provider reports this only for the source-reader-only inventory.
+    assert!(lab.events().iter().any(|e| e["event"] == "side-inventory"
+        && e["session"] == side["side_chats"][0]["target"]["session_id"]));
     assert_eq!(
         agent(&side, &author)["messages"],
         agent(&ready, &author)["messages"]

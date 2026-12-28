@@ -633,32 +633,53 @@ fn automatic_main_resumes_without_model_overrides_for_one_handoff_notice() {
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn individual_handoff_notifies_the_initiating_thread_without_a_main_turn() {
+    individual_handoff(true);
+    individual_handoff(false);
+}
+
+fn individual_handoff(active: bool) {
     let lab = Lab::new();
     lab.mark("preferences");
     let mut host = connect_both(&lab);
     host.main(json!({"op":"settings","action":{"kind":"save_models","expected":{},
         "defaults":{"researcher":{"harness":"claude","model":"claude-sonnet-4-6","effort":"default"}}}}));
     let owner = individual::independent(&mut host, "owner");
-    let text = "Ask Writer to wait for instructions.";
+    let text = if active {
+        "Ask Writer to wait for instructions."
+    } else {
+        "Ask Writer to write a memo."
+    };
+    let brief = if active { "wait" } else { "private note" };
     fs::write(
         lab.controls.join("delegations"),
         json!({
-            (text):[{"id":"leaf","name":"Writer","role":"researcher","text":"wait"}]
+            (text):[{"id":"leaf","name":"Writer","role":"researcher","text":brief}]
         })
         .to_string(),
     )
     .unwrap();
     individual::send(&mut host, &owner, text);
-    let busy = host.until(|s| {
+    let before = host.until(|s| {
         peers::idle(s, &owner)
-            && find(s, "leaf").is_some_and(|a| a["target"]["turn_id"].is_string())
+            && if active {
+                find(s, "leaf").is_some_and(|a| a["target"]["turn_id"].is_string())
+            } else {
+                peers::idle(s, "leaf")
+            }
     });
-    let leaf = agent(&busy, "leaf");
+    let leaf = agent(&before, "leaf");
     assert_eq!(leaf["provider"], "claude");
     let request = json!({"op":"handoff","id":"one-notice","target":leaf["target"],
-        "revision":leaf["preferences"]["revision"],"provider":"codex","account":codex(&busy)["account"],
+        "revision":leaf["preferences"]["revision"],"provider":"codex","account":codex(&before)["account"],
         "model":"compact","effort":"low","note":NOTE});
-    assert_eq!(host.accept(request.clone()), host.accept(request));
+    let receipt = host.accept(request.clone());
+    assert_eq!(receipt, host.accept(request));
+    if !active {
+        assert_eq!(
+            receipt["message"],
+            "Handoff saved. Continuation and notifications queued."
+        );
+    }
     let done = host.until(|s| {
         peers::idle(s, &owner)
             && peers::idle(s, "leaf")
@@ -667,7 +688,7 @@ fn individual_handoff_notifies_the_initiating_thread_without_a_main_turn() {
     });
     individual::check_owner(&done, &owner, "leaf");
     let events = lab.events();
-    let inputs = input_for(&events, agent(&busy, &owner));
+    let inputs = input_for(&events, agent(&before, &owner));
     assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[0], text);
     notice(inputs[1], "compact");
