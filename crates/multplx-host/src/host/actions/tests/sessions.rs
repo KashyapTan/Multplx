@@ -569,3 +569,6 @@ mod references;
 
 #[path = "sessions/side_chat.rs"]
 mod side_chat;
+
+#[path = "sessions/worker_threads.rs"]
+mod worker_threads;
