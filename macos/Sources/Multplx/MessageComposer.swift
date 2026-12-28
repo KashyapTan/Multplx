@@ -730,14 +730,14 @@ private struct ComposerSendStyle: ButtonStyle {
     }
 }
 
-/// Every draft uses the same file-chip geometry. The remove target extends
-/// past the trailing edge of the bezel, leaving the preview fully clickable.
+/// Keep both actions inside the bezel's width. The gaps are never hit targets.
 private enum DraftChipMetrics {
     static let bezel = CGSize(width: 92, height: 18)
     static let icon: CGFloat = 13
     static let removeColumn: CGFloat = 14
     static let target: CGFloat = 24
-    static let labelWidth = bezel.width - removeColumn
+    static let gap: CGFloat = 3
+    static let labelWidth = bezel.width - target
 }
 
 private struct DraftChip<Label: View>: View {
@@ -752,7 +752,7 @@ private struct DraftChip<Label: View>: View {
             label()
             Button(action: remove) {
                 AstraIcon("x", size: 9).frame(width: DraftChipMetrics.removeColumn)
-                    .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .leading)
+                    .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -796,6 +796,75 @@ private struct DraftChipLabel<Icon: View>: View {
     }
 }
 
+/// Mounted only when the draft overflows. AppKit owns clipping, focus and
+/// the responder chain, with no scroller controls even in legacy mode.
+private struct DraftChipScroll<Content: View>: NSViewRepresentable {
+    let count: Int
+    let content: Content
+
+    func makeNSView(context: Context) -> Clip {
+        let clip = Clip()
+        clip.drawsBackground = false
+        clip.hasHorizontalScroller = false
+        clip.hasVerticalScroller = false
+        return clip
+    }
+
+    func updateNSView(_ clip: Clip, context: Context) {
+        let root = AnyView(content.fixedSize().environment(\.self, context.environment))
+        let document: NSHostingView<AnyView>
+        if let current = clip.documentView as? NSHostingView<AnyView> {
+            document = current
+            document.rootView = root
+        } else {
+            document = NSHostingView(rootView: root)
+            document.sizingOptions = []
+            clip.documentView = document
+        }
+        let width = CGFloat(count) * DraftChipMetrics.bezel.width + CGFloat(count - 1) * DraftChipMetrics.gap
+        document.setFrameSize(NSSize(width: width, height: DraftChipMetrics.target))
+    }
+
+    final class Clip: NSScrollView {
+        private var focusObservation: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            focusObservation = window?.observe(\.firstResponder) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.revealFocusedChip() }
+            }
+        }
+
+        private func revealFocusedChip() {
+            guard let documentView, let button = window?.firstResponder as? NSView,
+                  button !== documentView, button.isDescendant(of: documentView) else { return }
+            let target = button.convert(button.bounds, to: documentView)
+            let width = DraftChipMetrics.bezel.width
+            let pitch = width + DraftChipMetrics.gap
+            let x = floor(target.midX / pitch) * pitch
+            let chip = NSRect(x: x, y: 0, width: width, height: DraftChipMetrics.target)
+            documentView.scrollToVisible(contentView.bounds.width >= width ? chip : target)
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+            let delta = abs(x) > abs(y) ? x : y
+            let origin = contentView.bounds.origin
+            let limit = max(0, (documentView?.frame.width ?? 0) - contentView.bounds.width)
+            let step = event.hasPreciseScrollingDeltas ? 1 : horizontalLineScroll
+            let destination = min(limit, max(0, origin.x - delta * step))
+            // Keep the system's signed deltas, including momentum. At either
+            // end the next wheel tick can scroll the enclosing conversation.
+            guard destination != origin.x else {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+            contentView.scroll(to: NSPoint(x: destination, y: origin.y))
+            reflectScrolledClipView(contentView)
+        }
+    }
+}
+
 struct AttachmentRow: View {
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
@@ -805,11 +874,16 @@ struct AttachmentRow: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             chips.fixedSize(horizontal: true, vertical: false)
-            ScrollView(.horizontal) {
-                chips
+            if onRemove != nil {
+                DraftChipScroll(count: chats.count + attachments.count, content: chips)
+                    .frame(height: DraftChipMetrics.target)
+            } else {
+                ScrollView(.horizontal) {
+                    chips
+                }
+                .scrollIndicators(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .scrollIndicators(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(onRemove == nil ? "message-attachments" : "draft-attachments")
@@ -834,7 +908,7 @@ struct AttachmentRow: View {
     }
 
     private var chips: some View {
-        HStack(spacing: onRemove == nil ? 6 : 1) {
+        HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
             ForEach(chats) { chat in
                 if let onRemoveChat {
                     DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",

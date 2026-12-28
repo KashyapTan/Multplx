@@ -44,9 +44,9 @@ struct DraftChipTests {
             try await view.wait(for: "mounted attachment actions") { node("chat-skill-remove") != nil }
             let tray = try #require(node("draft-attachments")?.frame)
             let editor = try #require(node(id + "-container")?.frame)
-            // Each chip is 92pt wide with 10pt of extra remove-target width.
+            // Each chip is 92pt wide with 3pt between adjacent bezels.
             // The 18pt bezel is centered in the 24pt row directly above the editor.
-            #expect(tray.height == 24 && tray.width == 411)
+            #expect(tray.height == 24 && tray.width == 377)
             #expect(tray.minY == editor.maxY)
             let labels = view.widgetElements().filter { $0.role == .button &&
                 ($0.label.hasPrefix("Remove ") || $0.label.hasPrefix("Preview ")) }
@@ -54,10 +54,10 @@ struct DraftChipTests {
             #expect(targets.count == 6)
             #expect(targets.allSatisfy { $0.width >= 24 && $0.height == 24 && $0.minY >= editor.maxY })
             let closeButtons = targets.filter { $0.width == 24 }
-            #expect(closeButtons.map { $0.minX - tray.minX } == [78, 181, 284, 387])
-            #expect(targets.filter { $0.width == 78 }.count == 2)
-            #expect(node("chat-reference")?.frame?.width == 78)
-            #expect(node("chat-skill")?.frame?.width == 78)
+            #expect(closeButtons.map { $0.minX - tray.minX } == [68, 163, 258, 353])
+            #expect(targets.filter { $0.width == 68 }.count == 2)
+            #expect(node("chat-reference")?.frame?.width == 68)
+            #expect(node("chat-skill")?.frame?.width == 68)
             for (left, right) in zip(targets, targets.dropFirst()) { #expect(left.maxX <= right.minX) }
             let reference = try #require(node("chat-reference"))
             #expect(reference.label.contains("Writer") && reference.label.contains("Earlier"))
@@ -67,9 +67,15 @@ struct DraftChipTests {
             try await view.pressWidget("Preview Pasted Image.png")
             #expect(previews.current?.request.attachment == image)
             previews.close()
-            // Click the visible glyph, not the center of its extended target.
+            for close in closeButtons.dropLast() {
+                let gap = view.window.convertPoint(fromScreen: CGPoint(x: close.maxX + 1.5, y: close.midY))
+                try view.click(view.host.convert(gap, from: nil))
+            }
+            #expect(!previews.isPresented && draft.attachments == [skill, file, image])
+            #expect(draft.chatReferences == [earlier])
+            // The glyph stays 7pt inside the trailing edge of every chip.
             let close = try #require(node("chat-reference-remove")?.frame)
-            let point = view.window.convertPoint(fromScreen: CGPoint(x: close.minX + 7, y: close.midY))
+            let point = view.window.convertPoint(fromScreen: CGPoint(x: close.minX + 17, y: close.midY))
             try view.click(view.host.convert(point, from: nil))
             try await view.wait(for: "removed reference") { draft.chatReferences.isEmpty }
             try await view.clickButton("Remove skill oncall")
@@ -87,13 +93,14 @@ struct DraftChipTests {
         let view = HostedView(AttachmentRow(attachments: files, onRemove: { _ in })
             .environment(previews).environment(\.accessibilityEnabled, true), width: 424, height: 60)
         defer { view.close() }
+        #expect(view.views(NSScrollView.self).isEmpty)
         let elements = view.widgetElements()
         let tray = try #require(elements.first { $0.id == "draft-attachments" }?.frame)
         for (index, file) in files.enumerated() {
             let preview = try #require(elements.first { $0.label == "Preview " + file.name }?.frame)
             let remove = try #require(elements.first { $0.label == "Remove " + file.name }?.frame)
-            #expect(preview.minX == tray.minX + CGFloat(index * 103))
-            #expect(preview.width == 78 && preview.height == 24)
+            #expect(preview.minX == tray.minX + CGFloat(index * 95))
+            #expect(preview.width == 68 && preview.height == 24)
             #expect(remove.minX == preview.maxX && remove.midY == preview.midY)
             #expect(remove.width == 24 && remove.height == 24)
         }
@@ -111,10 +118,50 @@ struct DraftChipTests {
         defer { view.close() }
         let scroll = try #require(view.views(NSScrollView.self).first)
         let document = try #require(scroll.documentView)
-        try #require(document.bounds.width > scroll.contentView.bounds.width)
+        try #require(document.bounds.size == CGSize(width: 757, height: 24))
         let last = try #require(files.last)
-        scroll.contentView.scroll(to: CGPoint(x: document.bounds.width - scroll.contentView.bounds.width, y: 0))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.scrollerStyle = .legacy
+        #expect(!scroll.hasHorizontalScroller && !scroll.hasVerticalScroller)
+        #expect(view.views(NSScroller.self).isEmpty)
+        #expect(scroll.bounds.height == 24 && scroll.contentView.bounds.width == 246)
+        let firstResponder = view.window.firstResponder
+        final class Parent: NSResponder {
+            var received = 0
+            override func scrollWheel(with event: NSEvent) { received += 1 }
+        }
+        let original = scroll.nextResponder
+        let parent = Parent()
+        scroll.nextResponder = parent
+        defer { scroll.nextResponder = original }
+        func wheel(x: Int32 = 0, y: Int32 = 0, units: CGScrollEventUnit = .pixel,
+                   momentum: Bool = false) throws {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: units,
+                                   wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0) else {
+                Issue.record("Failed to construct wheel event")
+                return
+            }
+            if momentum { cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2) }
+            document.scrollWheel(with: try #require(NSEvent(cgEvent: cg)))
+        }
+        var offset: CGFloat { scroll.contentView.bounds.minX }
+        try wheel(y: 1, units: .line)
+        #expect(offset == 0 && parent.received == 1)
+        try wheel(y: -1, units: .line)
+        let afterLine = offset
+        #expect(afterLine > 0 && parent.received == 1)
+        try wheel(x: -19, y: 1)
+        #expect(offset == afterLine + 19)
+        try wheel(x: 9, momentum: true)
+        #expect(offset == afterLine + 10)
+        try wheel(y: -33)
+        #expect(offset == afterLine + 43)
+        try wheel(x: -1000)
+        #expect(offset == document.bounds.width - scroll.contentView.bounds.width)
+        try wheel(y: -1, units: .line)
+        #expect(parent.received == 2)
+        #expect(view.window.firstResponder === firstResponder)
+        #expect(removed == nil && !previews.isPresented)
+        scroll.nextResponder = original
         func action(_ label: String) -> HostedWidgetElement? {
             view.widgetElements(scanVisibleContent: true).first {
                 $0.label == label && $0.frame.map { scroll.accessibilityFrame().contains($0) } == true
@@ -126,5 +173,18 @@ struct DraftChipTests {
         previews.close()
         try #require(action("Remove " + last.name)).press()
         #expect(removed == last && !previews.isPresented)
+
+        // Native key traversal must reveal offscreen controls in both directions.
+        try #require(view.window.makeFirstResponder(view.host))
+        for forward in [true, false] {
+            for _ in 0..<(2 * files.count) {
+                if forward { view.window.selectNextKeyView(nil) }
+                else { view.window.selectPreviousKeyView(nil) }
+                if forward ? offset == 0 : offset == document.bounds.width - scroll.contentView.bounds.width {
+                    break
+                }
+            }
+            #expect(offset == (forward ? 0 : document.bounds.width - scroll.contentView.bounds.width))
+        }
     }
 }
