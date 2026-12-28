@@ -248,7 +248,7 @@ Switch between **Chat** for messages and **Timeline** for events.
 Timeline shows the newest events first.
 Check **Tasks** and **Git** on the right for the session’s work and pull requests.
 Drag the divider beside the right panel or focus it and use the left and right arrow keys.
-The **Tasks** and **Git** panel and **Side Chat** each remember their own width.
+Multplx saves one width for the **Tasks** and **Git** panel and another for **Side Chat**.
 If a panel is hidden, choose **Show threads** or **Show Tasks and Git** in the header.
 Choose **Close conversation** (×) or press Escape to return to Home while work continues.
 
@@ -306,9 +306,10 @@ Each turn uses the account’s [provider allowance](#costs-and-limits).
 Check [session permissions](#session-permissions) before asking for changes.
 With **Full access**, Side Chat can edit the same files the agent is working on.
 
-Ask follow-up questions in the panel or choose **New Side Chat** for a different topic.
+Ask follow-up questions in the panel or choose **New side chat** for a different topic.
 Closing the panel leaves the original turn running.
-Reopen Side Chat in the same conversation to find earlier exchanges.
+Reopen the panel in the same conversation and choose **Side chat history** to find earlier exchanges.
+Review any permission requests in that side chat.
 Closing an empty side chat discards it.
 To share an answer, choose **Add to chat** on that reply.
 Review the quoted answer in the original draft before sending it.
