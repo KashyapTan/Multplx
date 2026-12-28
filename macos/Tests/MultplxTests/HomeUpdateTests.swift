@@ -101,9 +101,9 @@ struct HomeUpdateTests {
         #expect(AstraResources.icon("app-update") != nil)
         let toolbar = view.widgetElements().filter { $0.role == .button && $0.id.hasPrefix("workspace-") }
             .sorted { ($0.frame?.midX ?? 0) < ($1.frame?.midX ?? 0) }
-        let firstActions = toolbar.prefix(2).map(\.id)
-        #expect(firstActions == ["workspace-update", "workspace-new-session"])
-        let icon = try #require(toolbar.first)
+        let firstActions = toolbar.prefix(3).map(\.id)
+        #expect(firstActions == ["workspace-new-thread", "workspace-update", "workspace-new-session"])
+        let icon = try #require(toolbar.first { $0.id == "workspace-update" })
         #expect(icon.label == "Multplx update available")
         let prompt = workspace.updatePrompt
         #expect(prompt.presented == 168)

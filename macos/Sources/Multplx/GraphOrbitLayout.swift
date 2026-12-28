@@ -14,7 +14,9 @@ struct GraphOrbitLayout {
         // Use GraphLayout's repaired and filtered tree, including recovered orphans.
         let parents = layout.placements.map { $0.parentID.flatMap { indices[$0] } ?? -1 }
         self.parents = parents
-        let (packed, pitch) = GraphPacking.place(parents)
+        // Share the first tier's available space without creating an edge
+        // or using a negative parent index in the packing algorithm.
+        let (packed, pitch) = GraphPacking.place(parents.map { max(0, $0) })
         var points = packed
         if parents.count > 8 {
             // Leave room for the root title above the first dense tier.

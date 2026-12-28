@@ -1,5 +1,12 @@
 import SwiftUI
 
+private extension NativeAgent {
+    // Individual threads have graph controls but no assignment lifecycle.
+    var supportsGraphVisibility: Bool {
+        target.taskID != "main" && (isIndividual || hasLifecycleProjection)
+    }
+}
+
 /// A visual preference never mutates the agent or its task record locally.
 /// Share pending intent between Tasks and Home until a refreshed snapshot
 /// confirms it. Host writes always bind the entire selected target.
@@ -8,10 +15,12 @@ import SwiftUI
     private(set) var errors: [NativeTarget: String] = [:]
 
     func canChange(_ agent: NativeAgent, host: NativeHostStore) -> Bool {
-        guard agent.target.taskID != "main", agent.hasLifecycleProjection,
+        guard agent.supportsGraphVisibility,
               host.hasLiveSnapshot, let snapshot = host.snapshot, snapshot.ownerID == agent.target.ownerID,
               pending[agent.target] == nil else { return false }
-        return snapshot.agents.contains { $0.target == agent.target && $0.graphHidden == agent.graphHidden }
+        return snapshot.agents.contains {
+            $0.target == agent.target && $0.supportsGraphVisibility && $0.graphHidden == agent.graphHidden
+        }
     }
 
     @discardableResult
@@ -26,7 +35,7 @@ import SwiftUI
             do {
                 guard let reviewed = await host.readySnapshot(for: target),
                       reviewed.agents.contains(where: {
-                          $0.target == target && $0.hasLifecycleProjection && $0.graphHidden == agent.graphHidden
+                          $0.target == target && $0.supportsGraphVisibility && $0.graphHidden == agent.graphHidden
                       }) else { throw NativeHostError.stale }
                 let operation = hidden ? "hide_from_graph" : "restore_to_graph"
                 let receipt: NativeReceipt = try await host.request(operation, NativeTargetPayload(target: target))
@@ -51,7 +60,7 @@ struct AgentGraphControl: View {
     @Environment(NativeHostStore.self) private var host
 
     var body: some View {
-        if agent.target.taskID != "main", agent.hasLifecycleProjection {
+        if agent.supportsGraphVisibility {
             let visibility = host.graphVisibility
             let desired = visibility.pending[agent.target]
             let hidden = desired ?? agent.graphHidden
@@ -60,6 +69,7 @@ struct AgentGraphControl: View {
                 : (hidden ? "Hiding from graph…" : "Restoring to graph…")
             let hint = hidden
                 ? "Restore normal visibility. Use Search agents to find earlier work."
+                : agent.isIndividual ? "Hide only this node. The thread stays available in Chat."
                 : "Hide only this node. Work continues and remains available in Tasks. Decisions stay in Inbox."
             let icon = desired == nil ? (hidden ? "eye" : "eye-off") : "clock-3"
             Group {

@@ -31,7 +31,9 @@ struct GraphNode: Identifiable {
     var attention: [PortfolioAttention] = []
 
     var isRoot: Bool { id == GraphModel.rootID }
-    var branch: GraphLayout.Branch { GraphLayout.Branch(id: id, parentID: parentID, isHistorical: isHistorical) }
+    var branch: GraphLayout.Branch {
+        .init(id: id, parentID: parentID, isHistorical: isHistorical, isIndividual: hostAgent?.isIndividual == true)
+    }
 
     var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent }
     var chatRecipient: ChatRecipient? {
@@ -125,9 +127,10 @@ struct GraphModel {
 
         let managed = snapshot.tasks.map { task in
             let attention = attention[task.id, default: []]
+            let individual = task.nativeAgent?.isIndividual == true
             let coordinator = scoped.contains(task.id) || task.role.lowercased().contains("coordinator")
                 || task.role.lowercased().contains("orchestrator")
-            let role = coordinator ? "Coordinator" : Self.roleLabel(task.role)
+            let role = individual ? "Individual thread" : coordinator ? "Coordinator" : Self.roleLabel(task.role)
             let status = Self.taskStatus(task, attention: attention)
             let hidden = task.nativeAgent.map { visibility[$0.target] ?? $0.graphHidden } ?? false
             // Chat also consumes these records. A hidden live conversation
@@ -137,7 +140,7 @@ struct GraphModel {
             let label: String
             if attention.contains(where: { $0.kind == .question }) {
                 label = "Answer needed"
-            } else if let agent = task.nativeAgent, task.state == "completed", !agent.archived,
+            } else if !individual, let agent = task.nativeAgent, task.state == "completed", !agent.archived,
                       task.observationQuality == "current", let accepted = agent.parentDelivered {
                 let disposition = agent.acceptedByUser == true ? "Accepted by you" : "Accepted by parent"
                 label = accepted ? disposition : "Awaiting parent acceptance"
@@ -145,7 +148,7 @@ struct GraphModel {
                 label = task.statusLabel
             }
             return GraphNode(
-                id: task.id, parentID: parentForTask(task), title: task.title,
+                id: task.id, parentID: individual ? nil : parentForTask(task), title: task.title,
                 subtitle: task.project.id == "unassigned" ? role : "\(role) · \(task.project.displayName)",
                 role: role, symbol: coordinator ? "point.3.connected.trianglepath.dotted" : Self.taskSymbol(task.role),
                 status: status, statusLabel: label,

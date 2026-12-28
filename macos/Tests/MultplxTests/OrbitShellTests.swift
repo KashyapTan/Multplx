@@ -384,12 +384,18 @@ extension NativeSessionTests {
                     view.widgetElements().filter { $0.id.hasPrefix("workspace-") && $0.role == .button }
                         .sorted { ($0.frame?.midX ?? 0) < ($1.frame?.midX ?? 0) }.map { $0.id }
                 }
-                let core = ["workspace-new-session", "workspace-find-agent", "workspace-recenter",
+                let core = ["workspace-new-thread", "workspace-new-session", "workspace-find-agent", "workspace-recenter",
                             "workspace-history", "workspace-setup"]
-                try await view.wait(for: "five core actions") { actions() == core }
+                try await view.wait(for: "New Thread and five toolbar actions") { actions() == core }
                 let titles = view.widgetElements().filter { $0.id == "workspace-brand-title" }
                 #expect(titles.count == 1)
                 #expect(titles.first?.role == .image && titles.first?.label == "Multplx")
+                let brand = try #require(titles.first?.frame)
+                let add = try #require(view.widgetElements().first { $0.id == "workspace-new-thread" })
+                let target = try #require(add.frame)
+                #expect(add.label == "New Thread")
+                #expect(target.minX >= brand.maxX && target.minX - brand.maxX <= 16)
+                #expect(target.width >= 28 && target.height >= 28)
                 #expect(!view.widgetElements().contains { $0.id == "workspace-agent-menu" })
                 try view.click(CGPoint(x: width - 190, y: 30))
                 try await view.wait(for: "New session") { workspace.sheet?.id == WorkspaceSheet.newSession.id }

@@ -898,7 +898,20 @@ struct OrbitHeader: View {
 
     var body: some View {
         OrbitHeaderLayout {
-            WorkspaceBrand(scope: "workspace")
+            HStack(spacing: 8) {
+                WorkspaceBrand(scope: "workspace")
+                if !workspace.demo {
+                    NewThreadButton(workspace: workspace, selection: nil) {
+                        AstraIcon("plus", size: 17)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .astraSelection(false)
+                    .accessibilityIdentifier("workspace-new-thread")
+                }
+            }
             OrbitInboxButton(workspace: workspace)
             actions
         }

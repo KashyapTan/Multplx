@@ -184,6 +184,9 @@ struct AgentGraphView: View {
         let full = GraphLayout(rootID: GraphModel.rootID, branches: branches, showHistory: true)
         let byID = Dictionary(branches.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard full[key] != nil else { return }
+        if byID[key]?.isIndividual == true, byID[key]?.isHistorical == true {
+            revealedHistory.insert(key)
+        }
         var current = key
         while let parent = full[current]?.parentID {
             collapsed.remove(parent)

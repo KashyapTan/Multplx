@@ -159,6 +159,22 @@ struct AgentGraphVisibilityTests {
         #expect(await peer.operations == ["hide_from_graph", "restore_to_graph"])
     }
 
+    @Test @MainActor func individualThreadVisibilityDoesNotRequireAssignmentActions() async throws {
+        var thread = IndividualThreadGraphTests.thread(1)
+        #expect(!thread.hasLifecycleProjection)
+        let peer = GraphPeer(Self.state(thread))
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        await host.refresh()
+        for hidden in [true, false] {
+            let task = try #require(host.graphVisibility.toggle(thread, host: host))
+            await task.value
+            thread.graphHidden = hidden
+            #expect(host.snapshot?.agents[2] == thread)
+            #expect(host.graphVisibility.errors.isEmpty)
+        }
+        #expect(await peer.operations == ["hide_from_graph", "restore_to_graph"])
+    }
+
     @Test @MainActor func matchingGraphStateAloneDoesNotConfirmAnUncertainReceipt() async throws {
         let agent = Self.child("idle")
         let peer = GraphPeer(Self.state(agent), mode: .uncertain)
