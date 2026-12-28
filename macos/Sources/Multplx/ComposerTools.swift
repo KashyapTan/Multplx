@@ -452,10 +452,16 @@ struct ComposerSuggestions: View {
         .onExitCommand { tools.update(nil) }
     }
 
+    private var hasChatPages: Bool { !tools.chatAnchors.isEmpty || tools.nextChats != nil }
+
+    private var showChatHeader: Bool {
+        showChats && tools.offset == 0 && (tools.chatFilter == nil || hasChatPages || tools.results.isEmpty)
+    }
+
     private var resultHeight: CGFloat? {
         guard inline else { return nil }
         if !showChats { return CGFloat(min(tools.results.count, 3) * 51) }
-        let label = tools.results.first?.chat == nil ? 62 : 30
+        let label = !showChatHeader ? 0 : (tools.results.first?.chat == nil ? 62 : 30)
         return CGFloat(min(compact ? 170 : 318, label + tools.results.count * 51))
     }
 
@@ -479,7 +485,7 @@ struct ComposerSuggestions: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(spacing: 3) {
-                                if showChats && tools.offset == 0 { chatsHeader }
+                                if showChatHeader { chatsHeader }
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                                     if showChats && row.chat == nil && (index == 0 || rows[index - 1].chat != nil) {
                                         Text("Skills and tools").font(.astra(.caption, weight: .medium))
@@ -506,7 +512,7 @@ struct ComposerSuggestions: View {
                             if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
                         }
                         .onChange(of: rows.first?.id) { _, first in
-                            if showChats && tools.offset == 0 && tools.highlight == 0 {
+                            if showChatHeader && tools.highlight == 0 {
                                 proxy.scrollTo("chats-header", anchor: .top)
                             } else if let first { proxy.scrollTo(first, anchor: .top) }
                         }
@@ -555,17 +561,22 @@ struct ComposerSuggestions: View {
 
     private var chatsHeader: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                Text("Chats").font(.astra(.caption, weight: .medium))
-                Spacer(minLength: 4)
-                if !tools.chatAnchors.isEmpty {
-                    Button("Newer") { tools.chatPage(older: false) }
+            if tools.chatFilter == nil || hasChatPages {
+                HStack(spacing: 5) {
+                    if tools.chatFilter == nil {
+                        Text("Chats").font(.astra(.caption, weight: .medium))
+                            .accessibilityIdentifier("composer-chats-heading")
+                    }
+                    Spacer(minLength: 4)
+                    if !tools.chatAnchors.isEmpty {
+                        Button("Newer") { tools.chatPage(older: false) }
+                    }
+                    if tools.nextChats != nil {
+                        Button("Older") { tools.chatPage(older: true) }
+                    }
                 }
-                if tools.nextChats != nil {
-                    Button("Older") { tools.chatPage(older: true) }
-                }
+                .buttonStyle(.link)
             }
-            .buttonStyle(.link)
             if let issue = tools.chatWarning {
                 Text(issue).foregroundStyle(.orange).accessibilityIdentifier("composer-chats-error")
             } else if tools.findingChats {

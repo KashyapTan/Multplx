@@ -86,6 +86,26 @@ struct ChatReferenceTests {
         ComposerToken(text, selection: NSRange(location: text.utf16.count, length: 0))
     }
 
+    @Test func repeatedLabelsUseRoleWithoutLosingSessionOrDate() {
+        let current = ChatReference(id: "key", name: "Keyboard shortcuts", role: "coordinator",
+                                    sessionTitle: " KEYBOARD  \tshortcuts ", state: "idle",
+                                    updatedAtMs: 0, currentSession: true)
+        let earlier = ChatReference(id: "old", name: current.name, role: "reviewer",
+                                    sessionTitle: current.name, state: "completed",
+                                    updatedAtMs: second.updatedAtMs, currentSession: false)
+        #expect(current.subtitle == "Sub-orchestrator")
+        #expect(current.context == "Current · Sub-orchestrator · Idle")
+        #expect(earlier.subtitle == "Reviewer" && earlier.day != nil)
+        #expect(earlier.context.hasPrefix("Earlier · Reviewer · Completed · "))
+        #expect(earlier.help.components(separatedBy: current.name).count == 2)
+        #expect(current.choice.id != earlier.choice.id)
+        #expect(first.subtitle == "Today" && second.subtitle == "Release")
+        #expect(ReferencePeer.other.title == "Carry over" && ReferencePeer.other.context.contains("Design"))
+        let reviewer = ChatReference(id: "same", name: "Reviewer", role: "reviewer",
+                                     sessionTitle: "reviewer", state: "idle", updatedAtMs: 0, currentSession: true)
+        #expect(reviewer.subtitle == nil && reviewer.context == "Current · Idle")
+    }
+
     @Test func caretAndDraftGuards() throws {
         for text in ["mail@example.com", "[text](@name", "code \u{60}say @name", "\u{60}\u{60}\u{60}sql\n@user",
                      "    @example", "https://site/@path", "literal \\@name", "from @name/other"] {
@@ -218,6 +238,7 @@ struct ChatReferenceTests {
             let position = field.accessibilityFrame()
             field.insertText("Read @", replacementRange: field.selectedRange())
             try await view.wait(for: "two chats") { element("composer-chat-Writer") != nil }
+            #expect(element("composer-chats-heading") != nil)
             #expect(abs(position.midY - field.accessibilityFrame().midY) < 1)
             let popup = try #require(element("composer-chat-Writer")?.frame)
             #expect(popup.minY >= field.accessibilityFrame().maxY)
@@ -286,6 +307,8 @@ struct ChatReferenceTests {
             #expect(shape.minX >= plus.maxX && abs(shape.midY - plus.midY) < 1)
             try button.press()
             try await view.wait(for: "explicit chat results") { !hits("composer-chat-Writer").isEmpty }
+            #expect(hits("composer-chats-heading").isEmpty)
+            #expect(view.widgetElements(scanVisibleContent: true).contains { $0.label == "Older" })
             // The focused SwiftUI field temporarily exposes AppKit’s shared
             // field editor instead of its own accessibility identifier.
             try await view.wait(for: "focused chat search") {
@@ -317,6 +340,7 @@ struct ChatReferenceTests {
                 try await view.wait(for: "multiword button search") {
                     !hits("composer-chat-Release Notes").isEmpty
                 }
+                #expect(hits("composer-chats-heading").isEmpty)
                 search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             } else {
                 expected = second

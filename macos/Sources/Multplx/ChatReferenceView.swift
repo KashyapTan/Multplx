@@ -6,6 +6,26 @@ extension ChatReference {
         role == "orchestrator" ? sessionTitle : name
     }
 
+    // Session titles often come from the same prompt as the agent name.
+    // Keep the original labels for display and compare only normalized text.
+    private var sameTitle: Bool {
+        Self.normalized(name) == Self.normalized(sessionTitle)
+    }
+
+    private static func normalized(_ label: String) -> String {
+        label.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+    }
+
+    var subtitle: String? {
+        guard sameTitle else { return sessionTitle }
+        let label = switch role {
+        case "orchestrator": "Head orchestrator"
+        case "coordinator", "sub-orchestrator": "Sub-orchestrator"
+        default: role.capitalized
+        }
+        return Self.normalized(label) == Self.normalized(name) ? nil : label
+    }
+
     var day: String? {
         guard !currentSession, updatedAtMs > 0, updatedAtMs < 253_402_300_800_000 else { return nil }
         return Date(timeIntervalSince1970: Double(updatedAtMs) / 1000).formatted(.dateTime.month(.abbreviated).day())
@@ -13,8 +33,10 @@ extension ChatReference {
 
     var context: String {
         let source = currentSession ? "Current" : "Earlier"
-        let detail = role == "orchestrator" ? name : sessionTitle
-        var parts = [source, detail, state.capitalized]
+        let detail = role == "orchestrator" && !sameTitle ? name : subtitle
+        var parts = [source]
+        if let detail { parts.append(detail) }
+        parts.append(state.capitalized)
         if !currentSession, updatedAtMs > 0, updatedAtMs < 253_402_300_800_000 {
             let date = Date(timeIntervalSince1970: Double(updatedAtMs) / 1000)
             parts.append(date.formatted(date: .abbreviated, time: .shortened))
@@ -64,11 +86,13 @@ struct ChatReferenceEntry: View {
     let choose: () -> Void
 
     @ViewBuilder private var status: some View {
+        let day = chat.day
+        if let day {
+            Text(verbatim: day).font(.astra(size: 11)).foregroundStyle(.secondary)
+        }
         if selected {
             AstraIcon("check", size: 14)
-        } else if let day = chat.day {
-            Text(verbatim: day).font(.astra(size: 11)).foregroundStyle(.secondary)
-        } else {
+        } else if day == nil {
             switch chat.state {
             case "completed": AstraIcon("circle-check", size: 13).foregroundStyle(.green)
             case "blocked", "waiting", "failed": AstraIcon("circle-alert", size: 13).foregroundStyle(.orange)
@@ -86,7 +110,9 @@ struct ChatReferenceEntry: View {
                 ChatReferenceAvatar(chat: chat, size: 29)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: chat.name).font(.astra(size: 12, weight: .semibold))
-                    Text(verbatim: chat.sessionTitle).font(.astra(size: 11)).foregroundStyle(.secondary)
+                    if let subtitle = chat.subtitle {
+                        Text(verbatim: subtitle).font(.astra(size: 11)).foregroundStyle(.secondary)
+                    }
                 }.lineLimit(1)
                 Spacer(minLength: 0)
                 status.fixedSize()
