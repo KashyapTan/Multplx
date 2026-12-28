@@ -65,10 +65,15 @@ struct AnswerSelection {
         self.source = view
     }
 
-    @MainActor func ask(_ action: (String) -> Void) {
+    @MainActor var isCurrent: Bool {
         guard let source, source.window != nil, !source.isHiddenOrHasHiddenAncestor,
-              source.selectedRange() == range, let span = Range(range, in: source.string),
-              source.string[span] == text else { return }
+              source.selectedRanges.count == 1, source.selectedRange() == range,
+              let span = Range(range, in: source.string) else { return false }
+        return source.string[span] == text
+    }
+
+    @MainActor func ask(_ action: (String) -> Void) {
+        guard isCurrent, let source, source.window?.firstResponder === source else { return }
         action(text)
     }
 }

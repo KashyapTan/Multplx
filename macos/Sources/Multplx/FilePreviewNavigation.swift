@@ -73,7 +73,7 @@ import SwiftUI
 
     private func push(_ page: Page) {
         guard expanded == nil else { return }
-        if !isPresented { focus.remember() }
+        if !isPresented { focus.remember(resumeSelectedAnswer: true) }
         if history.count == 32 { history.removeFirst() }
         history.append(page)
     }

@@ -12,10 +12,11 @@ private func receivedInput(after timestamp: TimeInterval) -> Bool {
 @MainActor final class WorkspaceOverlayFocus {
     weak var anchor: NSView?
     private weak var previous: NSView?
+    private var selectedAnswer: AnswerSelection?
     private var graphSelection: OrbitPress.Identity?
     private var revision = 0
 
-    func remember() {
+    func remember(resumeSelectedAnswer: Bool = false) {
         revision += 1
         // Search can hand off directly to worker Chat, then Settings.
         guard previous == nil, let responder = anchor?.window?.firstResponder else { return }
@@ -25,16 +26,22 @@ private func receivedInput(after timestamp: TimeInterval) -> Bool {
             previous = responder as? NSView
         }
         graphSelection = (previous as? OrbitSurface)?.keyboardSelection
+        selectedAnswer = nil
+        if resumeSelectedAnswer, let answer = previous as? ChatSelectableText.TextView, answer.ask != nil {
+            selectedAnswer = AnswerSelection(in: answer)
+        }
     }
 
     func clear() {
         previous = nil
+        selectedAnswer = nil
         graphSelection = nil
         revision += 1
     }
 
     func restore() {
         let selection = graphSelection
+        let answer = selectedAnswer
         guard let previous else { clear(); return }
         clear()
         let timestamp = ProcessInfo.processInfo.systemUptime
@@ -46,9 +53,13 @@ private func receivedInput(after timestamp: TimeInterval) -> Bool {
             // A nested modal monitor may already have restored this view.
             if owner.firstResponder !== previous {
                 // AppKit can park focus on the root hosting view when a
-                // preview disappears. Let the original editor resume there.
+                // preview disappears. Only resume a read-only answer if the
+                // original selection and its Side Chat action still exist.
+                if let answer {
+                    guard answer.isCurrent, (previous as? ChatSelectableText.TextView)?.ask != nil else { return }
+                }
                 let current = owner.firstResponder
-                let atRoot = current === owner.contentView && (previous as? NSTextView)?.isEditable == true
+                let atRoot = current === owner.contentView && (answer != nil || (previous as? NSTextView)?.isEditable == true)
                 guard current == nil || current === owner || atRoot else { return }
                 owner.makeFirstResponder(previous)
             }

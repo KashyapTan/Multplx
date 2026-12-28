@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -296,5 +297,151 @@ extension ChatAnswerSelectionTests {
         let expanded = try check(longer)
         #expect(expanded > initial)
         #expect(await peer.writes.isEmpty)
+    }
+}
+
+extension ChatAnswerSelectionTests {
+    @Test(arguments: [false, true], [false, true])
+    func readerReturnsToTheSelectedAnswer(escape: Bool, followLink: Bool) async throws {
+        try await PromptTrackingLoop().run {
+            try await returnFromPreview(escape: escape, followLink: followLink)
+        }
+    }
+
+    private func returnFromPreview(escape: Bool, followLink: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let plan = folder.appending(path: "Plan.md")
+        let notes = folder.appending(path: "Notes.txt")
+        try "Check [Notes](Notes.txt) before release.".write(to: plan, atomically: true, encoding: .utf8)
+        try "Review complete.".write(to: notes, atomically: true, encoding: .utf8)
+        let message = ChatMessage(id: "answer", role: .assistant, text: "Read the [Plan](\(plan.absoluteString)) before release.")
+        let navigation = FilePreviewNavigation()
+        let draft = MessageDraft()
+        draft.text = "Reader draft"
+        var quotes = [String]()
+        let content = VStack {
+            ChatMessageRows(messages: [message])
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .filePreviewLinks(for: AgentFixture.target("planner"))
+                .chatMessageSurface()
+                .environment(\.askInSideChat, { quotes.append($0) })
+            MessageComposer(placeholder: "Message", editorID: "worker-composer", retainedDraft: draft) { _, _ in
+                Issue.record("Preview must not submit a draft")
+            }
+        }
+        .workspaceScale(1.1)
+        .background(AstraPresentationFocus(onMount: { navigation.focus.anchor = $0 }).allowsHitTesting(false))
+        .filePreviewLayer(navigation, store: PortfolioStore(preview: true), host: nil, scale: 1.1)
+        .environment(\.accessibilityEnabled, true)
+        .environment(\.colorScheme, .dark)
+        let view = HostedView(content, width: 840, height: 540)
+        defer { view.close() }
+        let window = view.window
+        let answer = try #require(view.views(ChatSelectableText.TextView.self).first)
+        let editor = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        let link = try FilePreviewViewerTests.FileLinkFixture(view: view, text: answer)
+        try await link.focus()
+        let selected = (answer.string as NSString).range(of: "Read the")
+        answer.setSelectedRange(selected)
+        func askVisible() -> Bool { view.widgetElements().contains { $0.id == "chat-selection-ask" } }
+        try await view.wait(for: "Ask in Side Chat", until: askVisible)
+        try await link.clickLink("Plan.md")
+        func childLink() -> HostedWidgetElement? { view.widgetElements().first { $0.id == "file-preview-link-0" } }
+        try await view.wait(for: "Plan reader") { navigation.current?.request.path == plan.path && childLink() != nil }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "S", charactersIgnoringModifiers: "S", isARepeat: false, keyCode: 1))
+        _ = window.performKeyEquivalent(with: key)
+        #expect(quotes.isEmpty)
+        if followLink {
+            try #require(childLink()).press()
+            try await view.wait(for: "Notes reader") { navigation.current?.request.path == notes.path }
+            try await view.clickButton("Go back")
+            try await view.wait(for: "return to Plan") { navigation.current?.request.path == plan.path && childLink() != nil }
+        }
+        if escape {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            try #require(AstraModalMonitor.route(event))
+        } else {
+            // AppKit can park focus on the root when a reader takes a click.
+            try #require(window.makeFirstResponder(view.host))
+            try #require(window.firstResponder === window.contentView)
+            try await view.clickButton("Close preview")
+        }
+        try await view.wait(for: "restored selection and Ask action") {
+            !navigation.isPresented && editor.isEditable && window.firstResponder === answer && askVisible()
+        }
+        #expect(answer.selectedRange() == selected)
+        #expect(window.performKeyEquivalent(with: key))
+        #expect(quotes == ["Read the"])
+        try #require(window.makeFirstResponder(editor))
+        _ = window.performKeyEquivalent(with: key)
+        #expect(window.firstResponder === editor && quotes == ["Read the"])
+        #expect(draft.text == "Reader draft")
+    }
+}
+
+extension ChatAnswerSelectionTests {
+    enum Interruption: CaseIterable { case changedSelection, anotherThread, editing }
+
+    @Test(arguments: Interruption.allCases)
+    func returningFromPreviewRespectsNewInput(_ interruption: Interruption) async throws {
+        func reader(thread: String, covered: Bool = false) -> some View {
+            ChatMessageRows(messages: [reply])
+                .chatMessageSurface()
+                .environment(\.askInSideChat, { _ in Issue.record("Stale selection delivered") })
+                .id(thread)
+                .disabled(covered)
+        }
+        let view = HostedView(reader(thread: "planner"), width: 560, height: 180)
+        defer { view.close() }
+        let window = view.window
+        let focus = WorkspaceOverlayFocus()
+        focus.anchor = view.host
+        let answer = try #require(view.views(ChatSelectableText.TextView.self).first)
+        try #require(window.makeFirstResponder(answer))
+        answer.setSelectedRange(NSRange(location: 0, length: 6))
+        func hasAction() -> Bool {
+            view.views(NSButton.self).contains { $0.accessibilityIdentifier() == "chat-selection-ask" }
+        }
+        try await view.wait(for: "original selection", until: hasAction)
+        let previous = try #require(AnswerSelection(in: answer))
+        focus.remember(resumeSelectedAnswer: true)
+        view.host.rootView = reader(thread: "planner", covered: true)
+        try await view.wait(for: "covered source") { answer.ask == nil && !hasAction() }
+        try #require(window.makeFirstResponder(view.host))
+        switch interruption {
+        case .changedSelection:
+            answer.setSelectedRange(NSRange(location: 8, length: 4))
+        case .anotherThread:
+            // Same text and message ID, different conversation.
+            view.host.rootView = reader(thread: "reviewer")
+            try await view.wait(for: "replacement answer") {
+                view.views(ChatSelectableText.TextView.self).contains { $0 !== answer } && answer.window == nil
+            }
+        case .editing:
+            break
+        }
+        if interruption != .anotherThread {
+            view.host.rootView = reader(thread: "planner")
+            try await view.wait(for: "uncovered source") { answer.ask != nil }
+        }
+        focus.restore()
+        let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 200, height: 36))
+        if interruption == .editing {
+            view.host.addSubview(editor)
+            try #require(window.makeFirstResponder(editor))
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(window.firstResponder !== answer)
+        #expect(!hasAction())
+        if interruption == .editing { #expect(window.firstResponder === editor) }
+        previous.ask { _ in Issue.record("Detached selection was still actionable") }
     }
 }

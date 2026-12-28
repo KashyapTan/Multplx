@@ -77,8 +77,10 @@ struct ChatSelectableText: NSViewRepresentable {
 
     func updateNSView(_ view: TextView, context: Context) {
         view.display(displayed, style: style, ranges: ranges, enabled: enabled)
-        view.selection = enabled ? selection : nil
-        view.ask = view.selection == nil ? nil : context.environment.askInSideChat
+        // The reader disables the transcript but leaves its native text mounted.
+        // Keep observing selection loss while the action itself is unavailable.
+        view.selection = selection
+        view.ask = enabled && selection != nil ? context.environment.askInSideChat : nil
         view.activate = { [enabled, destinations, openURL] index in
             guard enabled, destinations.indices.contains(index) else { return }
             openURL(destinations[index])
@@ -251,6 +253,12 @@ struct ChatSelectableText: NSViewRepresentable {
                 guard let self else { return }
                 selection?(AnswerSelection(in: self))
             }
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let focused = super.becomeFirstResponder()
+            if focused, selectedRange().length > 0 { selectionChanged() }
+            return focused
         }
 
         override func resignFirstResponder() -> Bool {
