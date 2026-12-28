@@ -1033,12 +1033,24 @@ fn sdk_requires_current_connected_role_inventory_after_discovery() {
 
 #[test]
 fn verified_chat_sdk_callbacks_keep_provider_checks_and_ordinary_settings_review() {
-    let request = |action: &str, operation: &str, arguments: Value| json!({"request":json!({"action":action, "operation":operation, "arguments":arguments}).to_string()});
-    let shared = request(
-        "inspect",
-        "read_chat_reference",
-        json!({"handle":"shared-id"}),
-    );
+    let request = |action: &str, operation: &str, arguments: Value| {
+        let body = json!({"action":action, "operation":operation, "arguments":arguments});
+        json!({"request":body.to_string()})
+    };
+    let conversation = [
+        request(
+            "inspect",
+            "read_chat_reference",
+            json!({"handle":"shared-id"}),
+        ),
+        request("inspect", "list_peers", json!({})),
+        request("inspect", "peer_status", json!({"message_id":"peer-id"})),
+        request(
+            "invoke",
+            "send_peer",
+            json!({"peer_id":"agent-id","text":"Any findings?","request_id":"q"}),
+        ),
+    ];
     for (full_access, writable) in [(false, false), (false, true), (true, false)] {
         let config = Config {
             full_access,
@@ -1047,21 +1059,27 @@ fn verified_chat_sdk_callbacks_keep_provider_checks_and_ordinary_settings_review
             tools: multplx_host::tools::schemas("researcher"),
             ..config()
         };
-        for source in ["sdk", "plugin"] {
-            sdk_call(
-                config.clone(),
-                "mx_application",
-                shared.clone(),
-                None,
-                Some(source),
-            );
+        for args in &conversation {
+            for source in ["sdk", "plugin"] {
+                sdk_call(
+                    config.clone(),
+                    "mx_application",
+                    args.clone(),
+                    None,
+                    Some(source),
+                );
+            }
+            // In Full Access this helper injects an independent provider prompt.
+            if full_access {
+                approved_call(config.clone(), "mx_application", args.clone(), Some(false));
+            }
         }
-        // In Full Access this helper injects an independent provider prompt.
-        if full_access {
-            approved_call(config, "mx_application", shared.clone(), Some(false));
-        } else {
+        if !full_access {
             for args in [
                 request("invoke", "read_chat_reference", json!({})),
+                request("invoke", "list_peers", json!({})),
+                request("invoke", "peer_status", json!({})),
+                request("inspect", "send_peer", json!({})),
                 request("inspect", "library_list", json!({})),
                 request(
                     "invoke",
