@@ -97,23 +97,39 @@ struct ChatAnswerSelectionTests {
         #expect(quotes.count == 2)
     }
 
-    @Test func clickingTheNativeLinkStillUsesThePreviewRoute() async throws {
+    @Test(arguments: [CGFloat(1), 1.3], [false, true])
+    func clickingTheNativeLinkStillUsesThePreviewRoute(zoom: CGFloat, details: Bool) async throws {
         try await PromptTrackingLoop().run {
             let navigation = FilePreviewNavigation()
             let message = ChatMessage(id: "file", role: .assistant, text: "[Plan](/tmp/Private/Plan.md)")
             let view = HostedView(ChatMessageRows(messages: [message])
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .filePreviewLinks(for: AgentFixture.target("leaf"))
                 .chatMessageSurface()
                 .environment(navigation)
-                .environment(\.askInSideChat, { _ in Issue.record("A link click must not ask") }))
+                .environment(\.askInSideChat, { _ in Issue.record("A link click must not ask") })
+                .environment(\.accessibilityEnabled, true)
+                .workspaceScale(zoom), width: 480, height: 240)
             defer { view.close() }
-            view.window.simulatesKeyWindow = true
             try await view.wait(for: "selectable link") { !view.views(ChatSelectableText.TextView.self).isEmpty }
             let text = try #require(view.views(ChatSelectableText.TextView.self).first)
-            let frame = text.convert(text.bounds, to: view.host)
-            try view.clickMessage(CGPoint(x: frame.minX + 8, y: frame.midY))
+            let link = try FilePreviewViewerTests.FileLinkFixture(view: view, text: text)
+            @MainActor func hasTray() -> Bool { view.views(ChatMessageHitArea.Area.self).contains { $0.action == nil } }
+            if details {
+                @MainActor func action() -> HostedWidgetElement? {
+                    view.widgetElements().first { $0.id == "chat-message-details" }
+                }
+                try await view.wait(for: "message details action") { action() != nil }
+                let detailsButton = try #require(action())
+                try detailsButton.press()
+                try await view.wait(for: "open message details") { hasTray() }
+            }
+            try await link.focus()
+            try #require(hasTray() == details && !navigation.isPresented)
+            try await link.clickLink("Plan.md")
             try await view.wait(for: "normal file action") { navigation.current?.request.path == "/tmp/Private/Plan.md" }
-            #expect(!view.views(ChatMessageHitArea.Area.self).contains { $0.action == nil })
+            #expect(!navigation.canGoBack, "One click must open exactly one preview")
+            #expect(!hasTray())
         }
     }
 
