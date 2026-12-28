@@ -28,7 +28,7 @@ struct AgentTimelineEntry: Identifiable, Equatable {
         let peers = messages.compactMap { message -> Self? in
             guard let peer = message.peerNotice?.attribution, let date = message.recordedDate,
                   seen.insert(message.id).inserted else { return nil }
-            return Self(id: message.id, description: peer.title, subject: peer.route, date: date)
+            return Self(id: message.id, description: peer.timelineTitle, subject: peer.delivery, date: date)
         }
         // The host orders sub-millisecond peers. Stable sorting preserves
         // that order when two recorded times round to the same millisecond.

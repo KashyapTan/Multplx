@@ -4,52 +4,72 @@ extension NativeMessage {
     // Direction belongs to the host marker. The host supplies one name line
     // followed by plain text, which may itself contain apparent sender lines.
     var peerNotice: (attribution: PeerAttribution, body: Substring)? {
-        let direction: String
-        if hasSystemMarker("peer-in-") { direction = "From " }
-        else if hasSystemMarker("peer-out-") { direction = "To " }
+        let direction: PeerAttribution.Direction
+        if hasSystemMarker("peer-in-") { direction = .incoming }
+        else if hasSystemMarker("peer-out-") { direction = .outgoing }
         else { return nil }
 
+        let prefix = direction.rawValue + " "
         let parts = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         let header = String(parts[0])
-        guard parts.count == 2, header.hasPrefix(direction), header.count > direction.count,
+        guard parts.count == 2, header.hasPrefix(prefix), header.count > prefix.count,
               !header.contains(where: \.isNewline), ActivityText.clean(header) == header else {
-            return (PeerAttribution(route: direction + "another agent", status: status), "")
+            return (PeerAttribution(direction: direction, name: "another agent", status: status), "")
         }
-        return (PeerAttribution(route: header, status: status), parts[1])
+        let name = String(header.dropFirst(prefix.count))
+        return (PeerAttribution(direction: direction, name: name, status: status), parts[1])
     }
 }
 
 struct PeerAttribution: Equatable {
-    let route: String
+    enum Direction: String { case incoming = "From", outgoing = "To" }
+    let direction: Direction
+    let name: String
     let status: String
 
-    var title: String {
-        let label: String
+    private var statusNote: String? {
         switch status {
-        case "queued": label = "Queued"
-        case "starting", "steer_pending", "steer_submitted": label = "Sending"
-        case "started", "sent", "completed", "steer_accepted": label = "Sent"
-        case "failed": label = "Failed"
-        case "interrupted": label = "Interrupted"
-        case "cancelled": label = "Cancelled"
-        case "steer_rejected": label = "Rejected"
-        default: label = "Delivery unconfirmed"
+        case "queued": "Queued"
+        case "starting", "steer_pending", "steer_submitted": "Sending"
+        case "started", "sent", "completed", "steer_accepted": nil
+        case "failed": "Failed"
+        case "interrupted": "Interrupted"
+        case "cancelled": "Cancelled"
+        case "steer_rejected": "Rejected"
+        default: "Delivery unconfirmed"
         }
-        return "Peer message · " + label
+    }
+
+    var caption: String {
+        let label = direction.rawValue + " " + name
+        return statusNote.map { label + " · " + $0 } ?? label
+    }
+
+    private var route: String { direction.rawValue.lowercased() + " " + name }
+    var timelineTitle: String { "Message " + route }
+    var delivery: String { statusNote ?? (direction == .incoming ? "Received" : "Sent") }
+
+    func metadata(at timestamp: Date?) -> String {
+        let message = "Peer message " + route + " · " + delivery
+        guard let timestamp else { return message }
+        return message + " · " + timestamp.formatted(date: .abbreviated, time: .standard)
     }
 }
 
 struct PeerMessageRow: View {
     let peer: PeerAttribution
     let text: String
+    let timestamp: Date?
     @Environment(\.chatTextSize) private var textSize
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             AstraIcon("messages-square", size: 14).foregroundStyle(AstraStyle.muted).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: peer.route + " · " + peer.title)
+                let metadata = Text(verbatim: peer.metadata(at: timestamp))
+                Text(verbatim: peer.caption)
                     .font(.astra(.callout, weight: .medium)).foregroundStyle(AstraStyle.muted)
+                    .help(metadata).accessibilityLabel(metadata)
                 AgentDisclosure(text: text, subject: "peer message").font(.astra(size: textSize))
                     .padding(.leading, 10)
                     .overlay(alignment: .leading) { Rectangle().fill(AstraStyle.line).frame(width: 2) }
