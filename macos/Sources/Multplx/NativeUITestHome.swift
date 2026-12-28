@@ -3,6 +3,27 @@ import Darwin
 import Foundation
 
 enum NativeUITestHome {
+    // XCTest can reuse the testing bundle's preferences despite a different
+    // HOME. An absolute suite keeps the plist beside the case's Workspace
+    // and reopens it only when that same fixture is relaunched.
+    @MainActor static let preferences: UserDefaults = {
+        guard let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"],
+              let defaults = preferences(for: path, temporary: FileManager.default.temporaryDirectory.resolvingSymlinksInPath())
+        else { preconditionFailure("Expected a private XCTest preference domain") }
+        return defaults
+    }()
+
+    static func preferences(for path: String, temporary: URL) -> UserDefaults? {
+        guard let home = validate(path, temporary: temporary) else { return nil }
+        let domain = home.deletingLastPathComponent().appending(path: "ui-preferences").path
+        var metadata = stat()
+        if lstat(domain + ".plist", &metadata) == 0 {
+            guard metadata.st_uid == geteuid(), metadata.st_mode & S_IFMT == S_IFREG,
+                  metadata.st_nlink == 1, metadata.st_mode & 0o022 == 0 else { return nil }
+        } else if errno != ENOENT { return nil }
+        return UserDefaults(suiteName: domain)
+    }
+
     // Only the fixture owner's private sibling profile may participate in
     // discovery. Do not inherit a caller-supplied profile override.
     static func libraryProfile(_ path: String? = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"],

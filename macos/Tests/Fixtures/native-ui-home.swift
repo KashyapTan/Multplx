@@ -15,13 +15,49 @@ struct VerifyNativeUITestHome {
         defer { try? manager.removeItem(at: lab) }
         try manager.createDirectory(at: owner, withIntermediateDirectories: false, attributes: privateMode)
         try manager.createDirectory(at: leaf, withIntermediateDirectories: false, attributes: privateMode)
-        guard let physical = realpath(leaf.path, nil) else { fatalError("Cannot resolve test fixture") }
-        defer { free(physical) }
-        let path = String(cString: physical)
+        func physicalPath(_ url: URL) -> String {
+            guard let resolved = realpath(url.path, nil) else { fatalError("Cannot resolve test fixture") }
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        let path = physicalPath(leaf)
         func accepted(_ candidate: String, in directory: URL = service) -> Bool {
             NativeUITestHome.validate(candidate, temporary: directory)?.path == candidate
         }
         precondition(accepted(path, in: base) && accepted(path))
+        let second = lab.appending(path: "mx-ui-" + UUID().uuidString)
+        let other = second.appending(path: "Workspace")
+        try manager.createDirectory(at: second, withIntermediateDirectories: false, attributes: privateMode)
+        try manager.createDirectory(at: other, withIntermediateDirectories: false, attributes: privateMode)
+        func preferences(_ workspace: String) -> UserDefaults? {
+            NativeUITestHome.preferences(for: workspace, temporary: service)
+        }
+        let otherPath = physicalPath(other)
+        guard let first = preferences(path), let fresh = preferences(otherPath) else {
+            fatalError("Missing private test preferences")
+        }
+        first.set(110, forKey: "workspaceZoom")
+        first.set(467, forKey: "agentSideChatWidth")
+        precondition(first.synchronize())
+        precondition(fresh.object(forKey: "workspaceZoom") == nil)
+        precondition(fresh.object(forKey: "agentSideChatWidth") == nil)
+        fresh.set(90, forKey: "workspaceZoom")
+        precondition(fresh.synchronize())
+        precondition(preferences(path)?.integer(forKey: "workspaceZoom") == 110)
+        precondition(preferences(path)?.integer(forKey: "agentSideChatWidth") == 467)
+        precondition(preferences(otherPath)?.integer(forKey: "workspaceZoom") == 90)
+        let plist = owner.appending(path: "ui-preferences.plist")
+        let alias = owner.appending(path: "alias")
+        try manager.linkItem(at: plist, to: alias)
+        precondition(preferences(path) == nil)
+        try manager.removeItem(at: alias)
+        try manager.moveItem(at: plist, to: alias)
+        try manager.createSymbolicLink(at: plist, withDestinationURL: alias)
+        precondition(preferences(path) == nil)
+        try manager.removeItem(at: plist)
+        try manager.removeItem(at: alias)
+        precondition(preferences(path + "/child") == nil)
+
         let profile = owner.appending(path: "user")
         func libraryProfile() -> String? {
             NativeUITestHome.libraryProfile(path, for: leaf.resolvingSymlinksInPath(), temporary: service)

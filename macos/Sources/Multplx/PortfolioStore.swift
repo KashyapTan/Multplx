@@ -94,7 +94,12 @@ private struct PortfolioInput: Equatable {
                ids.allSatisfy({ deck[$0] != nil }) {
                 updated.orbitIndices = deck
             } else {
-                updated.orbitIndices = OrbitDeck.assign(ids, home: current.orbitDeckScope(home: updated.home), defaults: .standard)
+                #if MULTPLX_UI_TESTS
+                let defaults = NativeUITestHome.preferences
+                #else
+                let defaults = UserDefaults.standard
+                #endif
+                updated.orbitIndices = OrbitDeck.assign(ids, home: current.orbitDeckScope(home: updated.home), defaults: defaults)
             }
             projected = input
             if projectionError != nil { projectionError = nil }

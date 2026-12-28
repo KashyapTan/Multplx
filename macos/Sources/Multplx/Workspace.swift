@@ -575,6 +575,9 @@ struct MultplxApp: App {
             WorkspaceView(workspace: workspace, registerWindow: statusMenu.register,
                           restoreStatusItem: statusMenu.restoreStatusItem)
                 .font(.astra(.body))
+                #if MULTPLX_UI_TESTS
+                .defaultAppStorage(workspace.widgetDefaults)
+                #endif
         } defaultValue: {
             .main
         }

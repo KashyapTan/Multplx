@@ -23,6 +23,12 @@ enum BusyFollowUp {
         return "busyFollowUp." + digest
     }
 
+    #if MULTPLX_UI_TESTS
+    @MainActor static func mode(for target: NativeTarget) -> String {
+        mode(for: target, defaults: NativeUITestHome.preferences)
+    }
+    #endif
+
     static func mode(for target: NativeTarget, defaults: UserDefaults = .standard) -> String {
         defaults.string(forKey: preferenceKey(for: target)) == "steer" ? "steer" : "queue"
     }
