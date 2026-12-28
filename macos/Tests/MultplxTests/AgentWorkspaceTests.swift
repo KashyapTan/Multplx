@@ -784,9 +784,30 @@ struct AgentWorkspaceTests {
             #expect(hostHit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(frame)")
         }
 
+        // At 130% on a 1024-point display there is no room for docked
+        // Threads. Exercise the same search control in its drawer.
+        func checkThreads() async throws {
+            func visible(_ id: String) -> Bool {
+                view.widgetElements().contains { $0.id == id && $0.isEnabled }
+            }
+            try await view.wait(for: "Threads in chat") {
+                visible("agent-threads-open") || visible("agent-threads-search")
+            }
+            let collapsed = visible("agent-threads-open")
+            if collapsed {
+                try await checkHit("agent-threads-open")
+                try await view.clickButton("Show threads")
+            }
+            try await checkHit("agent-threads-search")
+            if collapsed {
+                try await view.clickButton("Hide threads")
+                try await checkHit("agent-threads-open")
+            }
+        }
+
         try await checkHit("workspace-find-agent")
         try #require(workspace.showAgent(AgentFixture.target("main")))
-        try await checkHit("agent-threads-search")
+        try await checkThreads()
         try FileManager.default.createDirectory(at: fixture.scratch, withIntermediateDirectories: true)
         let file = fixture.scratch.appending(path: "Plan.md")
         try "# Plan".write(to: file, atomically: true, encoding: .utf8)
@@ -795,7 +816,7 @@ struct AgentWorkspaceTests {
         try await checkHit("file-preview-close")
         #expect(!view.widgetElements().contains { $0.id == "agent-window" })
         try await view.clickButton("Close preview")
-        try await checkHit("agent-threads-search")
+        try await checkThreads()
         try await view.clickButton("Close conversation")
         try await checkHit("workspace-find-agent")
     }
