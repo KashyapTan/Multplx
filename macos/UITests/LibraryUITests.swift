@@ -798,7 +798,9 @@ extension MultplxUITests {
         closeSheet(app, "Done")
         primary(app)
         let editor = element("chat-composer", app)
-        let row = app.buttons["composer-tool-annual-report"]
+        let suggestions = app.groups["composer-suggestions"]
+        let skillID = "composer-tool-annual-report"
+        let row = app.buttons[skillID]
         let remove = app.buttons["chat-skill-remove"]
         for prefix in ["/", "@"] {
             draft("Keep " + prefix + "annual", in: app)
@@ -806,9 +808,18 @@ extension MultplxUITests {
             if prefix == "/" {
                 editor.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
             } else {
-                row.click()
+                // The last suggestion can sit flush with the viewport edge.
+                // A direct XCTest click tries to scroll this already visible row.
+                let list = suggestions.scrollViews.containing(.button, identifier: skillID).element
+                let frame = row.frame
+                try requireSetup(list.exists && !frame.isEmpty && list.frame.contains(frame)
+                                 && suggestions.frame.contains(list.frame)
+                                 && app.windows["Multplx"].frame.contains(suggestions.frame) && ownsForeground(app),
+                                 "Skill suggestion is outside the active list")
+                clickWorkerControl(row, in: app)
             }
             try requireSetup(remove.existsOrWait(timeout: 5), "Autocomplete did not attach a skill")
+            XCTAssertTrue(suggestions.waitForNonExistence(timeout: 5))
             XCTAssertEqual(remove.label, "Remove skill annual-report")
             XCTAssertEqual(editor.value as? String, "Keep ")
             remove.click()
