@@ -108,6 +108,8 @@ struct AgentThreadsShell<Conversation: View>: View {
             failed = true
             return
         }
+        let task = scope.model.byID[PortfolioTask.key(for: target)]
+        navigation.reveal(group: task.map { AgentThreadStatus(node: $0, state: workspace.host.snapshot) })
         drawer = nil
     }
 

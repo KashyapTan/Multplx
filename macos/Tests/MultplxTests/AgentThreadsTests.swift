@@ -33,6 +33,27 @@ struct AgentThreadsTests {
         #expect(tree.filter(filter.matches).count == 4)
     }
 
+    @Test func openingATaskRevealsTheSelectedThreadAndKeepsOtherGroupsCollapsed() throws {
+        let tree = try rows(AgentFixture.snapshot())
+        let selected = try #require(tree.first { $0.agent.id == "leaf" })
+        var navigation = AgentThreadNavigation()
+        navigation.mode = .status
+        navigation.collapsed = [.needsMe, .working, .done]
+        navigation.searching = true
+        navigation.query = "Dates"
+        #expect(!navigation.matches(selected))
+        navigation.reveal(group: selected.status)
+        #expect(navigation.matches(selected))
+        #expect(!navigation.searching && navigation.query.isEmpty)
+        #expect(navigation.mode == .status)
+        #expect(navigation.collapsed == [.working, .done])
+        let first = navigation.revealRequest
+        navigation.reveal(group: selected.status)
+        #expect(navigation.revealRequest != first)
+        navigation.reveal(group: nil)
+        #expect(navigation.collapsed == [.working, .done])
+    }
+
     @Test func detachedAndCyclicBranchesDoNotInventRootEdges() throws {
         var state = AgentFixture.snapshot()
         state.agents[1].parentID = "leaf"

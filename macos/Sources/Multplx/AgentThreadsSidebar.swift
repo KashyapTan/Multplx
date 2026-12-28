@@ -37,6 +37,15 @@ struct AgentThreadNavigation {
     var collapsed = Set<AgentThreadStatus>()
     var searching = false
     var query = ""
+    private(set) var revealRequest = 0
+
+    mutating func reveal(group: AgentThreadStatus?) {
+        query = ""
+        searching = false
+        if let group { collapsed.remove(group) }
+        // Even the same thread may be offscreen or in a collapsed section.
+        revealRequest &+= 1
+    }
 
     var search: String { searching ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
 
@@ -71,6 +80,12 @@ struct AgentThreadsSidebar: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-threads")
         .onChange(of: workspace.threadSearchRequest) { focusedSearch = true }
+        .onChange(of: navigation.searching) {
+            if !navigation.searching {
+                highlighted = nil
+                focusedSearch = false
+            }
+        }
     }
 
     private var heading: some View {
@@ -96,8 +111,6 @@ struct AgentThreadsSidebar: View {
     }
 
     private func endSearch() {
-        highlighted = nil
-        focusedSearch = false
         navigation.query = ""
         navigation.searching = false
     }
@@ -113,6 +126,7 @@ struct AgentThreadsSidebar: View {
                 .onKeyPress(.downArrow) { move(1, in: results) }
                 .onKeyPress(.upArrow) { move(-1, in: results) }
                 .onSubmit {
+                    guard !navigation.search.isEmpty else { return }
                     if let row = results.first(where: { $0.id == highlighted }) ?? results.first {
                         select(row.agent.target)
                     }
@@ -126,7 +140,7 @@ struct AgentThreadsSidebar: View {
     }
 
     private func move(_ offset: Int, in results: [AgentThreads.Row]) -> KeyPress.Result {
-        guard !results.isEmpty else { return .handled }
+        guard !navigation.search.isEmpty, !results.isEmpty else { return .handled }
         let index = results.firstIndex(where: { $0.id == highlighted }) ?? -1
         highlighted = results[max(0, min(index + offset, results.count - 1))].id
         return .handled
@@ -187,6 +201,9 @@ struct AgentThreadsSidebar: View {
                 if let selectedGroup { navigation.collapsed.remove(selectedGroup) }
             }
             .onChange(of: selection, initial: true) {
+                if let selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: navigation.revealRequest) {
                 if let selection { proxy.scrollTo(selection) }
             }
             .onChange(of: highlighted) {

@@ -416,6 +416,32 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func openingTheCurrentThreadReturnsToItsTranscriptWithoutReplacingTheEditor() async throws {
+        let fixture = try await AgentWorkspaceFixture()
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let target = AgentSample.target
+        try #require(workspace.showAgent(target))
+        let selection = try #require(workspace.sheet?.agent)
+        let editor = workspace.chat.drafts.drafts(for: target)
+        editor.draft.text = "Reviewer only"
+        let hit = WorkspaceSearchHit(id: "match", sessionID: "main", conversationID: "leaf", sourceID: "message",
+                                     kind: "message", speaker: "assistant", agentName: "Details", sessionTitle: "Launch",
+                                     projectName: nil, timestampMs: nil, prefix: "", matched: "Receipt", suffix: "")
+        for tab in AgentWorkspaceTab.allCases {
+            selection.workspaceTab = tab
+            selection.searchDetail = WorkspaceSearchDetail(hit: hit, target: target, text: "Receipt", truncated: true)
+            #expect(!workspace.openThread(AgentFixture.target("leaf", turn: "old"), from: selection, in: fixture.snapshot))
+            #expect(selection.workspaceTab == tab && selection.searchDetail != nil)
+            #expect(workspace.openThread(target, from: selection, in: fixture.snapshot))
+            #expect(selection.workspaceTab == .transcript && selection.searchDetail == nil)
+            #expect(workspace.sheet?.agent === selection)
+            #expect(workspace.chat.drafts.drafts(for: target) === editor)
+            #expect(editor.draft.text == "Reviewer only")
+        }
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func threadNavigationRefusesToHideANonDurableComposerDraft() async throws {
         let fixture = try await AgentWorkspaceFixture()
         defer { fixture.close() }

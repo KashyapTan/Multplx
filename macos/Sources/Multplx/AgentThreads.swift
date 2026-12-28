@@ -105,7 +105,13 @@ extension Workspace {
               snapshot.primary?.nativeTarget?.conversationID == current.primary?.nativeTarget?.conversationID,
               chat.agent(for: target)?.target == target else { return false }
         let source = chat.displayedAgent(for: original)?.target ?? original
-        if source == target { return true }
+        if source == target {
+            // A task can point back to the currently mounted Timeline, Files
+            // or a clipped search result. Reuse its editor and visit.
+            selection.searchDetail = nil
+            selection.workspaceTab = .transcript
+            return true
+        }
         guard !chat.drafts.hasInput(for: source) || chat.drafts.canLeave(source) else { return false }
         return showAgent(target)
     }
