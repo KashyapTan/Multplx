@@ -121,7 +121,7 @@ else
       END {
         if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 5)) exit 1
         if (side_chats < 5) exit 1
-        if (peer_messages < 4) exit 1
+        if (peer_messages < 5) exit 1
         if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1

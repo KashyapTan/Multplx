@@ -363,3 +363,93 @@ fn a_valid_id_does_not_cross_workspace_sessions() {
     lab.no_children();
     assert_eq!(inputs(&lab, agent(&first, "leaf")), ["Check old work"]);
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic providers"]
+fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrator() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    let session = host.read("snapshot")["workspace_session_id"].clone();
+    let [author, reader] = [
+        "0d058130-efb7-4bb5-aef3-bef86bf78dc2",
+        "5d5532eb-a3b0-4dc8-9138-f25552f9a229",
+    ]
+    .map(|id| {
+        let request = json!({"op":"create_worker_thread","id":id,
+            "expected_workspace_session_id":session});
+        let receipt = host.main(request.clone());
+        assert_eq!(host.main(request), receipt);
+        receipt["message"].as_str().unwrap().to_owned()
+    });
+    let blank = host.read("snapshot");
+    assert_eq!(blank["workspace_session_id"], session);
+    assert_eq!(blank["agents"].as_array().unwrap().len(), 3);
+    for task in [&author, &reader] {
+        let worker = agent(&blank, task);
+        assert_eq!(worker["role"], "worker");
+        assert!(worker["parent_id"].is_null());
+        assert!(worker["target"]["session_id"].is_null());
+        assert_eq!(worker["messages"], json!([]));
+    }
+    assert!(lab.inputs().is_empty());
+    host.accept(
+        json!({"op":"send","mode":"queue","target":agent(&blank,&author)["target"],
+        "text":"orchard first"}),
+    );
+    let first = host.until(|s| idle(s, &author));
+    assert_eq!(lab.inputs(), ["orchard first"]);
+
+    // The first prompt in a second thread can reference the first thread.
+    let target = &agent(&first, &reader)["target"];
+    let picker = host.ask(json!({"op":"search_chat_references","target":target,
+        "query":agent(&first,&author)["name"],"limit":20}));
+    let selection = &picker["value"]["chat_references"][0];
+    assert_eq!(selection["current_session"], true, "{picker}");
+    assert_eq!(
+        selection["id"],
+        agent(&first, &author)["chat_reference"]["id"]
+    );
+    host.accept(json!({"op":"send","mode":"queue","target":target,
+        "text":"controlled reference read","chat_reference_ids":[selection["id"]]}));
+    let ready = host.until(|s| idle(s, &reader));
+    assert!(answer(&ready, &reader).ends_with("Read first"));
+    assert_ne!(
+        agent(&ready, &author)["target"]["session_id"],
+        agent(&ready, &reader)["target"]["session_id"]
+    );
+    let side = side_chat::question(&mut host, agent(&ready, &author));
+    assert_eq!(
+        agent(&side, &author)["messages"],
+        agent(&ready, &author)["messages"]
+    );
+
+    for (sender, recipient) in [(&author, &reader), (&reader, &author)] {
+        let source = agent(&ready, sender);
+        let destination = agent(&ready, recipient);
+        let name = destination["name"].as_str().unwrap();
+        host.accept(json!({"op":"send","target":source["target"],"mode":"queue",
+            "text":format!("peer fixture wake {name}")}));
+        let delivered = host.until(|s| {
+            idle(s, sender) && idle(s, recipient) && answer(s, sender).ends_with("Woke teammate")
+        });
+        let input = inputs(&lab, destination);
+        let body = envelope(input.last().unwrap());
+        assert_eq!(body["name"], source["name"]);
+        assert_eq!(body["text"], "New finding");
+        assert!(main_target(&delivered)["session_id"].is_null());
+        assert_eq!(agent(&delivered, "main")["messages"], json!([]));
+        assert_eq!(delivered["evidence"], json!([]));
+    }
+
+    // Peer IDs remain scoped to the original workspace session.
+    let peers = directory(&mut host, &reader);
+    let peer = named(&peers, agent(&ready, &author)["name"].as_str().unwrap());
+    assert_eq!(peer["role"], "worker");
+    let old = host.read("snapshot");
+    sessions::create(&mut host, &old);
+    assert_eq!(directory(&mut host, "main"), json!([]));
+    refuse(&mut host, json!([peer["id"]]));
+    host.quit();
+    lab.no_children();
+    assert_eq!(inputs(&lab, agent(&ready, &author)).len(), 3);
+}
