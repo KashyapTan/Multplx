@@ -1137,12 +1137,15 @@ extension ChatUITests {
     @MainActor @objc
     func testSideChatLeavesTheFirstTurnRunningAndOnlyAddsAnAnswerToTheDraft() async throws {
         let app = try await launch(connectedChat: true)
-        // At the two docking thresholds the panel may already be at
-        // both width limits. Give it room to move in either direction.
-        let width = app.windows["Multplx"].frame.width
-        if width < 980 || (1120..<1220).contains(width) {
-            app.typeKey("-", modifierFlags: .command)
-        }
+        // At 80% zoom, 884 window points give both panels room to dock
+        // and resize without reaching a limit on a 1024-point desktop.
+        let window = app.windows["Multplx"]
+        try requireSetup(ownsForeground(app), "Lost focus before resizing the workspace")
+        app.typeKey("0", modifierFlags: .command)
+        if abs(window.frame.width - 884) > 2 { resizeWorkspace(window: window, toWidth: 884) }
+        let scale: CGFloat = 0.8
+        app.typeKey("-", modifierFlags: .command)
+        app.typeKey("-", modifierFlags: .command)
         let open = app.buttons["agent-side-chat-open"]
         let panel = element("side-chat-pane", app)
         let side = app.textViews["side-chat-composer"]
@@ -1155,42 +1158,66 @@ extension ChatUITests {
         try requireSetup(button("chat-stop", app).isEnabled, "Missing busy source")
         draft(note, in: app)
         let rail = element("agent-thread-rail", app)
-        let wasVisible = rail.exists
-        let originalWidth = rail.exists ? rail.frame.width : 0
+        let divider = element("agent-rail-divider", app)
+        func resize(_ pane: XCUIElement, by delta: CGFloat, using input: () -> Void) throws {
+            try requireSetup(ownsForeground(app) && pane.exists && divider.exists, "Missing docked panel or divider")
+            let before = pane.frame
+            let edge = divider.frame.midX
+            input()
+            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                abs(pane.frame.width - before.width - delta) <= 2
+            }, object: nil)
+            let result = XCTWaiter.wait(for: [moved], timeout: 5)
+            try requireSetup(result == .completed,
+                             "Expected width change \(delta), got \(pane.frame.width - before.width) for \(pane.identifier)")
+            XCTAssertEqual(pane.frame.maxX, before.maxX, accuracy: 2)
+            XCTAssertEqual(divider.frame.midX, edge - delta, accuracy: 2)
+        }
+        func drag(_ pane: XCUIElement, by delta: CGFloat) throws {
+            try resize(pane, by: delta) {
+                let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                handle.click(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: -delta, dy: 0)))
+            }
+        }
+        func arrows(_ pane: XCUIElement) throws {
+            try resize(pane, by: -16 * scale) {
+                app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+            }
+            try resize(pane, by: 16 * scale) {
+                app.typeKey(XCUIKeyboardKey.leftArrow.rawValue, modifierFlags: [])
+            }
+        }
+
+        try requireSetup(rail.existsOrWait(timeout: 5) && divider.exists, "Missing Tasks and Git")
+        try drag(rail, by: 20 * scale)
+        try arrows(rail)
+        try drag(rail, by: -10 * scale)
+        let originalWidth = rail.frame.width
         button("agent-side-chat-open", app).click()
         try requireSetup(side.existsOrWait(timeout: 5) && side.isEnabled &&
                          side.wait(for: \.isHittable, toEqual: true, timeout: 5), "Missing side composer")
         XCTAssertFalse(rail.exists)
         try await observed(["wait"])
 
-        let divider = element("agent-rail-divider", app)
-        try requireSetup(divider.existsOrWait(timeout: 5), "Missing right panel divider")
-        func drag(_ points: CGFloat) throws -> CGRect {
-            let before = panel.frame
-            let handle = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            handle.click(forDuration: 0.2, thenDragTo: handle.withOffset(CGVector(dx: points, dy: 0)))
-            let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                let delta = before.width - panel.frame.width
-                return points > 0 ? delta > 15 : delta < -15
-            }, object: nil)
-            let result = XCTWaiter.wait(for: [moved], timeout: 5)
-            try requireSetup(result == .completed,
-                             "Dragging \(points) points did not resize Side Chat from \(before) to \(panel.frame)")
-            let after = panel.frame
-            XCTAssertEqual(after.maxX, before.maxX, accuracy: 2)
-            XCTAssertTrue(after.contains(side.frame))
-            return after
-        }
-        // At 936 points the default 380-point pane can grow by only 15.
-        // Shrink first so both physical drags have room to travel.
-        let initial = panel.frame
-        let narrow = try drag(60)
-        XCTAssertLessThan(narrow.width, initial.width - 15)
-        let wide = try drag(-60)
-        XCTAssertGreaterThan(wide.width, narrow.width + 15)
-        XCTAssertTrue(side.isHittable)
+        try drag(panel, by: -50 * scale)
+        XCTAssertTrue(panel.frame.contains(side.frame))
+        try drag(panel, by: 50 * scale)
+        XCTAssertTrue(panel.frame.contains(side.frame))
+        try arrows(panel)
+        XCTAssertTrue(side.isHittable && panel.frame.contains(side.frame))
         reviewWindow(app, named: "Side Chat during the first turn")
 
+        // Do not click the editor first. Escape from the focused divider
+        // must dismiss only Side Chat and restore the resized task rail.
+        try requireSetup(ownsForeground(app), "Lost focus before divider Escape")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try requireSetup(panel.waitForNonExistence(timeout: 5) && rail.existsOrWait(timeout: 5),
+                         "Divider Escape did not restore Tasks and Git")
+        XCTAssertEqual(rail.frame.width, originalWidth, accuracy: 2)
+        XCTAssertTrue(button("chat-stop", app).isEnabled)
+        XCTAssertEqual(editor.value as? String, note)
+        open.click()
+        try requireSetup(side.wait(for: \.isHittable, toEqual: true, timeout: 5), "Side editor did not reopen")
         side.click()
         try requireSetup(ownsForeground(app), "Lost focus after clicking the resized editor")
         app.typeText(question)
@@ -1205,8 +1232,8 @@ extension ChatUITests {
         XCTAssertEqual(editor.value as? String, note)
         button("side-chat-close", app).click()
         XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(rail.exists, wasVisible)
-        if wasVisible { XCTAssertEqual(rail.frame.width, originalWidth, accuracy: 2) }
+        try requireSetup(rail.existsOrWait(timeout: 5), "Task rail did not return after closing Side Chat")
+        XCTAssertEqual(rail.frame.width, originalWidth, accuracy: 2)
         XCTAssertFalse(message(question, in: app).exists)
         XCTAssertFalse(message("Received: " + question, in: app).exists)
         XCTAssertEqual(editor.value as? String, note)

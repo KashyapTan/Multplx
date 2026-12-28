@@ -117,8 +117,8 @@ extension AgentThreadSplitTests {
         var closes = 0
         var widths = [Int]()
         let split = DividerFixture(side: side, dismiss: { closes += 1 }, resized: { widths.append($0) })
-        // Keep the 1105-point split inside a 1024-point display. Measure
-        // the gesture in window points and assert the logical widths.
+        // Match the signed drag test's viewport. Here AppKit's key loop and
+        // accessibility actions exercise the divider in a hidden window.
         let scale: CGFloat = 0.8
         let view = HostedView(split.workspaceScale(scale).environment(\.accessibilityEnabled, true),
                               width: 1105 * scale, height: 730 * scale)
@@ -142,21 +142,23 @@ extension AgentThreadSplitTests {
         let initial = side ? 408 : 300
         try await view.wait(for: "divider accepts a hit at its initial width") { matches(initial) }
         let screen = try #require(frame())
-        let rect = view.host.convert(view.window.convertFromScreen(screen), from: nil)
-        // The handle straddles the panel edge. Start on its panel side.
-        // At 80% both 25 and 60 logical points land on whole window points
-        // even at 1x backing, so neither end of the drag needs rounding.
-        let start = CGPoint(x: rect.midX.rounded() + 1, y: rect.midY.rounded())
-        let change = side ? -60 : 25
-        let travel = CGFloat(change) * scale
-        let end = CGPoint(x: start.x + travel, y: start.y)
-        try #require(rect.contains(start) && view.host.bounds.contains(end))
-        // SwiftUI observes the drag through the application's local event path.
-        try view.clickMessage(start, draggingTo: end)
+        let center = CGPoint(x: screen.midX, y: screen.midY)
+        let handle = try #require(view.host.accessibilityHitTest(center) as AnyObject?)
+        view.window.selectNextKeyView(nil)
+        let focused = try #require(view.window.firstResponder as? NSView)
+        try #require(focused.isDescendant(of: view.host))
+        let bounds = focused.convert(focused.bounds, to: nil)
+        let point = view.window.convertPoint(toScreen: CGPoint(x: bounds.midX, y: bounds.midY))
+        let focusHit = view.host.accessibilityHitTest(point) as AnyObject?
+        try #require(focusHit?.accessibilityIdentifier?() == "agent-rail-divider")
 
-        // Distinguish a missing event from an incorrect committed width.
-        try await view.wait(for: "pointer delivery \(start) to \(end)") { !widths.isEmpty }
-        let expected = initial - change
+        // Tasks starts at its upper limit. Shrink it before testing the
+        // left arrow. Side Chat has room to expand from its saved width.
+        if side { _ = handle.accessibilityPerformIncrement?() }
+        else { _ = handle.accessibilityPerformDecrement?() }
+        try await view.wait(for: "accessibility adjustment") { !widths.isEmpty }
+        let expected = initial + (side ? 16 : -16)
+        let travel = CGFloat(initial - expected) * scale
         try #require(widths == [expected])
         try await view.wait(for: "resized divider") { matches(expected) }
         let moved = try #require(frame())
