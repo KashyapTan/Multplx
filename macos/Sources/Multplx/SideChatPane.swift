@@ -16,6 +16,7 @@ struct SideChatPane: View {
     let workspace: Workspace
     let scope: AgentWorkspaceScope
     let docked: Bool
+    let covered: Bool
     let close: () -> Void
 
     var body: some View {
@@ -56,8 +57,7 @@ struct SideChatPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AstraStyle.rail)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("side-chat-pane")
+        .agentPanelCovered(covered, identifier: "side-chat-pane")
     }
 
     static func title(_ text: String) -> String {

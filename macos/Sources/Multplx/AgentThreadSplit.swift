@@ -44,6 +44,9 @@ extension View {
             .allowsHitTesting(!covered)
             .accessibilityElement(children: covered ? .ignore : .contain)
             .accessibilityIdentifier(covered ? "" : identifier)
+            // AppKit can still return the ignored group for a center hit.
+            // Prefer the visible controls whenever their frames overlap.
+            .accessibilitySortPriority(covered ? 0 : 1)
             .accessibilityHidden(covered)
     }
 }
@@ -75,7 +78,9 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
                 panel
                     .frame(width: width)
                     .clipped()
-                    .overlay(alignment: .leading) { divider(width).offset(x: -6) }
+                    .overlay(alignment: .leading) {
+                        if !layout.threadsDrawer { divider(width).offset(x: -6) }
+                    }
             }
         }
         .coordinateSpace(name: space)
@@ -117,6 +122,7 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
             .accessibilityLabel("Resize right panel")
             .accessibilityValue("\(Int(width)) points")
             .accessibilityIdentifier("agent-rail-divider")
+            .accessibilitySortPriority(1)
             .accessibilityAdjustableAction { direction in move(direction == .increment ? -16 : 16) }
             .help("Drag or use the left and right arrow keys to resize")
     }

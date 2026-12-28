@@ -88,6 +88,7 @@ struct AgentThreadsSidebar: View {
     let scope: AgentWorkspaceScope
     @Binding var navigation: AgentThreadNavigation
     let select: (NativeTarget) -> Void
+    let covered: Bool
     let close: () -> Void
     @FocusState private var focusedSearch: Bool
     @State private var highlighted: String?
@@ -105,8 +106,7 @@ struct AgentThreadsSidebar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AstraStyle.rail)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("agent-threads")
+        .agentPanelCovered(covered, identifier: "agent-threads")
         .onChange(of: navigation.searching) {
             if !navigation.searching {
                 highlighted = nil

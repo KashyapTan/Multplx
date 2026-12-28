@@ -73,7 +73,7 @@ struct AgentThreadsShell<Conversation: View>: View {
                              preferredWidth: side ? $sideWidth : $taskWidth) {
                 HStack(spacing: 0) {
                     if layout.threads {
-                        threads(width: layout.threadsWidth)
+                        threads(width: layout.threadsWidth, covered: layout.railDrawer)
                         Divider()
                     }
                     conversation(controls(width: width, layout: layout))
@@ -157,8 +157,8 @@ struct AgentThreadsShell<Conversation: View>: View {
         panels.drawer = nil
     }
 
-    private func threads(width: CGFloat) -> some View {
-        AgentThreadsSidebar(workspace: workspace, scope: scope, navigation: $navigation, select: select) {
+    private func threads(width: CGFloat, covered: Bool = false) -> some View {
+        AgentThreadsSidebar(workspace: workspace, scope: scope, navigation: $navigation, select: select, covered: covered) {
             if panels.drawer == .threads { panels.drawer = nil } else { panels.showThreads = false }
         }
         .frame(width: width)
@@ -172,13 +172,14 @@ struct AgentThreadsShell<Conversation: View>: View {
             let tasks = panels.layout(width: width, parent: nil, preferredWidth: CGFloat(taskWidth))
             if !side || panels.showRail {
                 AgentThreadRail(workspace: workspace, scope: scope, inspector: $railInspector,
-                                select: select, covered: side, close: closeTasks)
+                                select: select, covered: side || layout.threadsDrawer, close: closeTasks)
                     .frame(width: side ? tasks.railWidth : nil)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
                     .opacity(side ? 0 : 1)
             }
             if side {
-                SideChatPane(workspace: workspace, scope: scope, docked: layout.rail, close: closeSideChat)
+                SideChatPane(workspace: workspace, scope: scope, docked: layout.rail,
+                             covered: layout.threadsDrawer, close: closeSideChat)
             }
         }
     }
