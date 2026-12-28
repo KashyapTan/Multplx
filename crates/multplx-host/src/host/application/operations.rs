@@ -556,8 +556,16 @@ pub(super) fn discover(config: &Configuration, caller: &Caller, session: &str) -
 
 // Reject unknown and foreign conversation IDs before inspecting assignment
 // state. Even an unavailable lifecycle action can reveal another task's queue.
+pub(super) fn visible(state: &State, session: &str, cid: &str) -> bool {
+    state.session_of(cid) == Some(session)
+        && state
+            .chats
+            .get(cid)
+            .is_some_and(|chat| !chat.agent.target.is_side_chat())
+}
+
 fn check_scope(state: &State, session: &str, args: &Values) -> Result<(), String> {
-    let foreign = |cid: &str| state.session_of(cid) != Some(session);
+    let foreign = |cid: &str| !visible(state, session, cid);
     let choices = args
         .get("choices")
         .and_then(Value::as_array)

@@ -315,6 +315,7 @@ impl Execution {
     ) -> Result<Self, Error> {
         if target.validate().is_err()
             || target.turn_id.is_some()
+            || target.is_side_chat() != (config.role == "side_chat")
             || target.session_id != config.resume
             || root_id.is_empty()
             || home_lease.is_empty()
@@ -323,6 +324,15 @@ impl Execution {
             || config.full_access && (config.probe || config.account.is_none())
         {
             return Err(Error::Stale);
+        }
+        if target.is_side_chat()
+            && (config.library_mcp
+                || !config.mcp_servers.is_empty()
+                || !config.native_capabilities.is_empty()
+                || config.native_command_message.is_some()
+                || !config.tools.is_empty() && config.tools != crate::tools::schemas(&config.role))
+        {
+            return Err(Error::Policy);
         }
         let (sender, receiver) = mpsc::sync_channel(32);
         let route = Arc::new(Mutex::new(Route {

@@ -255,6 +255,7 @@ impl Host {
         let dispatch = chat.execution.as_ref().ok_or(CHANGED)?;
         let account = chat.launch_account(state)?;
         if self.quitting
+            || target.is_side_chat()
             || chat.agent.target != *target
             || run.target != *target
             || run.probe.is_some()

@@ -56,6 +56,10 @@ pub(crate) enum SdkSubmission {
 /// authority. The host still validates the arguments, actor and live grant.
 pub(crate) fn sdk_submission(role: &str, name: &str, args: &Value) -> Option<SdkSubmission> {
     use crate::application::Request;
+    if role == "side_chat" {
+        side_reference(name, args).ok()?;
+        return Some(SdkSubmission::Conversation);
+    }
     let capability = schema::validate(role, name, args).ok()?;
     if !capability.can_submit() {
         return None;
@@ -85,13 +89,33 @@ pub(crate) fn sdk_submission(role: &str, name: &str, args: &Value) -> Option<Sdk
     Some(SdkSubmission::Standard)
 }
 
-fn application_action(role: &str, args: &Value) -> Result<Action, String> {
+fn application_request(args: &Value) -> Result<crate::application::Request, String> {
     let request = args["request"]
         .as_str()
         .ok_or("missing application request")?;
-    let request = crate::application::Request::untrusted(
+    crate::application::Request::untrusted(
         serde_json::from_str(request).map_err(|_| "Expected a JSON object string.")?,
-    )?;
+    )
+}
+
+/// Side chats have no assignment scope, receipts or settings access. Only
+/// the live reference owner can resolve a handle and authorize its source.
+pub(crate) fn side_reference(
+    name: &str,
+    args: &Value,
+) -> Result<crate::application::Values, String> {
+    schema::validate("side_chat", name, args)?;
+    match application_request(args)? {
+        crate::application::Request::Inspect {
+            operation,
+            arguments,
+        } if operation == "read_chat_reference" => Ok(arguments),
+        _ => Err("Side Chat can only read its source conversation.".into()),
+    }
+}
+
+fn application_action(role: &str, args: &Value) -> Result<Action, String> {
+    let request = application_request(args)?;
     // A resumed thread may retain its original tool inventory. Preserve the
     // existing application authorization and validate the exact same schema.
     if let crate::application::Request::Invoke {
@@ -403,6 +427,17 @@ pub fn dispatch(
 
 pub(crate) const REPAIR_PREFIX: &str = "review:";
 
+pub(crate) fn validate_call(call_id: &str, args: &Value) -> Result<(), String> {
+    if call_id.trim().is_empty()
+        || call_id.len() > 512
+        || call_id.chars().any(char::is_control)
+        || args.to_string().len() > MAX_FRAME_BYTES
+    {
+        return Err("invalid provider call".into());
+    }
+    Ok(())
+}
+
 /// Existing Codex threads retain the original mx_revise schema. Use a
 /// distinct non-hex binding namespace so no expired repair can be a brief.
 pub(crate) fn dispatch_with_repair(
@@ -418,13 +453,7 @@ pub(crate) fn dispatch_with_repair(
     if actor.session_id.is_none() || actor.turn_id.is_none() || scope.actor.state != "busy" {
         return Err("active provider turn required".into());
     }
-    if call_id.trim().is_empty()
-        || call_id.len() > 512
-        || call_id.chars().any(char::is_control)
-        || args.to_string().len() > MAX_FRAME_BYTES
-    {
-        return Err("invalid provider call".into());
-    }
+    validate_call(call_id, &args)?;
     use authority::Operation;
     let capability = schema::validate(&scope.actor.role, name, &args)?;
     let child = capability.resolve(&scope, &args)?;

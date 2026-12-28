@@ -41,6 +41,15 @@ pub fn schemas(role: &str) -> Vec<Value> {
 }
 
 fn registrations(role: &str) -> Vec<(Capability, Value)> {
+    // A side conversation is deliberately absent from CHILD_ROLES, so it
+    // can never be delegated to or participate in assignment operations.
+    if role == "side_chat" {
+        return vec![tool(
+            Operation::Application,
+            r#"Read the source conversation. Encode request as one JSON string {"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"<source handle>"}}. To read older messages include the returned before cursor in arguments."#,
+            object(json!({"request":text(32768)}), &["request"]),
+        )];
+    }
     if !known_role(role) {
         return vec![];
     }

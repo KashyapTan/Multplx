@@ -156,7 +156,7 @@ pub(crate) fn check_cli_launch(config: &Config) -> Result<(), Error> {
     if !config.probe && config.account.is_none() {
         return Err(Error::Auth);
     }
-    if config.writable && config.role != "implementer" {
+    if config.writable && !config.writable_checkout() {
         return Err(Error::Policy);
     }
     if !config.mcp_servers.is_empty()

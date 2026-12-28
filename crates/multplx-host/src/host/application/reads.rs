@@ -154,7 +154,7 @@ impl Host {
         let conversations = state
             .chats
             .keys()
-            .filter(|cid| state.session_of(cid) == Some(session))
+            .filter(|cid| operations::visible(state, session, cid))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         let caller = caller.clone();

@@ -50,6 +50,9 @@ impl<'a> Scope<'a> {
         let mut homes = BTreeSet::new();
         for agent in &current.agents {
             let t = &agent.target;
+            if t.is_side_chat() || agent.role == "side_chat" {
+                continue;
+            }
             if t.owner_id == current.owner_id
                 && t.epoch == actor.epoch
                 && (!homes.insert(&t.home_id)

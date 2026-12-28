@@ -21,6 +21,7 @@ pub(super) fn prepare(home: &Path, config: &mut Config, purpose: Purpose) -> Res
         // Per-turn approvals live in the Multplx workspace. Never copy
         // settings into a user's CLI profile or attach servers on probes.
         if matches!(purpose, Purpose::Turn)
+            && config.role != "side_chat"
             && !config.probe
             && !config.logout
             && !config.usage_only
@@ -251,6 +252,10 @@ fn account_probes_and_saved_session_verification_exclude_even_enabled_servers() 
     prepare(&host.home, &mut approved, Purpose::Turn).unwrap();
     assert_eq!(approved.mcp_servers.len(), 1);
 
+    let mut verify = approved.clone();
+    verify.role = "side_chat".into();
+    prepare(&host.home, &mut verify, Purpose::Turn).unwrap();
+    assert!(verify.mcp_servers.is_empty());
     let mut verify = approved.clone();
     verify.resume = Some("prior-session".into());
     prepare(&host.home, &mut verify, Purpose::Verification).unwrap();
