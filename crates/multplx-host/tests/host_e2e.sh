@@ -102,6 +102,7 @@ else
       /^test controlled::enterprise::timeout_before_submission_.* ok$/ { retry = 1 }
       /^test controlled::enterprise::paged_discovery_.* ok$/ { pages = 1 }
       /^test controlled::workflow::(identical_messages|cursor_starts|conversational_servers|hidden_question)_.* ok$/ { workflows++ }
+      /^test controlled::side_chat::.* ok$/ { side_chats++ }
       /^test controlled::peers::.* ok$/ { peer_messages++ }
       /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
@@ -119,6 +120,7 @@ else
       /^test controlled::results::recovery::verified_exit_.* ok$/ { interrupted++ }
       END {
         if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 5)) exit 1
+        if (side_chats < 5) exit 1
         if (peer_messages < 4) exit 1
         if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1

@@ -318,7 +318,9 @@ fn main() {
                         "listed",
                         json!({"id":1,"jsonrpc":"2.0","method":"tools/list","params":{}}),
                     );
-                    library::check_tools(&listed["result"]["tools"]);
+                    if library::side_inventory(&listed["result"]["tools"]) {
+                        trace.record("side-inventory", json!(env::current_dir().unwrap()));
+                    }
                     inventory = listed["result"]["tools"]
                         .as_array()
                         .unwrap()

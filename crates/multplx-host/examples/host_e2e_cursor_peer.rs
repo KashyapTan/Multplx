@@ -19,7 +19,7 @@ struct Bridge {
 }
 
 impl Bridge {
-    fn new(server: &Value) -> Self {
+    fn new(server: &Value, trace: &Trace) -> Self {
         assert_eq!(server["name"], "multplx");
         let command = Path::new(server["command"].as_str().unwrap());
         assert!(command.is_absolute() && command.ends_with("multplx-host"));
@@ -45,7 +45,9 @@ impl Bridge {
         bridge.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}));
         let listing =
             bridge.request(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}));
-        library::check_tools(&listing["tools"]);
+        if library::side_inventory(&listing["tools"]) {
+            trace.record("side-inventory", json!(env::current_dir().unwrap()));
+        }
         bridge
     }
     fn send(&mut self, v: Value) {
@@ -306,7 +308,7 @@ fn main() {
                     assert_eq!(p["mcpServers"], json!([]));
                 } else {
                     assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
-                    bridge = Some(Bridge::new(&p["mcpServers"][0]));
+                    bridge = Some(Bridge::new(&p["mcpServers"][0], &trace));
                 }
                 options(mode, &trace.session, &controls, model)
             }
