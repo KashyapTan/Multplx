@@ -5,8 +5,27 @@ import Testing
 private struct ZoomSample: View {
     let zoom: CGFloat
     let expanded: Bool
+    var distributed = false
+    @Environment(\.displayScale) private var backing
 
     var body: some View {
+        if distributed {
+            // Exercise the same drawing adapter without a shared geometry
+            // group. The surrounding text must remain at the window scale.
+            VStack(spacing: 0) {
+                Text("Above").foregroundStyle(Color(.sRGB, red: 0, green: 1, blue: 1))
+                labels.environment(\.displayScale, backing * zoom)
+                    .modifier(WorkspaceDrawingScale(zoom: zoom))
+                    .scaleEffect(zoom)
+                    .frame(width: 300 * zoom, height: 150 * zoom)
+                Text("Below").foregroundStyle(Color(.sRGB, red: 1, green: 1, blue: 0))
+            }
+        } else {
+            labels.workspaceScale(zoom)
+        }
+    }
+
+    private var labels: some View {
         VStack {
             Text(expanded ? "Performance" : "Usage").font(.astra(size: 16, weight: .medium))
                 .foregroundStyle(Color(.sRGB, red: 1, green: 0, blue: 0))
@@ -23,7 +42,6 @@ private struct ZoomSample: View {
         // An image can share the zoom without sharing the text backing scale.
         .overlay(alignment: .topLeading) { Image(systemName: "star").foregroundStyle(.white) }
         .frame(width: 300, height: 150)
-        .workspaceScale(zoom)
     }
 
     private struct Editor: NSViewRepresentable {
@@ -41,7 +59,7 @@ private struct ZoomSample: View {
 // directly and identify each label by its own ink, independent of SwiftUI's
 // layer classes, scroll chrome and system-managed backing images.
 private enum ZoomInk {
-    case heading, tasks, github
+    case heading, tasks, github, above, below
 
     static func labels(on layer: CALayer) -> Set<ZoomInk> {
         let width = Int(ceil(layer.bounds.width)), height = Int(ceil(layer.bounds.height))
@@ -59,14 +77,16 @@ private enum ZoomInk {
             if red > 120, green < 64, blue < 64 { found.insert(.heading) }
             if green > 120, red < 64, blue < 64 { found.insert(.tasks) }
             if blue > 120, red < 64, green < 64 { found.insert(.github) }
+            if red < 64, green > 120, blue > 120 { found.insert(.above) }
+            if red > 120, green > 120, blue < 64 { found.insert(.below) }
         }
         return found
     }
 }
 
-@Test @MainActor
-func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async throws {
-    let view = HostedView(ZoomSample(zoom: 1, expanded: false), width: 420, height: 230)
+@Test(arguments: [false, true]) @MainActor
+func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor(distributed: Bool) async throws {
+    let view = HostedView(ZoomSample(zoom: 1, expanded: false, distributed: distributed), width: 420, height: 250)
     defer { view.close() }
     let editor = try #require(view.views(NSTextView.self).first)
     func labels(_ layer: CALayer) -> [(ZoomInk, CALayer)] {
@@ -79,19 +99,40 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async 
         return descendants + own.map { ($0, layer) }
     }
 
+    // Keep a failed hosted run actionable without relying on private class
+    // names. Capture placement and drawing behavior only for mismatched ink.
+    func trace(_ layer: CALayer) -> String {
+        let markers = view.views(WorkspaceDrawingScale.Marker.self).compactMap(\.layer)
+        return sequence(first: layer, next: { $0.superlayer }).map { node in
+            let edges = markers.filter { marker in
+                sequence(first: marker, next: { $0.superlayer }).contains { $0 === node }
+            }.count
+            let draw = #selector(CALayer.draw(in:)), display = #selector(CALayer.display)
+            let delegate = node.delegate
+            let draws = delegate?.responds(to: #selector(CALayerDelegate.draw(_:in:))) == true
+            let displays = delegate?.responds(to: #selector(CALayerDelegate.display(_:))) == true
+            let ownDraw = node.method(for: draw) != CALayer.instanceMethod(for: draw)
+            let ownDisplay = node.method(for: display) != CALayer.instanceMethod(for: display)
+            return "edges=\(edges) scale=\(node.affineTransform().a)/\(node.contentsScale) " +
+                "view=\(delegate is NSView) layer=\(ownDraw)/\(ownDisplay) delegate=\(draws)/\(displays)"
+        }.joined(separator: " <- ")
+    }
+
     func check() async throws {
         let sample = view.host.rootView
         let backing = view.window.backingScaleFactor
-        let phase = "zoom=\(sample.zoom) backing=\(backing) expanded=\(sample.expanded)"
-        let expected: Set<ZoomInk> = sample.expanded ? [.heading, .tasks, .github] : [.heading, .github]
+        let phase = "zoom=\(sample.zoom) backing=\(backing) expanded=\(sample.expanded) distributed=\(distributed)"
+        var expected: Set<ZoomInk> = sample.expanded ? [.heading, .tasks, .github] : [.heading, .github]
+        if distributed { expected.formUnion([.above, .below]) }
         view.window.display()
         CATransaction.flush()
-        var measurements = [(ink: ZoomInk, displayed: CGFloat, raster: CGFloat)]()
+        var measurements = [(ink: ZoomInk, displayed: CGFloat, raster: CGFloat, layer: CALayer)]()
         defer {
             #expect(Set(measurements.map(\.ink)) == expected, "\(phase)")
             for label in measurements {
-                #expect(label.displayed > 0, "\(phase) \(label)")
-                #expect(abs(label.displayed - label.raster) < 0.01, "\(phase) \(label)")
+                let context = "\(phase) \(label.ink) displayed=\(label.displayed) raster=\(label.raster)"
+                #expect(label.displayed > 0, "\(context)")
+                #expect(abs(label.displayed - label.raster) < 0.01, "\(context) \(trace(label.layer))")
             }
         }
         try await view.wait(for: "label drawing at \(phase)") {
@@ -99,7 +140,7 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async 
             guard let root = view.host.layer else { return false }
             measurements = labels(root).map { ink, layer in
                 let width = layer.convert(layer.bounds, to: root).width
-                return (ink, width * backing, layer.bounds.width * layer.contentsScale)
+                return (ink, width * backing, layer.bounds.width * layer.contentsScale, layer)
             }
             return Set(measurements.map(\.ink)) == expected &&
                 measurements.allSatisfy { abs($0.displayed - $0.raster) < 0.01 }
@@ -115,9 +156,61 @@ func workspaceZoomDrawsChangingLabelsAtFinalResolutionAndKeepsTheEditor() async 
 
     for percent in WorkspaceZoom.levels + [100] {
         for expanded in [false, true] {
-            view.host.rootView = ZoomSample(zoom: CGFloat(percent) / 100, expanded: expanded)
+            view.host.rootView = ZoomSample(zoom: CGFloat(percent) / 100, expanded: expanded, distributed: distributed)
             view.host.layoutSubtreeIfNeeded()
             try await check()
         }
+    }
+}
+
+// A SwiftUI document can sit behind plain AppKit scroll and clip layers.
+// Exercise the delegate drawing route without relying on a particular OS
+// to choose this representation for the sample's lazy stack.
+private struct ZoomDocument: NSViewRepresentable {
+    let drawn: CALayer
+    let image: CALayer
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
+        let document = NSView(frame: scroll.bounds)
+        document.wantsLayer = true
+        scroll.documentView = document
+        for layer in [drawn, image] {
+            layer.frame = document.bounds
+            document.layer?.addSublayer(layer)
+        }
+        return scroll
+    }
+
+    func updateNSView(_ view: NSScrollView, context: Context) {}
+}
+
+@Test @MainActor
+func workspaceZoomAdjustsDelegateDrawingsThroughNativeScrollViewsAndPreservesImages() async throws {
+    final class Drawing: NSObject, CALayerDelegate {
+        func draw(_ layer: CALayer, in ctx: CGContext) { ctx.fill(layer.bounds) }
+    }
+    final class Replacement: NSObject, CALayerDelegate {
+        func draw(_ layer: CALayer, in ctx: CGContext) {}
+        func display(_ layer: CALayer) {}
+    }
+    let drawing = Drawing(), replacement = Replacement()
+    let drawn = CALayer(), image = CALayer()
+    drawn.delegate = drawing
+    image.delegate = replacement
+    image.contentsScale = 3
+    let sample = ZoomDocument(drawn: drawn, image: image).frame(width: 120, height: 60)
+    let view = HostedView(sample.workspaceScale(1), width: 250, height: 150)
+    defer {
+        view.close()
+        withExtendedLifetime((drawing, replacement)) {}
+    }
+    for zoom: CGFloat in [0.8, 1.3, 1] {
+        view.host.rootView = sample.workspaceScale(zoom)
+        view.host.layoutSubtreeIfNeeded()
+        try await view.wait(for: "delegate scale at \(zoom)") {
+            abs(drawn.contentsScale - zoom * view.window.backingScaleFactor) < 0.0001
+        }
+        #expect(image.contentsScale == 3)
     }
 }

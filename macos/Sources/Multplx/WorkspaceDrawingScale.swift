@@ -1,116 +1,171 @@
 import SwiftUI
 
-/// SwiftUI uses displayScale to align layout but still draws glyphs at the
-/// window's backing resolution *before* scaleEffect. Keep the geometry group
-/// and AppKit controls intact and redraw its Core Graphics layers at final size.
-struct WorkspaceDrawingScale: NSViewRepresentable {
+/// displayScale aligns the workspace's geometry but SwiftUI may still draw
+/// labels at the window scale before applying the zoom transform.
+struct WorkspaceDrawingScale: ViewModifier {
     let zoom: CGFloat
+    @State private var scope = Scope()
 
-    func makeNSView(context: Context) -> Marker {
-        let marker = Marker()
-        marker.setAccessibilityElement(false)
-        return marker
+    func body(content: Content) -> some View {
+        content.background { marker(.back) }.overlay { marker(.front) }
     }
 
-    func updateNSView(_ view: Marker, context: Context) {
-        view.zoom = zoom
+    private func marker(_ edge: Edge) -> some View {
+        Boundary(scope: scope, edge: edge, zoom: zoom)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private enum Edge { case back, front }
+
+    private struct Boundary: NSViewRepresentable {
+        let scope: Scope
+        let edge: Edge
+        let zoom: CGFloat
+
+        func makeNSView(context: Context) -> Marker {
+            let view = Marker()
+            view.wantsLayer = true
+            view.setAccessibilityElement(false)
+            return view
+        }
+
+        func updateNSView(_ view: Marker, context: Context) {
+            view.scope = scope
+            if edge == .back { scope.back = view } else { scope.front = view }
+            scope.zoom = zoom
+            scope.schedule()
+        }
     }
 
     final class Marker: NSView {
-        var zoom: CGFloat = 1 {
-            didSet { if zoom != 1 || drawing != nil { schedule() } }
-        }
-        private var drawing: Drawing?
-        private var scheduled = false
+        fileprivate weak var scope: Scope?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToSuperview() {
             super.viewDidMoveToSuperview()
-            schedule()
+            scope?.schedule()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window == nil { drawing = nil } else { schedule() }
+            scope?.schedule()
         }
 
         override func viewDidChangeBackingProperties() {
             super.viewDidChangeBackingProperties()
-            schedule()
+            scope?.schedule()
         }
+    }
 
-        private func schedule() {
+    /// SwiftUI can put the transform on a shared group or on its individual
+    /// children. Locate the workspace by its back and front edges in either
+    /// representation, without scanning the window or touching adjacent views.
+    @MainActor fileprivate final class Scope {
+        weak var back: Marker?
+        weak var front: Marker?
+        var zoom: CGFloat = 1
+        private var drawing: Drawing?
+        private var scheduled = false
+
+        func schedule() {
             guard !scheduled else { return }
             scheduled = true
-            // Wait for SwiftUI to attach the geometry group and set its transform.
             DispatchQueue.main.async { [weak self] in self?.updateScale() }
         }
 
         private func updateScale() {
             scheduled = false
-            guard let window else { return }
+            guard let window = back?.window, front?.window === window else {
+                drawing = nil
+                return
+            }
             let target = window.backingScaleFactor * zoom
             if zoom == 1 {
                 drawing?.reset(to: target)
                 drawing = nil
                 return
             }
-            // Only the enclosing workspace geometry group carries this transform.
-            var group = layer?.superlayer
-            while let current = group {
-                let transform = current.affineTransform()
-                if abs(transform.a - zoom) < 0.0001, abs(transform.d - zoom) < 0.0001 {
-                    if drawing?.layer !== current || drawing?.scale != target {
-                        drawing = Drawing(current, scale: target)
+            guard let first = back?.layer, let last = front?.layer else {
+                drawing = nil
+                return
+            }
+            let backPath = Array(sequence(first: first, next: { $0.superlayer }))
+            for end in sequence(first: last, next: { $0.superlayer }) {
+                if let parent = end.superlayer, let start = backPath.first(where: { $0.superlayer === parent }) {
+                    if drawing?.layer !== parent || drawing?.scale != target ||
+                       drawing?.start !== start || drawing?.end !== end {
+                        drawing = Drawing(parent, scale: target, start: start, end: end)
                     }
                     return
                 }
-                group = current.superlayer
             }
             drawing = nil
         }
+    }
+
+    /// Core Animation creates a backing context for draw(in:) or delegate
+    /// drawing. An explicit display implementation can supply its own image.
+    private static func drawsIntoBacking(_ layer: CALayer) -> Bool {
+        let delegate = layer.delegate
+        let display = #selector(CALayer.display)
+        guard !(delegate is NSView),
+              layer.method(for: display) == CALayer.instanceMethod(for: display),
+              delegate?.responds(to: #selector(CALayerDelegate.display(_:))) != true else { return false }
+        let draw = #selector(CALayer.draw(in:))
+        return layer.method(for: draw) != CALayer.instanceMethod(for: draw) ||
+            delegate?.responds(to: #selector(CALayerDelegate.draw(_:in:))) == true
     }
 
     /// A changing label can revert to the window scale. Lazy lists can also
     /// insert new labels. Observe those changes locally, without frame polling.
     @MainActor private final class Drawing {
         weak var layer: CALayer?
+        weak var start: CALayer?
+        weak var end: CALayer?
         let scale: CGFloat
-        private let redraws: Bool
-        private var observation: NSKeyValueObservation?
+        private let bounded: Bool
+        private var resolution: NSKeyValueObservation?
+        private var sublayers: NSKeyValueObservation?
         private var children: [ObjectIdentifier: Drawing] = [:]
         private var pending = false
 
-        init?(_ layer: CALayer, scale: CGFloat) {
-            // Stop at represented AppKit views, including the graph, text
-            // editors and file previews, which manage their own backing.
-            if let view = layer.delegate as? NSView,
-               Bundle(for: type(of: view)) != Bundle(for: NSHostingView<EmptyView>.self) { return nil }
+        init?(_ layer: CALayer, scale: CGFloat, start: CALayer? = nil, end: CALayer? = nil) {
+            // SwiftUI can host lazy content behind an AppKit scroll/clip view.
+            // Stop at represented controls, graph surfaces and file previews.
+            if start == nil, let view = layer.delegate as? NSView {
+                let bundle = Bundle(for: type(of: view))
+                guard view is NSScrollView || view is NSClipView ||
+                    (type(of: view) == NSView.self && view.enclosingScrollView?.documentView === view) ||
+                    bundle == Bundle(for: NSHostingView<EmptyView>.self) ||
+                    bundle == Bundle(for: ImageRenderer<EmptyView>.self) else { return nil }
+            }
             self.layer = layer
             self.scale = scale
-            // Only layers that draw into Core Animation's graphics context.
-            // Images, shapes with their own display pipeline and backing
-            // layers must retain their original resolution.
-            let draw = #selector(CALayer.draw(in:)), display = #selector(CALayer.display)
-            redraws = layer.method(for: draw) != CALayer.instanceMethod(for: draw) &&
-                layer.method(for: display) == CALayer.instanceMethod(for: display)
-            if redraws {
-                observation = layer.observe(\.contentsScale) { [weak self] layer, _ in
+            self.start = start
+            self.end = end
+            bounded = start != nil
+            if !bounded && drawsIntoBacking(layer) {
+                resolution = layer.observe(\.contentsScale) { [weak self] layer, _ in
                     guard abs(layer.contentsScale - scale) > 0.0001 else { return }
-                    DispatchQueue.main.async { [weak self] in self?.refresh() }
+                    DispatchQueue.main.async { [weak self] in self?.redraw(at: scale) }
                 }
-            } else {
-                observation = layer.observe(\.sublayers) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.scheduleChildren() }
-                }
+                redraw(at: scale)
+            }
+            sublayers = layer.observe(\.sublayers) { [weak self] _, _ in
+                DispatchQueue.main.async { [weak self] in self?.scheduleChildren() }
             }
             refresh()
         }
 
         func reset(to scale: CGFloat) {
-            observation = nil
-            if redraws { redraw(at: scale) }
+            sublayers = nil
+            if resolution != nil {
+                resolution = nil
+                redraw(at: scale)
+            }
             for child in children.values { child.reset(to: scale) }
         }
 
@@ -127,9 +182,17 @@ struct WorkspaceDrawingScale: NSViewRepresentable {
 
         private func refresh() {
             guard let layer else { return }
-            if redraws { redraw(at: scale); return }
+            var siblings = (layer.sublayers ?? [])[...]
+            if bounded {
+                guard let lower = siblings.firstIndex(where: { $0 === start }),
+                      let upper = siblings.firstIndex(where: { $0 === end }), lower < upper else {
+                    children.removeAll()
+                    return
+                }
+                siblings = siblings[(lower + 1)..<upper]
+            }
             var next: [ObjectIdentifier: Drawing] = [:]
-            for child in layer.sublayers ?? [] {
+            for child in siblings {
                 let id = ObjectIdentifier(child)
                 if let existing = children[id], existing.layer === child {
                     next[id] = existing

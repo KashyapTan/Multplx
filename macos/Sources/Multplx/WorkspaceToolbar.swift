@@ -144,12 +144,7 @@ private struct ZoomedWorkspace: ViewModifier {
         WorkspaceScale(scale: scale) {
             content
                 .environment(\.displayScale, displayScale * scale)
-                .background {
-                    WorkspaceDrawingScale(zoom: scale)
-                        .frame(width: 0, height: 0)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
+                .modifier(WorkspaceDrawingScale(zoom: scale))
                 .geometryGroup()
                 .scaleEffect(scale)
         }
