@@ -18,9 +18,11 @@ private actor ReferencePeer: NativeHostTransport {
     }
 
     let peer: ChatPeer
+    private let initialRows: [ChatReference]?
     private(set) var queries = [String]()
 
-    init() {
+    init(initialRows: [ChatReference]? = nil) {
+        self.initialRows = initialRows
         let main = ChatFixture.agent(state: "idle", turn: nil)
         var worker = ChatFixture.agent("Writer")
         worker.chatReference = Self.current
@@ -61,13 +63,13 @@ private actor ReferencePeer: NativeHostTransport {
                 try await Task.sleep(for: .milliseconds(200))
                 rows = [Self.other]
             default:
-                rows = request.before == nil ? [Self.current, Self.earlier].filter {
+                rows = request.before == nil ? (initialRows ?? [Self.current, Self.earlier]).filter {
                     $0.id != destination.chatReference?.id
                 } : [Self.other]
             }
             value = ["owner_id": query == "wrong" ? "wrong" : state.ownerID, "workspace_session_id": "main",
                      "cursor": state.cursor, "chat_references": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rows))]
-            if query.isEmpty && request.before == nil { value["before"] = "older" }
+            if initialRows == nil && query.isEmpty && request.before == nil { value["before"] = "older" }
         default:
             return try await peer.exchange(data, id: id, observe: observe)
         }
@@ -100,7 +102,8 @@ struct ChatReferenceTests {
         #expect(earlier.help.components(separatedBy: current.name).count == 2)
         #expect(current.choice.id != earlier.choice.id)
         #expect(first.subtitle == "Today" && second.subtitle == "Release")
-        #expect(ReferencePeer.other.title == "Carry over" && ReferencePeer.other.context.contains("Design"))
+        #expect(ReferencePeer.other.title == "Carry over" && ReferencePeer.other.subtitle == "Design")
+        #expect(ReferencePeer.other.context.hasPrefix("Earlier · Design · "))
         let reviewer = ChatReference(id: "same", name: "Reviewer", role: "reviewer",
                                      sessionTitle: "reviewer", state: "idle", updatedAtMs: 0, currentSession: true)
         #expect(reviewer.subtitle == nil && reviewer.context == "Current · Idle")
@@ -352,6 +355,72 @@ struct ChatReferenceTests {
             #expect(field.string == original && field.selectedRange() == selection && draft.text == original)
         }
         #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func compactPickerFitsWholeRowsAndScrollsToTheLastChoice() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let choices = [first, second] + ReferencePeer.releases
+        for (height, visible) in [(440, 4), (260, 2)] {
+            let rows = visible == 4 ? choices : choices + [ReferencePeer.other]
+            let peer = ReferencePeer(initialRows: rows)
+            let host = NativeHostStore(home: home, transport: peer)
+            await host.refresh()
+            let draft = MessageDraft()
+            let main = try #require(host.snapshot?.main)
+            // Mount only the dock as the popup surface, like Home.
+            let dock = MessageComposer(placeholder: "Message", editorID: "chat-composer",
+                                       retainedDraft: draft, recipient: main, compact: true) { _, _ in
+                Issue.record("Choosing a chat must not send anything")
+            }
+            let view = HostedView(VStack { Spacer(); dock.chatReferenceSurface() }
+                .environment(host).environment(\.accessibilityEnabled, true), width: 424, height: CGFloat(height))
+            defer { view.close() }
+            func result(_ id: String) -> HostedWidgetElement? {
+                view.widgetElements(scanVisibleContent: true).first { $0.id == id }
+            }
+            try #require(result("chat-composer-reference")).press()
+            let lastVisible = "composer-chat-" + choices[visible - 1].title
+            try await view.wait(for: "visible results") { result(lastVisible) != nil }
+            let popup = try #require(result("composer-suggestions")?.frame)
+            let field = try #require(result("chat-composer")?.frame)
+            let list = try #require(view.views(NSScrollView.self).first { $0.bounds.height >= 48 })
+            let span = CGFloat(visible * 48 + (visible - 1) * 3)
+            #expect(abs(list.bounds.height - span) < 1)
+            let bounds = view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil))
+            #expect(popup.minY >= field.maxY && popup.maxY <= bounds.maxY)
+            let footer = try #require(view.widgetElements(scanVisibleContent: true).first {
+                $0.value == "Read on demand, including new messages"
+            }?.frame)
+            #expect(footer.maxY <= list.accessibilityFrame().minY && footer.minY >= field.maxY)
+            try await view.wait(for: "focused chat query") {
+                view.views(NSTextField.self).contains {
+                    $0.placeholderString == "Search chats" && $0.currentEditor() === view.window.firstResponder
+                }
+            }
+            let search = try #require(view.window.firstResponder as? NSTextView)
+            // Send actual arrows through the focused search field, including
+            // upward wraparound and scrolling back down beyond the first page.
+            func arrow(up: Bool) async throws {
+                let text = up ? "\u{f700}" : "\u{f701}"
+                let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                    modifierFlags: [.function, .numericPad], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: view.window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: up ? 126 : 125))
+                view.window.sendEvent(event)
+                await Task.yield()
+            }
+            if visible == rows.count {
+                try await arrow(up: true)
+            } else {
+                for _ in rows.dropFirst() { try await arrow(up: false) }
+            }
+            let expected = try #require(rows.last)
+            try await view.wait(for: "last visible choice") { result("composer-chat-" + expected.title) != nil }
+            search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await view.wait(for: "attached choice") { !draft.chatReferences.isEmpty }
+            #expect(draft.chatReferences == [expected])
+            #expect(await peer.peer.writes.isEmpty)
+        }
     }
 
     @Test func multiwordQueryOwnsOnlyTheActiveRange() throws {

@@ -426,6 +426,31 @@ struct ComposerToolBrowser: View {
     }
 }
 
+/// Let the field, disclosure and navigation take their natural heights, then
+/// fit the largest complete set of rows in the space left for the scroll view.
+private struct ChatResultViewport: Layout {
+    let rowEnds: [CGFloat]
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = rowEnds.last { $0 <= (proposal.height ?? .infinity) } ?? rowEnds.first ?? 0
+        return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 438, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+private extension View {
+    @ViewBuilder func resultViewport(chatRows: [CGFloat]?, toolHeight: CGFloat?) -> some View {
+        if let chatRows {
+            ChatResultViewport(rowEnds: chatRows) { self }
+        } else {
+            frame(height: toolHeight)
+        }
+    }
+}
+
 struct ComposerSuggestions: View {
     let tools: ComposerTools
     let draft: MessageDraft
@@ -446,9 +471,8 @@ struct ComposerSuggestions: View {
         .focused($filteringChats)
         .onAppear { filteringChats = true }
         .onSubmit { tools.accept(select) }
-        .onMoveCommand { direction in
-            if direction == .up || direction == .down { tools.advance(direction == .down ? 1 : -1) }
-        }
+        .onKeyPress(.downArrow) { tools.advance(1); return .handled }
+        .onKeyPress(.upArrow) { tools.advance(-1); return .handled }
         .onExitCommand { tools.update(nil) }
     }
 
@@ -458,11 +482,30 @@ struct ComposerSuggestions: View {
         showChats && tools.offset == 0 && (tools.chatFilter == nil || hasChatPages || tools.results.isEmpty)
     }
 
-    private var resultHeight: CGFloat? {
-        guard inline else { return nil }
-        if !showChats { return CGFloat(min(tools.results.count, 3) * 51) }
-        let label = !showChatHeader ? 0 : (tools.results.first?.chat == nil ? 62 : 30)
-        return CGFloat(min(compact ? 170 : 318, label + tools.results.count * 51))
+    static let rowHeight: CGFloat = 48
+    private static let gap: CGFloat = 3
+    private static let heading: CGFloat = 20
+
+    private var chatHeaderHeight: CGFloat {
+        guard showChatHeader else { return 0 }
+        let heading = tools.chatFilter == nil || hasChatPages
+        let message = tools.results.first?.chat == nil
+        return heading && message ? 2 * Self.heading + Self.gap : Self.heading
+    }
+
+    private func startsTools(_ index: Int, in rows: [ComposerChoice]) -> Bool {
+        showChats && rows[index].chat == nil && (index == 0 || rows[index - 1].chat != nil)
+    }
+
+    private var rowEnds: [CGFloat] {
+        let rows = tools.results
+        guard !rows.isEmpty else { return [chatHeaderHeight] }
+        var height = showChatHeader ? chatHeaderHeight : -Self.gap
+        return rows.indices.prefix(compact ? 4 : 6).map { index in
+            if startsTools(index, in: rows) { height += Self.heading + Self.gap }
+            height += Self.rowHeight + Self.gap
+            return height
+        }
     }
 
     var body: some View {
@@ -484,12 +527,13 @@ struct ComposerSuggestions: View {
                 } else if showChats || !rows.isEmpty {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(spacing: 3) {
-                                if showChatHeader { chatsHeader }
+                            LazyVStack(spacing: Self.gap) {
+                                if showChatHeader { chatsHeader.frame(minHeight: chatHeaderHeight) }
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                                    if showChats && row.chat == nil && (index == 0 || rows[index - 1].chat != nil) {
+                                    if startsTools(index, in: rows) {
                                         Text("Skills and tools").font(.astra(.caption, weight: .medium))
-                                            .frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, minHeight: Self.heading, alignment: .leading)
+                                            .foregroundStyle(.secondary)
                                     }
                                     Group {
                                         if let chat = row.chat {
@@ -505,7 +549,8 @@ struct ComposerSuggestions: View {
                                 }
                             }
                         }
-                        .frame(height: resultHeight)
+                        .resultViewport(chatRows: showChats ? rowEnds : nil,
+                                        toolHeight: inline ? CGFloat(min(rows.count, 3)) * (Self.rowHeight + Self.gap) : nil)
                         // A position can name a different command after filtering or paging.
                         // Keep scroll targets and accessibility actions tied to the same item.
                         .onChange(of: tools.highlight) { _, index in
@@ -517,6 +562,7 @@ struct ComposerSuggestions: View {
                             } else if let first { proxy.scrollTo(first, anchor: .top) }
                         }
                     }
+                    .layoutPriority(showChats ? -1 : 0)
                 }
                 if tools.count > ComposerTools.pageSize {
                     HStack(spacing: 6) {
@@ -613,7 +659,7 @@ struct ComposerSuggestions: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                .frame(maxWidth: .infinity, minHeight: Self.rowHeight)
                 .background(highlighted ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }

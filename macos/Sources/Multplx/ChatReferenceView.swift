@@ -17,7 +17,7 @@ extension ChatReference {
     }
 
     var subtitle: String? {
-        guard sameTitle else { return sessionTitle }
+        guard sameTitle else { return role == "orchestrator" ? name : sessionTitle }
         let label = switch role {
         case "orchestrator": "Head orchestrator"
         case "coordinator", "sub-orchestrator": "Sub-orchestrator"
@@ -33,9 +33,8 @@ extension ChatReference {
 
     var context: String {
         let source = currentSession ? "Current" : "Earlier"
-        let detail = role == "orchestrator" && !sameTitle ? name : subtitle
         var parts = [source]
-        if let detail { parts.append(detail) }
+        if let subtitle { parts.append(subtitle) }
         parts.append(state.capitalized)
         if !currentSession, updatedAtMs > 0, updatedAtMs < 253_402_300_800_000 {
             let date = Date(timeIntervalSince1970: Double(updatedAtMs) / 1000)
@@ -109,7 +108,7 @@ struct ChatReferenceEntry: View {
             HStack(spacing: 8) {
                 ChatReferenceAvatar(chat: chat, size: 29)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: chat.name).font(.astra(size: 12, weight: .semibold))
+                    Text(verbatim: chat.title).font(.astra(size: 12, weight: .semibold))
                     if let subtitle = chat.subtitle {
                         Text(verbatim: subtitle).font(.astra(size: 11)).foregroundStyle(.secondary)
                     }
@@ -118,7 +117,7 @@ struct ChatReferenceEntry: View {
                 status.fixedSize()
             }
             .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: ComposerSuggestions.rowHeight)
             .background(highlighted ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }
@@ -231,14 +230,20 @@ extension View {
                     GeometryReader { proxy in
                         let row = proxy[item.bounds]
                         if row.intersects(CGRect(origin: .zero, size: proxy.size)) {
+                            // Home's surface is only as tall as its bottom dock.
+                            // Convert the space above it back to logical points at the current zoom.
+                            let global = proxy.frame(in: .global)
+                            let above = item.menu.compact && global.width > 0
+                                ? max(0, global.minY * proxy.size.width / global.width) : 0
+                            let bottom = row.minY - 8
+                            let height = max(0, above + bottom)
                             item.menu
                                 .padding(6)
                                 .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 15))
                                 .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(AstraStyle.line))
                                 .shadow(color: .black.opacity(0.22), radius: 12, y: 5)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(width: min(438, row.width), height: max(0, row.minY - 8), alignment: .bottomLeading)
-                                .offset(x: row.minX, y: min(0, row.minY - 8))
+                                .frame(width: min(438, row.width), height: height, alignment: .bottomLeading)
+                                .offset(x: row.minX, y: bottom - height)
                         }
                     }
                 }
