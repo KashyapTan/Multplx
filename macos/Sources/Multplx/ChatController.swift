@@ -57,10 +57,11 @@ struct ChatActionScope: Hashable {
     @Published private var sending: [String: Sender] = [:]
     @Published private var writing = Set<ChatActionScope>()
     @Published private var outcomes: [String: (NativeTarget, String)] = [:]
-    private var host: NativeHostStore?
+    private(set) var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
     let workspaceSelection = WorkspaceSessionSelection()
-    var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty }
+    let sideChats = SideChats()
+    var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty || sideChats.writing }
 
     private struct ReplyKey: Hashable {
         let id: String
@@ -109,10 +110,12 @@ struct ChatActionScope: Hashable {
                 || before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
             if changed { self.objectWillChange.send() }
             self.snapshot = snapshot
-            guard changed else { return }
+            let sidesChanged = before?.sideChats != snapshot.sideChats || before?.sideQuestions != snapshot.sideQuestions
+            guard changed || sidesChanged else { return }
+            if sidesChanged { self.sideChats.reconcile(snapshot) }
             self.drafts.reconcile(snapshot)
             self.replies = self.replies.filter { key, _ in
-                snapshot.questions.contains {
+                snapshot.chatQuestions.contains {
                     $0.id == key.id && $0.target == key.target && ["pending", "unavailable"].contains($0.status)
                 }
             }
@@ -131,7 +134,7 @@ struct ChatActionScope: Hashable {
     func refresh() async { await host?.refresh() }
 
     func agent(for target: NativeTarget) -> NativeAgent? {
-        snapshot?.agents.first {
+        snapshot?.chatAgents.first {
             $0.target.ownerID == target.ownerID && $0.target.epoch == target.epoch
                 && $0.target.belongsToAssignment(target)
         }
@@ -150,7 +153,7 @@ struct ChatActionScope: Hashable {
         // substitute this target in a command captured by the old editor.
         if let restored = host?.recoveredTarget(for: target), let current = agent(for: restored),
            current.target == restored { return current }
-        if let current = snapshot?.agents.first(where: { $0.id == target.conversationID }),
+        if let current = snapshot?.chatAgents.first(where: { $0.id == target.conversationID }),
            isCurrentFollowUp(from: target, to: current.target) { return current }
         guard let recovery = recoveredSelections[target.conversationID],
               recovery.original.ownerID == target.ownerID, recovery.original.epoch == target.epoch,
@@ -172,7 +175,7 @@ struct ChatActionScope: Hashable {
     }
 
     func questions(for agent: NativeAgent) -> [NativeQuestion] {
-        snapshot?.questions.filter {
+        snapshot?.chatQuestions.filter {
             guard ["permission", "question"].contains($0.kind) else { return false }
             // On restart the host preserves the permission's ORIGINAL owner
             // and turn as evidence. Assignment matching grants no authority.
@@ -297,7 +300,7 @@ struct ChatActionScope: Hashable {
     // A prior owner's permission is history. Never act on a conflicting
     // projection that still carries a live request for this exact turn.
     func hasPendingPermission(for target: NativeTarget) -> Bool {
-        snapshot?.questions.contains {
+        snapshot?.chatQuestions.contains {
             $0.target == target && $0.kind == "permission" && $0.status == "pending"
         } == true
     }
@@ -311,7 +314,7 @@ struct ChatActionScope: Hashable {
     /// operation has no message, answer, permission or resume payload.
     func reconcile(_ target: NativeTarget) async throws {
         try await perform(target, recovery: true) { host in
-            guard let previous = host.snapshot?.agents.first(where: { $0.target == target }) else {
+            guard let previous = host.snapshot?.chatAgents.first(where: { $0.target == target }) else {
                 throw NativeHostError.stale
             }
             let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
@@ -320,7 +323,7 @@ struct ChatActionScope: Hashable {
             // Resume and Send still require readiness and their own account checks.
             guard receipt.status == "saved", host.hasLiveSnapshot, let snapshot = host.snapshot,
                   snapshot.cursor >= receipt.cursor, snapshot.ownerID == target.ownerID,
-                  let current = snapshot.agents.first(where: { $0.id == target.conversationID }),
+                  let current = snapshot.chatAgents.first(where: { $0.id == target.conversationID }),
                   current.provider == previous.provider, current.parentID == previous.parentID,
                   current.projectID == previous.projectID, current.role == previous.role,
                   current.paused, !current.archived, current.target.isRecovery(of: target),
@@ -470,7 +473,7 @@ struct ChatActionScope: Hashable {
         local.discardDelivery(message.id)
     }
 
-    private struct Inspection: Encodable {
+    struct Inspection: Encodable {
         let target: NativeTarget
         let requestID: String
     }
@@ -655,7 +658,7 @@ struct ChatActionScope: Hashable {
     }
 
     func answer(_ question: NativeQuestion, text: String) async throws {
-        guard question.kind == "question", question.status == "pending", snapshot?.questions.contains(question) == true,
+        guard question.kind == "question", question.status == "pending", snapshot?.chatQuestions.contains(question) == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw NativeHostError.stale }
         let confirm = drafts.answerConfirmation(for: question, text: text)
         try await perform(question.target) { host in
@@ -664,13 +667,19 @@ struct ChatActionScope: Hashable {
         confirm?()
     }
 
+    // Side permissions stay local to the panel. Only team prompts drive notices.
+    func hasPendingPrompt(_ question: NativeQuestion) -> Bool {
+        pendingPrompts.contains(question) || (question.kind == "permission" &&
+            snapshot?.sideQuestions.contains(question) == true && snapshot?.actionable(question) == true)
+    }
+
     func decide(_ question: NativeQuestion, allow: Bool) async throws {
         struct Decision: Encodable {
             let target: NativeTarget
             let questionID: String
             let allow: Bool
         }
-        guard question.kind == "permission", pendingPrompts.contains(question),
+        guard question.kind == "permission", hasPendingPrompt(question),
               !allow || !question.isCodexInput else { throw NativeHostError.stale }
         try await perform(question.target) { host in
             try await host.request("decide", Decision(target: question.target, questionID: question.id, allow: allow))
@@ -678,8 +687,8 @@ struct ChatActionScope: Hashable {
     }
 
     func answerPrompt(_ question: NativeQuestion, text: String) async throws {
-        guard question.isCodexInput, pendingPrompts.contains(question),
-              snapshot?.agents.contains(where: { $0.target == question.target && $0.provider == "codex" }) == true,
+        guard question.isCodexInput, hasPendingPrompt(question),
+              snapshot?.chatAgents.contains(where: { $0.target == question.target && $0.provider == "codex" }) == true,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 2048 else {
             throw NativeHostError.stale
         }

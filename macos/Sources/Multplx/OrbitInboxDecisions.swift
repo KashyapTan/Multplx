@@ -53,7 +53,7 @@ extension NativeQuestion {
         guard controller.canDisplayQueueManagement(question.target),
               controller.snapshot?.actionable(question) == true else { return false }
         switch question.kind {
-        case "permission": return controller.pendingPrompts.contains(question)
+        case "permission": return controller.hasPendingPrompt(question)
         case "question": return true
         default: return false
         }
@@ -95,7 +95,7 @@ extension NativeQuestion {
             default: return false
             }
             // Permission responses can be submitted before provider settlement.
-            if controller.snapshot?.questions.contains(question) == true {
+            if controller.snapshot?.chatQuestions.contains(question) == true {
                 accepted.insert(key)
                 phases[key] = .check("Response submitted. Waiting for the workspace to confirm.")
             } else {
@@ -116,7 +116,7 @@ extension NativeQuestion {
         guard controller.isReady, case .check = phase(question) else { return }
         // Rechecking a successful receipt cannot expose a second submission
         // while a provider is still settling the first one.
-        if accepted.contains(key), controller.snapshot?.questions.contains(question) == true { return }
+        if accepted.contains(key), controller.snapshot?.chatQuestions.contains(question) == true { return }
         accepted.remove(key)
         phases[key] = nil
     }

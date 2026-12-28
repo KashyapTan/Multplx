@@ -1,0 +1,201 @@
+import Foundation
+import Testing
+@testable import Multplx
+
+@Suite @MainActor struct SideChatTests {
+    private func side(_ id: String, parent: NativeAgent, state: String = "idle",
+                      paused: Bool = false) -> NativeAgent {
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: id,
+                                  taskID: "side_chat", attemptID: "a", generation: 1, revision: 1,
+                                  executionID: "exec-" + id, sessionID: "session-" + id,
+                                  turnID: state == "busy" ? "turn-" + id : nil)
+        var agent = NativeAgent(target: target, name: "Question", role: "side_chat", provider: parent.provider,
+                                state: state, parentID: parent.id, paused: paused)
+        agent.messages = [NativeMessage(id: "answer", role: "assistant", text: "One\nTwo", status: "completed")]
+        return agent
+    }
+
+    @Test func askingAboutBusyWorkerStartsOnceAndTargetsOnlySideAfterward() async throws {
+        let parent = ChatFixture.agent("writer")
+        let before = ChatFixture.projection([ChatFixture.agent(), parent])
+        let (chat, peer) = try await ChatFixture.open(before)
+        let main = chat.drafts.drafts(for: parent.target).draft
+        main.text = "Keep this draft"
+        let source = SideChats.Source(parent.target, in: before)
+        let state = chat.sideChats
+        state.open(parent.target, in: before, selection: "A\nB")
+        let draft = try #require(state.drafts[source]?.first)
+        #expect(draft.message.text == "> A\n> B\n\n")
+        draft.message.text += "Why?"
+        #expect(await peer.writes.isEmpty)
+
+        let active = side(draft.conversationID, parent: parent)
+        var after = ChatFixture.projection(before.agents, cursor: 3)
+        after.sideChats = [active]
+        await peer.afterWrite(after)
+        await state.start(draft, for: source, parent: parent.target, chat: chat)
+        #expect(state.drafts[source]?.isEmpty == true)
+        #expect(state.selected[source] == active.id)
+        #expect(chat.snapshot?.agents == before.agents)
+        #expect(chat.main == before.main)
+        #expect(main.text == "Keep this draft")
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["start_side_chat"])
+        #expect(writes.first?.target == parent.target)
+        #expect(writes.first?.id == draft.id)
+        #expect(writes.first?.text == "> A\n> B\n\nWhy?")
+        #expect(writes.first?.mode == nil)
+        #expect(writes.first?.chatReferenceIDs == nil)
+
+        state.new(for: source)
+        state.open(parent.target, in: after, selection: nil)
+        #expect(state.selected[source] == active.id)
+        #expect(state.drafts[source]?.isEmpty == true)
+        let followUp = chat.drafts.drafts(for: active.target).draft
+        followUp.text = "And this?"
+        try await chat.enqueue(followUp.text, attachments: [], target: active.target,
+                               mode: "queue", from: followUp).value
+        #expect(await peer.writes.map(\.target) == [parent.target, active.target])
+        #expect(await peer.writes.last?.op == "send")
+        #expect(main.text == "Keep this draft")
+        let answer = try #require(chat.transcript(for: active).first)
+        try state.add(answer, from: active.target, to: parent.target, source: source, chat: chat)
+        #expect(main.text == "Keep this draft\n\n> One\n> Two\n\n")
+        #expect(main.chatReferences.isEmpty && main.attachments.isEmpty)
+        #expect(await peer.writes.count == 2)
+    }
+
+    @Test func draftHistoryAndDelayedActionsStayWithTheirSource() async throws {
+        let parent = ChatFixture.agent()
+        let other = ChatFixture.agent("writer")
+        let first = side("side-1", parent: parent)
+        let second = side("side-2", parent: parent)
+        var snapshot = ChatFixture.projection([parent, other])
+        snapshot.sideChats = [first, second, side("side-3", parent: other)]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let state = chat.sideChats
+        let source = SideChats.Source(parent.target, in: snapshot)
+        #expect(source.history(in: snapshot) == [first, second])
+        state.open(parent.target, in: snapshot, selection: nil)
+        #expect(state.selected[source] == second.id)
+        let answer = try #require(chat.transcript(for: second).first)
+        let saved = chat.drafts.drafts(for: first.target).draft
+        saved.text = "Existing follow-up"
+        state.select(first.id, for: source)
+        #expect(throws: NativeHostError.self) {
+            try state.add(answer, from: second.target, to: parent.target, source: source, chat: chat)
+        }
+        state.open(parent.target, in: snapshot, selection: "quote")
+        let original = try #require(state.drafts[source]?.first)
+        state.new(for: source)
+        state.new(for: source)
+        #expect(state.drafts[source]?.count == 2)
+        #expect(original.message.text == "> quote\n\n")
+        await state.start(original, for: source, parent: parent.target, chat: chat)
+        state.select(original.conversationID, for: source)
+        await state.start(original, for: source, parent: other.target, chat: chat)
+        let changed = ChatFixture.agent(revision: 3)
+        await state.start(original, for: source, parent: changed.target, chat: chat)
+        var switched = snapshot
+        switched.workspaceSessionID = "other-session"
+        #expect(source.history(in: switched).isEmpty)
+        await state.start(original, for: SideChats.Source(parent.target, in: switched),
+                          parent: parent.target, chat: chat)
+        #expect(await peer.writes.isEmpty)
+        #expect(chat.drafts.drafts(for: first.target).draft.text == "Existing follow-up")
+        #expect(!chat.drafts.hasInput(for: parent.target))
+        #expect(!chat.drafts.hasInput(for: second.target))
+    }
+
+    @Test func permissionStopAndResumeBelongToSideOnly() async throws {
+        let main = ChatFixture.agent()
+        let active = side("side-1", parent: main, state: "busy")
+        let paused = side("side-2", parent: main, state: "interrupted", paused: true)
+        let permission = NativeQuestion(id: "p", target: active.target, kind: "permission", text: "Read?", status: "pending")
+        var snapshot = ChatFixture.projection([main])
+        snapshot.sideChats = [active, paused]
+        snapshot.sideQuestions = [permission]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        #expect(snapshot.affectedAttempts.map(\.id) == [main.id, active.id])
+        #expect(!snapshot.permitsIdleTransition)
+        #expect(chat.pendingPrompts.isEmpty)
+        #expect(chat.questions(for: main).isEmpty)
+        #expect(chat.questions(for: active) == [permission])
+        #expect(chat.inboxDecisions.canRespond(permission, via: chat))
+        try await chat.decide(permission, allow: false)
+        try await chat.stop(active.target)
+        try await chat.resume(paused.target)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["decide", "stop", "resume"])
+        #expect(writes.map(\.target) == [active.target, active.target, paused.target])
+        #expect(writes.first?.allow == false)
+        #expect(AgentAction.available(for: paused.target, in: snapshot) == [.resume])
+    }
+
+    @Test func rejectsNestedOrCollidingSideChats() throws {
+        let parent = ChatFixture.agent()
+        var projection = ChatFixture.projection([parent])
+        let first = side("side-1", parent: parent)
+        projection.sideChats = [first]
+        try projection.validate()
+        projection.sideChats.append(side("side-2", parent: first))
+        #expect(throws: NativeHostError.invalidFrame) { try projection.validate() }
+        projection.sideChats = [side(parent.id, parent: parent)]
+        #expect(throws: NativeHostError.invalidFrame) { try projection.validate() }
+    }
+}
+
+extension SideChatTests {
+    @Test func lostFirstReceiptChecksDeliveryWithoutReplayingTheQuestion() async throws {
+        let main = ChatFixture.agent()
+        let snapshot = ChatFixture.projection([main])
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let source = SideChats.Source(main.target, in: snapshot)
+        let state = chat.sideChats
+        state.open(main.target, in: snapshot, selection: nil)
+        let draft = try #require(state.drafts[source]?.first)
+        draft.message.text = "Explain?"
+        await peer.loseReply()
+        await state.start(draft, for: source, parent: main.target, chat: chat)
+        #expect(draft.message.unconfirmed)
+        #expect(draft.message.text == "Explain?")
+        await state.start(draft, for: source, parent: main.target, chat: chat)
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["start_side_chat", "inspect_send"])
+        #expect(writes.last?.text == nil)
+        #expect(!state.writing)
+    }
+
+    @Test func sessionSwitchCannotRebindAPendingFirstQuestion() async throws {
+        let main = ChatFixture.agent()
+        let worker = ChatFixture.agent("writer")
+        var original = ChatFixture.projection([main, worker])
+        original.workspaceSessionID = main.id
+        original.workspaceSessions = [NativeWorkspaceSession(id: main.id, title: "One", updatedAtMs: 0,
+                                                           activeCount: 0, pendingCount: 0)]
+        let (chat, peer) = try await ChatFixture.open(original)
+        let state = chat.sideChats
+        let source = SideChats.Source(worker.target, in: original)
+        state.open(worker.target, in: original, selection: nil)
+        let draft = try #require(state.drafts[source]?.first)
+        draft.message.text = "From the first session"
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "other-main",
+                                  taskID: "main", attemptID: "new", generation: 1, revision: 1,
+                                  executionID: "", sessionID: nil, turnID: nil)
+        let next = NativeAgent(target: target, name: "Other", role: "orchestrator", provider: "codex", state: "idle")
+        var changed = ChatFixture.projection([next, worker], cursor: 3)
+        changed.workspaceSessionID = next.id
+        changed.workspaceSessions = [NativeWorkspaceSession(id: next.id, title: "Two", updatedAtMs: 0,
+                                                            activeCount: 0, pendingCount: 0)]
+        await peer.restart(with: changed)
+        await chat.refresh()
+        await chat.refresh()
+        try #require(chat.snapshot?.workspaceSessionID == next.id)
+        await state.start(draft, for: source, parent: worker.target, chat: chat)
+        #expect(await peer.writes.isEmpty)
+        state.open(worker.target, in: changed, selection: nil)
+        let switched = SideChats.Source(worker.target, in: changed)
+        #expect(state.drafts[switched]?.first?.message.text == "")
+        #expect(state.drafts[source]?.first?.message.text == "From the first session")
+    }
+}

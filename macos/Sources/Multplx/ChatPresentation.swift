@@ -334,6 +334,7 @@ struct ChatMessageRows<Actions: View>: View {
     var resumeViewport: CGFloat?
     var restoredMessage: String?
     var pasteboard: NSPasteboard = .general
+    var addToChat: ((ChatMessage) -> Void)?
     @State private var retained = Set<String>()
     @ViewBuilder var actions: (ChatMessage) -> Actions
 
@@ -397,6 +398,14 @@ struct ChatMessageRows<Actions: View>: View {
         } else {
             ChatMessageView(group: group, assistant: assistant, pasteboard: pasteboard) {
                 actions(group.first)
+            }
+            if let addToChat, group.first.role == .assistant, group.hasAnswer {
+                Button { addToChat(group.first) } label: {
+                    AstraLabel("Add to chat", icon: "plus")
+                }
+                .font(.astra(.caption)).buttonStyle(.borderless)
+                .help("Quote this reply in the original chat’s draft")
+                .accessibilityIdentifier("side-chat-add")
             }
         }
     }

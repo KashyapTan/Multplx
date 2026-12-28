@@ -130,7 +130,7 @@ import Foundation
     func busy(_ provider: ChatHarness) -> Bool {
         guard let snapshot = connections?.host?.snapshot else { return true }
         if snapshot.modelRequests.contains(where: { $0.target.taskID == "main" }) { return true }
-        return snapshot.agents.contains {
+        return snapshot.chatAgents.contains {
             $0.provider == provider.rawValue && !$0.archived &&
                 ($0.target.turnID != nil || ["starting", "busy", "stopping"].contains($0.state))
         }

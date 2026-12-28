@@ -21,7 +21,7 @@ import Observation
     func reconcile(_ snapshot: NativeHostSnapshot) {
         latest = snapshot
         if let session = snapshot.workspaceSessionID, !snapshot.readOnly, !answers.isEmpty {
-            for question in snapshot.questions where ["answered", "superseded"].contains(question.status) {
+            for question in snapshot.chatQuestions where ["answered", "superseded"].contains(question.status) {
                 guard let key = ChatDraftKey(question: question, session: session),
                       let saved = answers.removeValue(forKey: key) else { continue }
                 // A terminal snapshot may arrive before the submission returns.
@@ -40,7 +40,7 @@ import Observation
                 _ = drafts(for: main.target)
             }
         }
-        for agent in snapshot.agents {
+        for agent in snapshot.chatAgents {
             adoptFollowUp(agent, loadArchive: false)
             chats[ChatDraftKey(agent.target)]?.reconcile(agent)
         }
@@ -118,7 +118,7 @@ import Observation
     func answerDraft(for question: NativeQuestion) -> MessageDraft? {
         guard let snapshot = latest, let session = snapshot.workspaceSessionID,
               ["pending", "unavailable"].contains(question.status),
-              snapshot.questions.contains(question),
+              snapshot.chatQuestions.contains(question),
               let key = ChatDraftKey(question: question, session: session) else { return nil }
         if let previous = answers[key] { return previous.storage.draft }
         let value = ChatDrafts()
@@ -132,7 +132,7 @@ import Observation
     /// Never derive a deletion key from that later target or load a new file.
     func answerConfirmation(for question: NativeQuestion, text: String) -> (() -> Void)? {
         guard let snapshot = latest, !snapshot.readOnly, let session = snapshot.workspaceSessionID,
-              question.status == "pending", snapshot.questions.contains(question),
+              question.status == "pending", snapshot.chatQuestions.contains(question),
               let key = ChatDraftKey(question: question, session: session), let saved = answers[key]?.storage,
               saved.draft.text.utf8.elementsEqual(text.utf8), let version = saved.draft.archiveVersion else { return nil }
         answers[key]?.submittedVersion = version
@@ -157,7 +157,7 @@ import Observation
 
     func canLeaveAnswers(in snapshot: NativeHostSnapshot) -> Bool {
         guard let session = snapshot.workspaceSessionID, !answers.isEmpty else { return true }
-        return snapshot.questions.allSatisfy { question in
+        return snapshot.chatQuestions.allSatisfy { question in
             guard let key = ChatDraftKey(question: question, session: session), let saved = answers[key]?.storage,
                   saved.hasSavedInput else { return true }
             return saved.canLeave(key)
@@ -191,7 +191,7 @@ import Observation
         guard let target else { return startup }
         let key = ChatDraftKey(target)
         if let existing = chats[key] { return existing }
-        if let agent = latest?.agents.first(where: { $0.target.belongsToAssignment(target) }) {
+        if let agent = latest?.chatAgents.first(where: { $0.target.belongsToAssignment(target) }) {
             adoptFollowUp(agent, loadArchive: true)
             if let adopted = chats[key] {
                 adopted.reconcile(agent)
@@ -208,7 +208,7 @@ import Observation
             startup = ChatDrafts()
         }
         drafts.bind(to: key, directory: directory, attachments: attachments)
-        if let agent = latest?.agents.first(where: { $0.target.belongsToAssignment(target) }) {
+        if let agent = latest?.chatAgents.first(where: { $0.target.belongsToAssignment(target) }) {
             drafts.reconcile(agent)
         }
         chats[key] = drafts
