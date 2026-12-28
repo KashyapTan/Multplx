@@ -191,7 +191,8 @@ struct MessageComposer: View {
     var body: some View {
         let popup = presentsChatReferences && tools.showingChats && isEnabled
             ? ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact) : nil
-        VStack(alignment: .leading, spacing: 10) {
+        let sectionSpacing: CGFloat = 10
+        VStack(alignment: .leading, spacing: sectionSpacing) {
             if (tools.token != nil || tools.chatFilter != nil) && popup == nil && isEnabled {
                 ComposerSuggestions(tools: tools, draft: content, inline: true, select: select, compact: compact)
                     .padding(8)
@@ -211,9 +212,9 @@ struct MessageComposer: View {
                               onRemoveChat: removeChat)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
-                    // Use the extra space around the 24pt hit area for the
-                    // visible gap, leaving 2pt between interactive regions.
-                    .padding(.bottom, -8)
+                    // The 18pt bezel already has 3pt of clearance inside the
+                    // target. Abut the hit regions without overlapping the editor.
+                    .padding(.bottom, -sectionSpacing)
                     .transition(.identity)
             }
 
@@ -729,10 +730,17 @@ private struct ComposerSendStyle: ButtonStyle {
     }
 }
 
-/// Keep the full button targets in one non-overlapping row. Only the
-/// visible bezel, thumbnail and title are compact. Sent rows keep their size.
+/// Every draft uses the same file-chip geometry. The remove target extends
+/// past the trailing edge of the bezel, leaving the preview fully clickable.
+private enum DraftChipMetrics {
+    static let bezel = CGSize(width: 92, height: 18)
+    static let icon: CGFloat = 13
+    static let removeColumn: CGFloat = 14
+    static let target: CGFloat = 24
+    static let labelWidth = bezel.width - removeColumn
+}
+
 private struct DraftChip<Label: View>: View {
-    var height: CGFloat = 14
     let removeLabel: String
     let removeID: String
     let remove: () -> Void
@@ -742,11 +750,9 @@ private struct DraftChip<Label: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             label()
-            // The glyph occupies 14pt. The rest of the button extends
-            // into the space after the chip, never over the preview.
             Button(action: remove) {
-                AstraIcon("x", size: 9).frame(width: 14)
-                    .frame(width: 24, height: 24, alignment: .leading)
+                AstraIcon("x", size: 9).frame(width: DraftChipMetrics.removeColumn)
+                    .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -762,12 +768,11 @@ private struct DraftChip<Label: View>: View {
             .help(Text(verbatim: removeLabel))
         }
         .foregroundStyle(AstraStyle.text)
-        .background {
+        .background(alignment: .leading) {
             RoundedRectangle(cornerRadius: 5)
                 .fill(AstraStyle.rail)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AstraStyle.line))
-                .frame(height: height)
-                .padding(.trailing, 10)
+                .frame(width: DraftChipMetrics.bezel.width, height: DraftChipMetrics.bezel.height)
                 .allowsHitTesting(false)
         }
     }
@@ -775,18 +780,18 @@ private struct DraftChip<Label: View>: View {
 
 private struct DraftChipLabel<Icon: View>: View {
     let name: String
-    @ViewBuilder let icon: () -> Icon
+    @ViewBuilder let icon: (CGFloat) -> Icon
 
     var body: some View {
         HStack(spacing: 2) {
-            icon()
+            icon(DraftChipMetrics.icon)
             Text(verbatim: name)
                 .font(.astra(size: 9, weight: .medium))
                 .lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 60, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 3)
-        .frame(minWidth: 24, minHeight: 24)
+        .frame(width: DraftChipMetrics.labelWidth, height: DraftChipMetrics.target)
         .contentShape(Rectangle())
     }
 }
@@ -832,9 +837,9 @@ struct AttachmentRow: View {
         HStack(spacing: onRemove == nil ? 6 : 1) {
             ForEach(chats) { chat in
                 if let onRemoveChat {
-                    DraftChip(height: 12.5, removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
+                    DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
                               removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
-                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: 9) }
+                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: $0) }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
                             .accessibilityIdentifier("chat-reference")
@@ -848,7 +853,7 @@ struct AttachmentRow: View {
                 if attachment.isSkill, let onRemove {
                     DraftChip(removeLabel: "Remove skill \(attachment.name)", removeID: "chat-skill-remove",
                               remove: { onRemove(attachment) }) {
-                        DraftChipLabel(name: attachment.name) { AstraIcon("skill", size: 9) }
+                        DraftChipLabel(name: attachment.name) { AstraIcon("skill", size: $0) }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Skill \(attachment.name)")
                             .accessibilityIdentifier("chat-skill")
@@ -874,15 +879,15 @@ private struct AttachmentChip: View {
     var body: some View {
         Group {
             if let onRemove {
-                DraftChip(height: 18, removeLabel: "Remove \(attachment.name)", removeID: "draft-file-remove",
+                DraftChip(removeLabel: "Remove \(attachment.name)", removeID: "draft-file-remove",
                           remove: { onRemove(attachment) }) {
                     previewButton {
-                        DraftChipLabel(name: attachment.name) {
+                        DraftChipLabel(name: attachment.name) { size in
                             if let preview {
                                 Image(decorative: preview, scale: 1).resizable().scaledToFill()
-                                    .frame(width: 13, height: 13).clipShape(RoundedRectangle(cornerRadius: 3))
+                                    .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 3))
                             } else {
-                                AstraIcon(attachment.isImage ? "image" : "file-text", size: 13)
+                                AstraIcon(attachment.isImage ? "image" : "file-text", size: size)
                             }
                         }
                     }

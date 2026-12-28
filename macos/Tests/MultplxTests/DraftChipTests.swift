@@ -8,7 +8,7 @@ struct DraftChipTests {
                                         sessionTitle: "Writer", state: "completed",
                                         updatedAtMs: 1_770_000_000_000, currentSession: false)
 
-    @Test func compactChipsKeepSeparateFullSizeActionsAboveEveryEditor() async throws {
+    @Test func uniformChipsKeepSeparateFullSizeActionsAboveEveryEditor() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let home = root.appending(path: "Workspace")
@@ -44,13 +44,20 @@ struct DraftChipTests {
             try await view.wait(for: "mounted attachment actions") { node("chat-skill-remove") != nil }
             let tray = try #require(node("draft-attachments")?.frame)
             let editor = try #require(node(id + "-container")?.frame)
-            #expect(tray.height == 24 && tray.width < 350)
-            #expect((1...3).contains(tray.minY - editor.maxY))
+            // Each chip is 92pt wide with 10pt of extra remove-target width.
+            // The 18pt bezel is centered in the 24pt row directly above the editor.
+            #expect(tray.height == 24 && tray.width == 411)
+            #expect(tray.minY == editor.maxY)
             let labels = view.widgetElements().filter { $0.role == .button &&
                 ($0.label.hasPrefix("Remove ") || $0.label.hasPrefix("Preview ")) }
             let targets = labels.compactMap(\.frame).sorted { $0.minX < $1.minX }
             #expect(targets.count == 6)
-            #expect(targets.allSatisfy { $0.width >= 24 && $0.height >= 24 && $0.minY > editor.maxY })
+            #expect(targets.allSatisfy { $0.width >= 24 && $0.height == 24 && $0.minY >= editor.maxY })
+            let closeButtons = targets.filter { $0.width == 24 }
+            #expect(closeButtons.map { $0.minX - tray.minX } == [78, 181, 284, 387])
+            #expect(targets.filter { $0.width == 78 }.count == 2)
+            #expect(node("chat-reference")?.frame?.width == 78)
+            #expect(node("chat-skill")?.frame?.width == 78)
             for (left, right) in zip(targets, targets.dropFirst()) { #expect(left.maxX <= right.minX) }
             let reference = try #require(node("chat-reference"))
             #expect(reference.label.contains("Writer") && reference.label.contains("Earlier"))
@@ -68,6 +75,27 @@ struct DraftChipTests {
             try await view.clickButton("Remove skill oncall")
             try await view.wait(for: "removed skill") { draft.attachments == [file, image] }
             #expect(draft.text == "Keep the prompt" && !draft.busy)
+        }
+    }
+
+    @Test func shortAndLongNamesKeepTheSamePreviewAndRemovalColumns() throws {
+        let files = ["a", "x.md", String(repeating: "Long ", count: 24) + "尾.txt"].map { name in
+            ChatAttachment(id: UUID(), name: name, url: URL(fileURLWithPath: "/tmp/fixture"),
+                           isImage: false, byteCount: 1)
+        } + [ChatAttachment(reference: "saved-fixture")]
+        let previews = FilePreviewNavigation()
+        let view = HostedView(AttachmentRow(attachments: files, onRemove: { _ in })
+            .environment(previews).environment(\.accessibilityEnabled, true), width: 424, height: 60)
+        defer { view.close() }
+        let elements = view.widgetElements()
+        let tray = try #require(elements.first { $0.id == "draft-attachments" }?.frame)
+        for (index, file) in files.enumerated() {
+            let preview = try #require(elements.first { $0.label == "Preview " + file.name }?.frame)
+            let remove = try #require(elements.first { $0.label == "Remove " + file.name }?.frame)
+            #expect(preview.minX == tray.minX + CGFloat(index * 103))
+            #expect(preview.width == 78 && preview.height == 24)
+            #expect(remove.minX == preview.maxX && remove.midY == preview.midY)
+            #expect(remove.width == 24 && remove.height == 24)
         }
     }
 
