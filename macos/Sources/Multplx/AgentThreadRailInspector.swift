@@ -8,7 +8,6 @@ extension View {
         let covered = inspector.wrappedValue != nil
         return disabled(covered)
             .allowsHitTesting(!covered)
-            .accessibilityElement(children: covered ? .ignore : .contain)
             .accessibilityHidden(covered)
             .overlay { WidgetInspectorOverlay(selection: inspector) }
             .onChange(of: workspace.sheet?.agent?.id) { inspector.wrappedValue = nil }
