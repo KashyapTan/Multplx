@@ -371,14 +371,17 @@ struct ChatMessageRows<Actions: View>: View {
     }
 
     @ViewBuilder private func content(_ group: ChatMessageGroup) -> some View {
-        if group.first.role == .recovery, group.first.status == "interrupted" {
+        let handoff = group.first.role == .handoff
+        if handoff || (group.first.role == .recovery && group.first.status == "interrupted") {
+            let warning = !handoff || group.first.status == "failed"
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                AstraIcon("circle-alert", size: 14).foregroundStyle(.orange).accessibilityHidden(true)
+                AstraIcon(warning ? "circle-alert" : "handoff", size: 14)
+                    .foregroundStyle(warning ? Color.orange : AstraStyle.muted).accessibilityHidden(true)
                 Text(verbatim: group.first.text).font(.astra(.callout)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("chat-command-denied")
+            .accessibilityIdentifier(handoff ? "chat-handoff-notice" : "chat-command-denied")
         } else if group.first.role == .recovery {
             VStack(alignment: .leading, spacing: 6) {
                 AstraLabel(group.first.status == "held" ? "Previous input held" : "Previous action unverified",

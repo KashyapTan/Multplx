@@ -1,11 +1,12 @@
 import Foundation
 
 struct ChatMessage: Identifiable, Equatable {
-    enum Role { case user, assistant, recovery }
+    enum Role { case user, assistant, recovery, handoff }
     let id: String
     let role: Role
     var text: String
     var attachments: [ChatAttachment] = []
+    var images: [ChatImageItem] = []
     var model: String?
     var timestamp: Date?
     var hasUnrestorableInput = false
@@ -17,6 +18,30 @@ struct ChatMessage: Identifiable, Equatable {
 }
 
 extension NativeMessage {
+    // Host message IDs are execution:item. Never infer a shared run from
+    // proximity, model or text, including in a truncated history.
+    fileprivate var imageExecution: String {
+        guard let colon = id.firstIndex(of: ":"), colon != id.startIndex else { return id }
+        return String(id[...colon])
+    }
+
+    fileprivate func imageItems(for target: NativeTarget) -> [ChatImageItem] {
+        var seen = Set<String>()
+        return images.compactMap { image in
+            guard seen.insert(image.id).inserted else { return nil }
+            return ChatImageItem(target: target, image: image)
+        }
+    }
+
+    // Only the host's public status and notification records are notices.
+    // A routed continuation or tool result stays in the normal activity feed.
+    fileprivate var isHandoffNotice: Bool {
+        guard role == "system", ["completed", "failed", "sent", "queued"].contains(status) else { return false }
+        let prefix = id.hasPrefix("handoff-notice-") ? "handoff-notice-" : "handoff-"
+        guard id.hasPrefix(prefix), id.utf8.count == prefix.utf8.count + 64 else { return false }
+        return id.utf8.suffix(64).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     // A verified child command denial is recorded on its parent. Only the
     // host marker qualifies. Ordinary interrupted tools remain in Activity.
     fileprivate var isCommandDenial: Bool {
@@ -45,7 +70,8 @@ enum ChatTranscript {
     /// activity and recovery notices remain in the full scoped conversation.
     static func recent(_ messages: [ChatMessage]) -> [ChatMessage] {
         Array(messages.lazy.filter {
-            $0.role != .recovery && (!$0.text.isEmpty || !$0.attachments.isEmpty || $0.localDelivery != nil)
+            $0.role != .recovery && $0.role != .handoff &&
+                (!$0.text.isEmpty || !$0.attachments.isEmpty || !$0.images.isEmpty || $0.localDelivery != nil)
         }.suffix(4))
     }
 
@@ -61,6 +87,7 @@ enum ChatTranscript {
         var work: ChatTurnActivity?
         var seen = Set<String>()
         var group = "initial"
+        var imageRows = [String: [Int]]()
         for message in agent.messages where seen.insert(message.id).inserted {
             let attachments = message.attachments.map(ChatAttachment.init(reference:))
             switch message.role {
@@ -77,21 +104,34 @@ enum ChatTranscript {
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },
                                         deliveryDetail: inspection?.detail))
             case "assistant":
+                if !message.images.isEmpty {
+                    imageRows[message.imageExecution, default: []].append(rows.count)
+                }
                 rows.append(ChatMessage(id: message.id, role: .assistant, text: message.text,
-                                        attachments: attachments, model: message.recordedModel,
+                                        attachments: attachments, images: message.imageItems(for: agent.target),
+                                        model: message.recordedModel,
                                         timestamp: message.recordedDate, activity: work, turnID: group,
                                         status: message.status))
                 work = nil
-            case "system" where message.isCommandDenial || ["uncertain", "held"].contains(message.status):
+            case "system" where message.isHandoffNotice:
+                guard let text = ActivityText.clean(message.text) else { continue }
+                if let work { rows.append(work.row) }
+                work = nil
+                rows.append(ChatMessage(id: message.id, role: .handoff, text: text, timestamp: message.recordedDate,
+                                        status: message.status))
+            case "system" where message.isCommandDenial || message.status == "held" ||
+                (message.status == "uncertain" && !message.id.contains(":tool:")):
                 // Keep recovery notices visible by default, separate from
                 // normal tool activity and never as a replayable user row.
                 if let work { rows.append(work.row) }
                 work = nil
                 rows.append(ChatMessage(id: message.id, role: .recovery, text: message.text, status: message.status))
             case "system":
-                guard let detail = ActivityText.clean(message.text) else { continue }
+                let images = message.imageItems(for: agent.target)
+                guard let detail = ActivityText.clean(message.text) ?? (images.isEmpty ? nil : "Image output") else { continue }
                 var step = work ?? ChatTurnActivity.begin(message.id, at: nil, status: .unknown)
-                if let tool = message.toolActivity(step: step.entries.count + 1) {
+                if var tool = message.toolActivity(step: step.entries.count + 1) {
+                    tool.images = images
                     step.add(tool)
                     work = step
                     continue
@@ -104,7 +144,8 @@ enum ChatTranscript {
                 case "running": status = .running
                 default: status = .unknown
                 }
-                step.add(.init(id: message.id, kind: .tool, title: "Activity", detail: detail, status: status))
+                step.add(.init(id: message.id, kind: .tool, title: "Activity", detail: detail,
+                               status: status, images: images))
                 work = step
             default: continue
             }
@@ -119,6 +160,7 @@ enum ChatTranscript {
             }
             rows.append(work.row)
         }
+        if !imageRows.isEmpty { collectImages(imageRows, in: &rows) }
         // Never deduplicate by text. Repeated intentional sends can be identical.
         let localIDs = Set(deliveries.map(\.id))
         for item in agent.queue {
@@ -132,6 +174,31 @@ enum ChatTranscript {
         }
         if let pending, !seen.contains(pending.id) { rows.append(pending) }
         return rows
+    }
+
+    // Several public image returns can belong to one execution. Keep the
+    // final reply addressable by Inbox, and retain independent text, source,
+    // activity and notices. Only redundant, empty image rows disappear.
+    private static func collectImages(_ groups: [String: [Int]], in rows: inout [ChatMessage]) {
+        var folded = Set<String>()
+        for indices in groups.values where indices.count > 1 {
+            guard let last = indices.last else { continue }
+            var seen = Set<String>()
+            var images = [ChatImageItem]()
+            for index in indices {
+                for image in rows[index].images where seen.insert(image.id).inserted {
+                    images.append(image)
+                }
+                guard index != last else { continue }
+                rows[index].images = []
+                let row = rows[index]
+                if row.text.isEmpty && row.attachments.isEmpty && row.activity == nil && !row.needsAttention {
+                    folded.insert(row.id)
+                }
+            }
+            rows[last].images = images
+        }
+        if !folded.isEmpty { rows.removeAll { folded.contains($0.id) } }
     }
 }
 
@@ -157,16 +224,27 @@ extension NativeMessage {
         let labels = ["Command", "File change", "File read", "File search", "Search",
                       "File move", "File deletion", "Web search", "Image generation",
                       "Integration tool", "Workspace tool", "Tool call", "Skill invocation"]
+        // Host omission markers describe the display result, separately
+        // from whether the action completed. Still require a known label.
+        let separator = " · "
+        let omission = ["Image unavailable", "Some images unavailable"].first {
+            status == "completed" && text.hasSuffix(separator + $0)
+        }
+        let partial = text == "Integration tool · Some result content could not be displayed"
+        let base = omission.map { String(text.dropLast(separator.count + $0.count)) }
+            ?? (partial ? "Integration tool" : text)
         let prefix = "Command · exit "
-        let code = text.hasPrefix(prefix) ? Int32(text.dropFirst(prefix.count)) : nil
-        let label = skillRead ?? (code != nil ? "Command" : labels.contains(text) ? text : "Tool call")
+        let code = base.hasPrefix(prefix) ? Int32(base.dropFirst(prefix.count)) : nil
+        let known = labels.contains(base)
+        let label = skillRead ?? (code != nil ? "Command" : known ? base : "Tool call")
+        let imageNotice = known || code != nil ? omission : nil
         var title = "\(step). \(label)"
         var state = ChatActivityStatus.unknown
         var details = [String]()
         if let recordedDate {
             details.append("Recorded \(recordedDate.formatted(date: .abbreviated, time: .standard))")
         }
-        if text == "Tool ended" {
+        if text == "Tool ended" && status != "uncertain" {
             // Older hosts marked every ended tool completed, even after an error.
             title += " · Ended"
             details.append("The tool type and outcome weren’t recorded.")
@@ -185,7 +263,9 @@ extension NativeMessage {
                 title += " · Completed"
                 if skillRead != nil {
                     details.append("Multplx supplied instructions to the agent. Helper runs are reported separately.")
-                } else if code == nil {
+                } else if !images.isEmpty {
+                    details.append("The provider returned image output.")
+                } else if code == nil && imageNotice == nil && !partial {
                     details.append("The provider reported completion. No output was saved.")
                 }
             case "declined":
@@ -197,9 +277,17 @@ extension NativeMessage {
             case "sent":
                 title += " · Started"
                 details.append("No final outcome has been recorded.")
+            case "uncertain":
+                title += " · Outcome unknown"
+                details.append("The action may have taken effect. Review any changes before repeating it.")
             default:
                 details.append("No outcome was recorded for this tool.")
             }
+        }
+        if let imageNotice {
+            details.append("\(imageNotice). Ask the agent for a smaller size or a different format.")
+        } else if partial {
+            details.append("Some result content could not be displayed. Ask the agent for a smaller selection.")
         }
         return ChatActivityEntry(id: id, kind: .tool, title: title,
                                  output: details.joined(separator: "\n"), status: state)

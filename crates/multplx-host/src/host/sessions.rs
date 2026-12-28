@@ -84,17 +84,23 @@ impl State {
         provider: &str,
         thread: &str,
     ) -> bool {
+        let fresh_handoff = self
+            .chats
+            .get(&target.conversation_id)
+            .is_some_and(Chat::needs_fresh_thread);
         if self
             .retained_threads
             .get(&key("thread", &[provider, thread]))
-            .is_some_and(|cid| self.session_of(cid) != self.session_of(&target.conversation_id))
+            .is_some_and(|cid| {
+                fresh_handoff || self.session_of(cid) != self.session_of(&target.conversation_id)
+            })
         {
             return true;
         }
         self.chats.values().any(|chat| {
             chat.agent.provider == provider
                 && chat.agent.target.session_id.as_deref() == Some(thread)
-                && !self.same_session(target, &chat.agent.target)
+                && (fresh_handoff || !self.same_session(target, &chat.agent.target))
         })
     }
 

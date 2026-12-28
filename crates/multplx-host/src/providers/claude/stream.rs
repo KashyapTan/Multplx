@@ -37,6 +37,16 @@ pub(super) struct Blocks {
 }
 
 impl Adapter {
+    pub(super) fn live_images(&self, frame: &Value, role: &str) -> bool {
+        self.result.is_none()
+            && self.interrupt.is_none()
+            && frame.get("turn_id").is_none_or(|id| id == &self.turn)
+            && frame["message"].get("role").is_none_or(|r| r == role)
+            && ["isReplay", "is_replay", "isSynthetic", "isMeta", "aborted"]
+                .iter()
+                .all(|flag| matches!(frame.get(flag), None | Some(Value::Bool(false))))
+    }
+
     pub(super) fn frame(&mut self, v: Value) -> Reply {
         let kind = token(&v["type"])?;
         if kind == "prompt_suggestion" {
@@ -237,12 +247,12 @@ impl Adapter {
         }
         let id = token(&m["id"])?;
         let mut out = vec![];
-        for (i, b) in m["content"]
-            .as_array()
-            .ok_or(Error::Protocol)?
-            .iter()
-            .enumerate()
-        {
+        let blocks = m["content"].as_array().ok_or(Error::Protocol)?;
+        let mut images_seen = false;
+        // A replay may still explain the conversation, but neither its
+        // native blocks nor its Markdown may offer files from this turn.
+        let live = self.live_images(v, "assistant");
+        for (i, b) in blocks.iter().enumerate() {
             match token(&b["type"])? {
                 "text" => {
                     let item = if self.stream.message == id && !self.stream.finalized {
@@ -252,13 +262,21 @@ impl Adapter {
                         None
                     }
                     .unwrap_or_else(|| format!("{}-{i}", token(&v["uuid"]).unwrap_or(id)));
-                    let text = b["text"].as_str().ok_or(Error::Protocol)?;
-                    out.push(event(Event::Final {
-                        item,
-                        text: text.into(),
+                    let text = b["text"].as_str().ok_or(Error::Protocol)?.to_owned();
+                    out.push(event(if live {
+                        Event::Final { item, text }
+                    } else {
+                        Event::DisplayOnly { item, text }
                     }));
                 }
-                "tool_use" => out.push(self.begin_tool(b)?),
+                "image" => {
+                    if !images_seen && live {
+                        let item = format!("{}-{i}", token(&v["uuid"]).unwrap_or(id));
+                        out.extend(Event::assistant_images(item, blocks).map(event));
+                        images_seen = true;
+                    }
+                }
+                "tool_use" => out.push(self.begin_tool(b, live)?),
                 "thinking" | "redacted_thinking" => {}
                 _ => return Err(Error::Policy),
             }
@@ -318,4 +336,111 @@ fn usage_detail_overflow_cannot_produce_a_partial_claim_or_leak_into_the_next_re
     ids.record(&json!({"isSynthetic":true}), "synthetic");
     ids.record(&Value::Null, "new");
     assert_eq!(ids.take(), ["new"]);
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn image() -> Value {
+        json!({"type":"image","source":{"type":"base64","media_type":"image/gif","data":"R0lGODlh"}})
+    }
+
+    #[test]
+    fn images_from_matched_tool_results_are_separate_from_assistant_images() {
+        let mut adapter = Adapter {
+            model: "fixture".into(),
+            ..Default::default()
+        };
+        for (index, metadata, count) in [
+            (0, json!({}), 1),
+            (1, json!({"is_error":false}), 1),
+            (2, json!({"is_error":true}), 0),
+            (3, json!({"status":"failed"}), 0),
+            (4, json!({}), 0), // declined
+            (5, json!({}), 0), // no consent in a restricted session
+            (6, json!({}), 0), // contradictory role
+            (7, json!({}), 0), // replayed tool_use
+        ] {
+            let id = format!("tool-{index}");
+            adapter
+                .assistant(&json!({
+                    "type":"assistant","isReplay":index == 7,
+                    "message":{"role":"assistant","id":"start","model":"fixture","content":[
+                        {"type":"tool_use","name":"Read","id":id,"input":{}}
+                    ]}
+                }))
+                .unwrap();
+            if index != 5 {
+                adapter.pending.insert("question".into(), id.clone());
+                adapter.decision("question".into(), index != 4).unwrap();
+            }
+            let mut block = metadata;
+            block["type"] = json!("tool_result");
+            block["tool_use_id"] = json!(id);
+            block["content"] = json!([image()]);
+            let mut message = json!({"type":"user","message":{"content":[block,image()]}});
+            if index == 6 {
+                message["message"]["role"] = json!("assistant");
+            }
+            let events = adapter.user(&message).unwrap();
+            assert!(
+                matches!(&events[..],[Output::Event(Event::Tool{active:false, activity,..})]
+                if activity.images.len()==count && (count == 0 || activity.status=="completed"))
+            );
+            assert_eq!(adapter.user(&message).err(), Some(Error::Stale));
+        }
+        let message = json!({"uuid":"reply","message":{"id":"message","model":"fixture","content":[
+            {"type":"text","text":"Result"},image(),{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}
+        ]}});
+        let events = adapter.assistant(&message).unwrap();
+        assert!(
+            matches!(&events[..],[Output::Event(Event::Final{..}),Output::Event(Event::Images{item,images})]
+            if item=="reply-1" && images.len()==2)
+        );
+    }
+
+    #[test]
+    fn replay_or_mismatched_frames_show_text_but_cannot_offer_images() {
+        let mut adapter = Adapter {
+            model: "fixture".into(),
+            turn: "active".into(),
+            ..Default::default()
+        };
+        let markdown = "![old](chart.png)";
+        let live = json!({"type":"assistant","uuid":"reply","turn_id":"active","message":{
+            "role":"assistant","id":"msg","model":"fixture","content":[
+                {"type":"text","text":markdown}, image()
+            ]
+        }});
+        assert!(matches!(
+            &adapter.assistant(&live).unwrap()[..],
+            [
+                Output::Event(Event::Final { .. }),
+                Output::Event(Event::Images { .. })
+            ]
+        ));
+        for flag in [
+            "isSynthetic",
+            "isReplay",
+            "is_replay",
+            "isMeta",
+            "aborted",
+            "turn_id",
+            "role",
+        ] {
+            let mut frame = live.clone();
+            match flag {
+                "role" => frame["message"]["role"] = json!("user"),
+                "turn_id" => frame[flag] = json!("previous"),
+                _ => frame[flag] = json!(true),
+            }
+            assert!(
+                matches!(&adapter.assistant(&frame).unwrap()[..], [
+                Output::Event(Event::DisplayOnly{item, text})
+            ] if item=="reply-0" && text==markdown),
+                "{flag}"
+            );
+        }
+    }
 }

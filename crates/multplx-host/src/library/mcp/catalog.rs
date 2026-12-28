@@ -20,32 +20,37 @@ const PAGE_BYTES: usize = LIMIT - 512; // Leave room for counts and both digests
 pub(super) fn frame(request: &Value) -> usize {
     if request["method"] == "tools/list" {
         WIRE_PAGE
+    } else if request["method"] == "tools/call" && request["id"].is_u64() {
+        super::output::CALL_FRAME
     } else {
         FRAME
     }
 }
 
-// Large schema descriptions need wire space. Bound structural expansion
-// before building a Value tree from untrusted arrays and maps.
-pub(super) fn decode(bytes: &[u8]) -> Result<Value, String> {
-    if bytes.len() > FRAME {
-        let mut quoted = false;
-        let mut escaped = false;
-        let mut nodes = 0;
-        for &b in bytes {
-            if escaped {
-                escaped = false;
-            } else if b == b'"' {
-                quoted = !quoted;
-            } else if quoted {
-                escaped = b == b'\\';
-            } else if matches!(b, b':' | b',' | b'[' | b'{') {
-                nodes += 1;
-                if nodes > 256 * 1024 {
-                    return Err(TOO_LARGE.into());
-                }
-            }
+// Large schema descriptions and media need wire space. Bound structural
+// expansion before building a Value tree from untrusted arrays and maps.
+pub(super) const MAX_NODES: usize = 256 * 1024;
+
+pub(super) fn remaining_nodes(bytes: &[u8], mut left: usize) -> Option<usize> {
+    let mut quoted = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if escaped {
+            escaped = false;
+        } else if b == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            escaped = b == b'\\';
+        } else if matches!(b, b':' | b',' | b'[' | b'{') {
+            left = left.checked_sub(1)?;
         }
+    }
+    Some(left)
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Value, String> {
+    if bytes.len() > FRAME && remaining_nodes(bytes, MAX_NODES).is_none() {
+        return Err(TOO_LARGE.into());
     }
     serde_json::from_slice(bytes).map_err(|_| INVALID.into())
 }
@@ -147,10 +152,12 @@ pub(super) fn read(
     let mut view = Page::default();
     for id in 2..2 + SCAN_PAGES {
         budget.check()?;
-        let mut page = session.exchange(
-            json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}),
-            budget,
-        )?;
+        let mut page = session
+            .exchange(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}),
+                budget,
+            )?
+            .value;
         bytes = bytes.checked_sub(page.to_string().len()).ok_or(TOO_LARGE)?;
         for mut tool in page["tools"].as_array_mut().ok_or(INVALID)?.drain(..) {
             if names.len() >= SCAN_TOOLS {

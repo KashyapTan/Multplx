@@ -154,6 +154,143 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
+    func testSessionPullRequestsCombineChildLinksAndOpenFilesInTheWorkspace() async throws {
+        let app = try await launch(connectedChat: true, profile: "pulls")
+        let request = "Review both proposals."
+        send(request, in: app)
+        try received(request, in: app)
+        try await waitForEvent("terminal", count: 3)
+        let events = try await peer()
+        let inputs = events.filter { $0.name == "input" }
+        XCTAssertEqual(inputs.first?.text, request)
+        XCTAssertEqual(Set(inputs.map(\.session)).count, 3)
+        XCTAssertEqual(inputs.dropFirst().compactMap(\.text).sorted(), [
+            "Review https://github.com/Tools/Common/pull/1 and https://github.com/tools/common/pull/3",
+            "Review https://github.com/tools/common/pull/1 and https://github.com/tools/common/pull/2"
+        ])
+        draft("Keep this draft", in: app)
+
+        // Use only the signed test target's built-in GitHub fixture.
+        app.typeKey(",", modifierFlags: .command)
+        let settings = settingsWindow(app)
+        selectSettings("settings-github", in: app)
+        let connect = button("github-connect-github.com/personal", app)
+        revealSettingsControl(connect, in: settings)
+        try requireSetup(ownsForeground(app) && connect.isEnabled, "Missing fixture account")
+        connect.click()
+        let account = settings.buttons["github-account"]
+        expect(account, NSPredicate(format: "value == %@", "@personal · github.com"))
+        try requireSetup(account.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Repository discovery did not finish")
+        revealSettingsControl(account, in: settings)
+
+        // Repositories are lazy. On shorter screens even a connected account
+        // can be the last visible row. Scroll its pane until the target exists
+        // without assuming which other repositories come first.
+        let pane = settings.scrollViews.containing(.button, identifier: "github-account").firstMatch
+        try requireSetup(pane.exists && !pane.frame.isEmpty && ownsForeground(app), "Missing GitHub settings pane")
+        let common = element("github-repository-tools/common", app)
+        for _ in 0..<6 {
+            if common.exists { break }
+            pane.scroll(byDeltaX: 0, deltaY: -pane.frame.height / 3)
+        }
+        revealSettingsControl(common, in: settings, paneAnchor: "github-account")
+        try requireSetup(common.isEnabled && ownsForeground(app), "Cannot select tools/common")
+        let allowed = try XCTUnwrap(common.value as? NSNumber)
+        try requireSetup(!allowed.boolValue, "Expected tools/common to require explicit access")
+        common.click()
+        let enabled = try XCTUnwrap(common.value as? NSNumber)
+        try requireSetup(enabled.boolValue, "Repository selection did not take effect")
+        selectSettings("settings-widgets", in: app)
+        let enable = element("widget-enable-gitPullRequests", app)
+        revealSettingsControl(enable, in: settings)
+        try requireSetup(enable.isEnabled && ownsForeground(app), "Cannot enable the Git widget")
+        XCTAssertEqual(enable.label.isEmpty ? enable.title : enable.label, "Git")
+        let visible = try XCTUnwrap(enable.value as? NSNumber)
+        try requireSetup(!visible.boolValue, "Git widget was already enabled")
+        enable.click()
+        XCTAssertTrue(try XCTUnwrap(enable.value as? NSNumber).boolValue)
+        closeSheet(app, "Done")
+
+        let filters = ["open", "merged", "closed"].map { button("widget-pr-filter-" + $0, app) }
+        for filter in filters { expect(filter, NSPredicate(format: "value == %@", "1"), timeout: 12) }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
+        let open = app.buttons["widget-pr-github.com/tools/common#1"]
+        try requireSetup(open.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing open pull request")
+        // The first visible row must refresh in place, before a filter change recreates it.
+        expect(open, NSPredicate(format: "value CONTAINS %@", "Open, Update desktop layout"), timeout: 12)
+        XCTAssertEqual(rows.count, 1)
+        reviewWindow(app, named: "Pull requests from two workers")
+        let enlarge = button("widget-enlarge-gitPullRequests", app)
+        XCTAssertEqual(enlarge.label, "Enlarge Git")
+        try inspectSessionPull(2, title: "Refresh release notes", filter: filters[1], enlarged: false, in: app)
+        enlarge.click()
+        expect(enlarge, NSPredicate(format: "label == %@", "Close enlarged Git"))
+        try inspectSessionPull(3, title: "Retire old theme", filter: filters[2], enlarged: true, in: app)
+        enlarge.click()
+        expect(enlarge, NSPredicate(format: "label == %@", "Enlarge Git"))
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Keep this draft"))
+        clickToolbarButton(app.windows["Multplx"].buttons["workspace-new-session"])
+        button("workspace-session-create", app).click()
+        try requireSetup(app.staticTexts["No pull requests in this session."].existsOrWait(timeout: 10),
+                         "New session retained earlier pull requests")
+        for filter in filters { XCTAssertEqual(filter.value as? String, "0") }
+        XCTAssertEqual(rows.count, 0)
+        let after = try await observed(inputs.compactMap(\.text))
+        XCTAssertFalse(after.contains { ["thread/resume", "turn/interrupt"].contains($0.name) })
+    }
+
+    @MainActor
+    private func inspectSessionPull(_ number: Int, title: String, filter: XCUIElement,
+                                    enlarged: Bool, in app: XCUIApplication) throws {
+        filter.click()
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "widget-pr-github.com/"))
+        let row = app.buttons["widget-pr-github.com/tools/common#\(number)"]
+        let widget = element("orbit.gitPullRequests", app)
+        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing filtered pull request")
+        XCTAssertTrue(filter.isSelected)
+        XCTAssertEqual(rows.count, 1)
+        let original = widget.frame
+        row.click()
+        let inspector = element("widget-inspector-gitPullRequests", app)
+        try requireSetup(inspector.existsOrWait(timeout: 8), "Missing in-app pull request viewer")
+        let heading = inspector.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@ OR value == %@", title, title, title)).firstMatch
+        try requireSetup(heading.existsOrWait(timeout: 8), "Missing pull request title: " + title)
+        let close = button("pr-viewer-close", app)
+        try requireSetup(close.isHittable, "Missing pull request dismissal")
+        let window = app.windows["Multplx"].frame
+        let panel = inspector.frame
+        // The panel fills the content with 22 pt insets. AppKit may reserve a title bar above it.
+        XCTAssertTrue(window.contains(panel) && panel.contains(close.frame))
+        XCTAssertEqual(panel.midX, window.midX, accuracy: 3)
+        XCTAssertEqual(panel.width, window.width - 44, accuracy: 6)
+        XCTAssertEqual(window.maxY - panel.maxY, 22, accuracy: 4)
+        XCTAssertGreaterThanOrEqual(panel.height, window.height - 86)
+        XCTAssertLessThanOrEqual(panel.height, window.height - 38)
+        XCTAssertTrue(element("pr-viewer-external", app).existsOrWait(timeout: 5))
+        if enlarged {
+            button("pr-viewer-timeline", app).click()
+            button("pr-viewer-files", app).click()
+            button("pr-viewer-file-Sources/Theme.swift", app).click()
+            let patch = element("pr-viewer-patch", app)
+            try requireSetup(patch.existsOrWait(timeout: 5) && !patch.frame.isEmpty, "Missing file patch")
+            reviewWindow(app, named: "Pull request file from enlarged Git")
+            // Escape belongs to the reader even when enlarged Git also accepts it.
+            try requireSetup(ownsForeground(app), "Lost foreground before dismissing the reader")
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        } else {
+            reviewWindow(app, named: "Pull request summary from standard Git")
+            close.click()
+        }
+        try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request viewer remained open")
+        try requireSetup(row.wait(for: \.isHittable, toEqual: true, timeout: 5), "Source pull request did not return")
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertTrue(filter.isSelected)
+        XCTAssertEqual(button("widget-enlarge-gitPullRequests", app).label, enlarged ? "Close enlarged Git" : "Enlarge Git")
+        XCTAssertEqual(widget.frame, original)
+    }
+
+    @MainActor @objc
     func testGitHubCLIAccountsKeepRepositoryChoicesSeparateAcrossSettingsPages() async throws {
         let app = try await launch(profile: "github")
         draft("Review the checkout", in: app)

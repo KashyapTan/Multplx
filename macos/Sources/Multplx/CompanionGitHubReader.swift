@@ -21,6 +21,7 @@ final class CompanionGitHubReader {
     private let defaults: UserDefaults
     private let cli: (GitHubSite) throws -> GitHubCLI
     private let bundledClient: String?
+    let live: GitHubSessionPulls
     private(set) var cliExecutable: URL?
     private(set) var accounts: [GitHubCLIAccount] = []
     private(set) var accountScan: Task<Void, Never>?
@@ -61,7 +62,9 @@ final class CompanionGitHubReader {
     init(vault: any GitHubVault = GitHubKeychain(), transport: any GitHubTransport = GitHubTransportSession(),
          defaults: UserDefaults = .standard,
          bundledClient: String? = Bundle.main.object(forInfoDictionaryKey: "MultplxGitHubClientID") as? String,
+         liveClock: GitHubLiveClock = GitHubLiveClock(),
          cli: @escaping (GitHubSite) throws -> GitHubCLI = GitHubCLI.installed) {
+        self.live = GitHubSessionPulls(clock: liveClock)
         self.bundledClient = bundledClient
         self.cli = cli
         self.vault = vault
@@ -234,7 +237,7 @@ final class CompanionGitHubReader {
         }
     }
 
-    private func finishOperation() {
+    private func finishOperation(reschedule: Bool = true) {
         operation = nil
         device = nil
         refreshing = nil
@@ -242,15 +245,17 @@ final class CompanionGitHubReader {
         connecting = nil
         changingIdentity = false
         if scanPending { refreshAccounts() }
+        if reschedule { live.finishedOperation() }
     }
 
     private func stopOperation() {
         epoch = UUID()
         operation?.cancel()
-        finishOperation()
+        finishOperation(reschedule: false)
     }
 
     private func start(changesIdentity: Bool = false, refreshAccountsAfter: Bool = false, pullSession: UUID? = nil,
+                       automatic: Bool = false,
                        _ work: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         changingIdentity = changesIdentity
@@ -260,7 +265,7 @@ final class CompanionGitHubReader {
             scanPending = true
         }
         if refreshAccountsAfter { scanPending = true }
-        issue = nil
+        if !automatic { issue = nil }
         let current = epoch
         operation = Task {
             guard epoch == current else { return }
@@ -388,6 +393,11 @@ final class CompanionGitHubReader {
         try Task.checkCancellation()
         guard self.connection == connection else { return }
         for repo in allowed.subtracting(result.repositories) { allow(repo, enabled: false) }
+        if !connection.account.registration.usesCLI {
+            for repo in Set(access?.repositories ?? []).subtracting(result.repositories) {
+                revoke(repo)
+            }
+        }
         if let restored = permissions.removeValue(forKey: connection.account) {
             allowed = restored.intersection(result.repositories)
         }
@@ -401,13 +411,19 @@ final class CompanionGitHubReader {
             allowed.insert(repository)
         } else {
             allowed.remove(repository)
-            if discovery?.repository == repository { discovery = nil }
-            if selected?.site == repository.site && selected?.repo == repository.name { selected = nil }
-            if notified?.pull.repo == repository.name { notified = nil }
-            watches = watches.filter { $0.key.repo != repository.name }
-            for key in Array(cache.keys) where key.pull.repo == repository.name { discard(key.pull) }
-            publish()
+            revoke(repository)
         }
+    }
+
+    private func revoke(_ repository: GitHubRepository) {
+        live.revoke(repository)
+        stale = stale.filter { $0.site != repository.site || $0.repo != repository.name }
+        if discovery?.repository == repository { discovery = nil }
+        if selected?.site == repository.site && selected?.repo == repository.name { selected = nil }
+        if notified?.pull.repo == repository.name { notified = nil }
+        watches = watches.filter { $0.key.repo != repository.name }
+        for key in Array(cache.keys) where key.pull.repo == repository.name { discard(key.pull) }
+        publish()
     }
 
     private func accessToken(_ account: GitHubAccount, _ api: GitHubAPI, repo: String? = nil) async throws -> String? {
@@ -448,6 +464,7 @@ final class CompanionGitHubReader {
     }
 
     private func clearPulls() {
+        live.reset()
         discovery = nil
         cache.removeAll()
         stale.removeAll()
@@ -523,20 +540,97 @@ final class CompanionGitHubReader {
         let requestedSession = session
         start(pullSession: requestedSession) { [self] in
             let token = try await accessToken(connection.account, api, repo: pull.repo)
-            let result = try await api.read(pull, account: connection.account, identity: connection.identity, token: token)
+            let value = try await api.details(pull, account: connection.account, identity: connection.identity,
+                                              token: token, viewer: false)
+            let result = value.snapshot
             try Task.checkCancellation()
             guard session == requestedSession, self.connection == connection, result.key.account == connection.account,
                   !connection.account.registration.usesCLI || allowed.contains(where: {
                       $0.site == pull.site && $0.name == pull.repo
                   }) else { return }
-            cache = cache.filter { $0.key.pull != pull }
-            if cache.count >= 32, let oldest = cache.values.min(by: { $0.observed < $1.observed }) {
-                watches[oldest.key.pull] = nil
-                discard(oldest.key.pull)
+            if live.summaries[pull] != nil { live.record(value.summary) }
+            store(result)
+        }
+    }
+
+    private func store(_ result: GitHubSnapshot) {
+        let pull = result.key.pull
+        cache = cache.filter { $0.key.pull != pull }
+        if cache.count >= 32, let oldest = cache.values.min(by: { $0.observed < $1.observed }) {
+            watches[oldest.key.pull] = nil
+            discard(oldest.key.pull)
+        }
+        cache[result.key] = result
+        stale.remove(pull)
+        notify(result)
+    }
+
+    /// Only the foreground store can submit a batch. Keep the reader's
+    /// authenticated operation and recheck authorization before publishing.
+    func readSession(_ batch: GitHubSessionPulls.Batch) {
+        guard !busy, let connection, let api, let first = batch.pulls.first,
+              live.current == batch, batch.pulls.allSatisfy(canRead) else { return }
+        let requested = session
+        start(pullSession: requested, automatic: true) { [self] in
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && self.session == requested && self.connection == connection
+                    && self.live.current == batch && batch.pulls.allSatisfy(self.canRead)
             }
-            cache[result.key] = result
-            stale.remove(pull)
-            notify(result)
+            guard current() else { return }
+            do {
+                let token = try await accessToken(connection.account, api, repo: first.repo)
+                guard current() else { return }
+                live.reading = true
+                if batch.focused {
+                    let value = try await api.details(first, account: connection.account, identity: connection.identity, token: token)
+                    guard current() else { return }
+                    live.record(value.summary, details: value)
+                    store(value.snapshot)
+                } else {
+                    let results = try await api.summaries(batch.pulls, account: connection.account,
+                                                          identity: connection.identity, token: token)
+                    guard current() else { return }
+                    for (pull, result) in results {
+                        switch result {
+                        case .success(let summary): reconcile(summary)
+                        case .failure(let failure):
+                            sessionFailure(pull, failure)
+                        }
+                    }
+                }
+            } catch {
+                guard current() else { return }
+                let failure = error as? GitHubError ?? .invalid
+                for pull in batch.pulls { sessionFailure(pull, failure) }
+                // Identity failures use the same revocation path as settings.
+                if [.signIn, .privileges, .cliMissing].contains(failure) { throw failure }
+            }
+        }
+    }
+
+    /// A status refresh must not leave Settings showing a different PR state,
+    /// or make old checks look newly verified. Preserve the last full check
+    /// time so an existing watch can refresh on its original schedule.
+    private func reconcile(_ summary: GitHubPullSummary) {
+        let pull = summary.pull
+        live.record(summary)
+        guard let cached = snapshot(pull) else { stale.remove(pull); return }
+        guard !summary.matches(cached) else { return }
+        let sameHead = cached.key.sha == summary.sha
+        if !sameHead { discard(pull) }
+        let current = summary.snapshot(account: cached.key.account, checks: sameHead ? cached.checks : [],
+                                       statuses: sameHead ? cached.statuses : [], reviews: sameHead ? cached.reviews : [],
+                                       warnings: sameHead ? cached.warnings : ["Refresh to check this new commit."],
+                                       checked: cached.observed)
+        cache[current.key] = current
+        stale.insert(pull)
+    }
+
+    private func sessionFailure(_ pull: GitHubPull, _ failure: GitHubError) {
+        live.failed(pull, failure)
+        switch failure {
+        case .offline, .rate, .cliMissing: stale.insert(pull)
+        default: discard(pull)
         }
     }
 

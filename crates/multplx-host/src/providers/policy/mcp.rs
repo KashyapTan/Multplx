@@ -105,9 +105,14 @@ impl McpPolicy {
 
     /// Untrusted tool annotations can restrict a decision, never allow it.
     pub(crate) fn reports_write(tool: &Value) -> bool {
-        [tool, &tool["annotations"]]
-            .into_iter()
-            .any(|hints| hints["destructiveHint"] == true || hints["readOnlyHint"] == false)
+        // Claude's SDK projects MCP annotation names without the Hint
+        // suffix. A restrictive value wins if both forms are present.
+        let annotations = &tool["annotations"];
+        annotations["destructive"] == true
+            || annotations["readOnly"] == false
+            || [tool, annotations]
+                .into_iter()
+                .any(|hints| hints["destructiveHint"] == true || hints["readOnlyHint"] == false)
     }
 
     pub(crate) fn external_warning(self) -> &'static str {

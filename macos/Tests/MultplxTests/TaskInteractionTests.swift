@@ -137,18 +137,18 @@ extension NativeSessionTests {
     @Test func markdownSourcePreservesTheVerifiedArtifactBytes() async throws {
         let file = try #require(PortfolioSnapshot.preview.artifacts.first { $0.kind == "brief" })
         let source = try #require(PortfolioSnapshot.previewArtifactText[file.id])
-        let view = HostedView(ArtifactReader(artifact: file, store: PortfolioStore(preview: true)))
+        let view = HostedView(FilePreviewViewer(request: .init(artifact: file), store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
         func contains(_ text: String) -> Bool { view.displayedText(text) != nil }
         try await view.wait(for: "rendered heading") { contains("Checkout task") }
         // The toggle becomes available in the same transaction as the heading.
         view.window.displayIfNeeded()
         await Task.yield()
-        let toggle = CGPoint(x: view.host.bounds.maxX - 115, y: 38)
-        try view.click(toggle)
+        try await view.clickButton("View source")
         try await view.wait(for: "verbatim source") { contains(source) }
         #expect(!contains("Checkout task"))
-        try view.click(toggle)
+        try await view.clickButton("Preview")
         try await view.wait(for: "restored preview") { contains("Checkout task") }
         #expect(!contains(source))
     }
@@ -159,7 +159,8 @@ extension NativeSessionTests {
         defer { try? FileManager.default.removeItem(at: local) }
         let file = PortfolioArtifact(title: "Unlisted", kind: "brief", sourcePath: local.path,
                                      route: "/artifact/data/uncatalogued.md")
-        let view = HostedView(ArtifactReader(artifact: file, store: PortfolioStore(preview: true)))
+        let view = HostedView(FilePreviewViewer(request: .init(artifact: file), store: PortfolioStore(preview: true), close: {})
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "failed preview") {
             view.displayedText(PortfolioError.artifactUnavailable.localizedDescription) != nil

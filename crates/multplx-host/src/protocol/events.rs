@@ -37,6 +37,14 @@ pub struct EventSelection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSelection {
+    pub id: String,
+    pub source_id: String,
+    pub conversation_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventPage {
     pub owner_id: String,
     pub home_id: String,

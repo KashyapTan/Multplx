@@ -256,6 +256,12 @@ impl Failure {
                 false,
                 "Check the retained session and current provider access before compacting again.",
             ),
+            ResumeOversize => (
+                "recovery",
+                "Session history",
+                false,
+                "The saved session exceeded the size limit for verification. Choose New provider session to continue.",
+            ),
             Resume | Uncertain => (
                 "recovery",
                 "Session",

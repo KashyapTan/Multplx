@@ -15,6 +15,7 @@ mod control;
 mod native;
 mod profile;
 mod usage;
+pub(crate) use control::INTERACTIVE_REFUSAL;
 pub(crate) use profile::{check_cli_launch, profile_pin, supports_cli_login, use_cli_profile};
 mod steer;
 mod stream;
@@ -231,10 +232,17 @@ impl AdapterProtocol for Adapter {
     }
 
     fn frame_limit(&self) -> usize {
-        self.inventory_limit()
+        if self.phase == Phase::Running && self.initialized && !self.compact.active() {
+            large::LIMIT
+        } else {
+            self.inventory_limit()
+        }
     }
 
     fn large_frame(&mut self, bytes: &[u8]) -> Result<Value, Error> {
+        if self.phase == Phase::Running && self.initialized && !self.compact.active() {
+            return large::claude(bytes);
+        }
         self.inventory_frame(bytes)
     }
 

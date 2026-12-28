@@ -81,7 +81,8 @@ extension NativeSessionTests {
         let store = PortfolioStore(host: NativeHostStore(transport: peer))
         await store.refresh()
         let file = try #require(store.snapshot?.artifacts.first)
-        let view = HostedView(ArtifactReader(artifact: file, store: store))
+        let view = HostedView(FilePreviewViewer(request: .init(artifact: file), store: store, close: {})
+            .environment(\.accessibilityEnabled, true))
         defer { view.close() }
         try await view.wait(for: "loaded static HTML") {
             guard let web = view.views(WKWebView.self).first else { return false }
@@ -98,12 +99,12 @@ extension NativeSessionTests {
         let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
         #expect(pixel.greenComponent > pixel.redComponent + 0.2)
         #expect(await peer.calls == ["hello", "read_evidence"])
-        try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
+        try await view.clickButton("View source")
         try await view.wait(for: "verbatim HTML") {
             view.displayedText(source) != nil
         }
         #expect(view.views(WKWebView.self).isEmpty)
-        try view.click(CGPoint(x: view.host.bounds.maxX - 115, y: 38))
+        try await view.clickButton("Preview")
         try await view.wait(for: "restored HTML") { !view.views(WKWebView.self).isEmpty }
         let restored = try #require(view.views(WKWebView.self).first)
         let delegate = try #require(restored.navigationDelegate as? ArtifactHTML.Coordinator)

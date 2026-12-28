@@ -146,6 +146,17 @@ struct OrbitTaskTile: View {
     }
 }
 
+enum WidgetInspectorStyle {
+    case sidebar, reader
+
+    var inset: CGFloat { self == .reader ? 22 : 12 }
+
+    func width(in size: CGSize) -> CGFloat {
+        let available = max(0, size.width - 2 * inset)
+        return self == .reader ? available : min(640, max(340, size.width * 0.43), available)
+    }
+}
+
 struct WidgetInspector: Identifiable {
     let id = UUID()
     let kind: WidgetKind
@@ -159,21 +170,22 @@ struct WidgetInspectorOverlay: View {
     var body: some View {
         if let selection {
             GeometryReader { proxy in
+                let style = selection.detail.style
                 ZStack(alignment: .trailing) {
                     AstraModalBackdrop { close(selection.id) }
                     selection.detail { close(selection.id) }
                         .font(.astra(.body))
                         .padding(16)
-                        .frame(width: min(640, max(340, proxy.size.width * 0.43), proxy.size.width - 24))
+                        .frame(width: style.width(in: proxy.size))
                         .frame(maxHeight: .infinity, alignment: .topLeading)
                         .background(AstraStyle.rail.opacity(opaque ? 1 : 0.98))
                         .clipShape(RoundedRectangle(cornerRadius: 18))
                         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)))
-                        .padding(12)
                         .id(selection.id)
                         .onExitCommand { close(selection.id) }
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("widget-inspector-" + selection.kind.rawValue)
+                        .padding(style.inset)
                 }
             }
         }

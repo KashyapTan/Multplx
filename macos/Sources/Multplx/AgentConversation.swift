@@ -5,17 +5,27 @@ import Observation
 /// chat drafts are owned by ChatController across graph, task and Chat views.
 @Observable final class GraphAgentSelection: Identifiable {
     let id = UUID()
-    let node: GraphNode
+    private(set) var node: GraphNode
     @ObservationIgnored var resumeVisit: ResumePointsVisit?
+    var searchDetail: WorkspaceSearchDetail?
     var workspaceTab = AgentWorkspaceTab.transcript
     var answers: [GraphQuestionIdentity: String] = [:]
     var hasDraft: Bool { answers.values.contains { !$0.isEmpty } }
 
     init(node: GraphNode) { self.node = node }
 
+    // Advance the comparison point once per host-confirmed change. A later
+    // provider change cannot reuse a handoff already seen by this selection.
+    func adoptHandoff(_ current: GraphNode?) {
+        guard let current, current.id == node.id, let old = node.hostAgent,
+              current.hostAgent?.receivedHandoff(from: old) == true else { return }
+        node = current
+    }
+
     func matches(_ current: GraphNode?) -> Bool {
         guard let current, current.id == node.id else { return false }
         if let expected = node.hostAgent, let actual = current.hostAgent {
+            if expected.handoffID != actual.handoffID { return actual.receivedHandoff(from: expected) }
             return expected.target.belongsToAssignment(actual.target)
                 && expected.target.ownerID == actual.target.ownerID
                 && expected.target.epoch == actual.target.epoch
@@ -61,12 +71,7 @@ extension NativeAgent {
         let candidates = messages.filter { $0.id == messageID }
         guard candidates.count == 1, let answer = candidates.first,
               answer.id.utf8.elementsEqual(messageID.utf8), answer.role == "assistant", answer.status == "completed",
-              !answer.text.isEmpty || !answer.attachments.isEmpty else { return false }
-        let rows = transcript.filter { $0.id == messageID }
-        guard rows.count == 1, let row = rows.first, row.role == .assistant else { return false }
-        // An activity group can own a different scroll ID than its answer.
-        // Ambiguous anchors must not send the user to a different message.
-        let anchor = ChatMessageGroup(first: row).id
-        return transcript.lazy.filter { ChatMessageGroup(first: $0).id == anchor }.prefix(2).count == 1
+              !answer.text.isEmpty || !answer.attachments.isEmpty || !answer.images.isEmpty else { return false }
+        return transcript.hasUniqueAnchor(messageID, role: .assistant)
     }
 }

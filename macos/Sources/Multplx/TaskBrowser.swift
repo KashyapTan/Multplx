@@ -42,9 +42,9 @@ struct TaskBoardToolbar: View {
     let store: PortfolioStore
     let readOnly: Bool
     @Binding var filter: TaskFilter
+    let previews: FilePreviewNavigation
     @State private var picking = false
     @State private var browsing = false
-    @State private var artifact: PortfolioArtifact?
 
     private var projectName: String {
         guard let id = filter.project else { return "All projects" }
@@ -76,12 +76,11 @@ struct TaskBoardToolbar: View {
                 .astraPopover(isPresented: $browsing) {
                     ArtifactList(snapshot: snapshot, projectID: filter.project, project: projectName) { file in
                         browsing = false
-                        artifact = file
+                        previews.open(file, in: snapshot)
                     }
                 }
         }
         .font(.astra(.body))
-        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: store) }
     }
 }
 

@@ -280,6 +280,7 @@ fn inspect_uses_full_user_history_even_when_an_answer_clips_the_snapshot() {
         role: "assistant".into(),
         text: "a".repeat(MAX_FRAME_BYTES),
         timestamp_ms: None,
+        images: vec![],
         actual_model: None,
         status: "completed".into(),
         attachments: vec![],

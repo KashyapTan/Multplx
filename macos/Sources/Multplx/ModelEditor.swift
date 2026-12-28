@@ -74,10 +74,10 @@ struct ModelEditor: View {
         let info: NativeProviderInfo?
         let models: [String]
 
-        init(_ harness: ChatHarness, info: NativeProviderInfo?) {
+        init(_ harness: ChatHarness, info: NativeProviderInfo?, excluding: String? = nil) {
             id = harness
             self.info = info
-            models = ProviderAccount(info).models
+            models = ProviderAccount(info).models.filter { $0 != excluding }
         }
 
         var firstChoice: ModelChoice? {

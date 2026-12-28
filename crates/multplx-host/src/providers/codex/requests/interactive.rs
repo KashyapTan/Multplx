@@ -4,6 +4,9 @@
 use super::*;
 use std::collections::VecDeque;
 
+mod verification;
+pub(super) use verification::Verification;
+
 pub(super) struct Prompt {
     pub(super) rpc: Value,
     source: Option<Source>,
@@ -18,6 +21,7 @@ struct Source {
     identity: (String, Value),
     item: String,
     session_offer: bool,
+    verify: bool,
 }
 
 struct Field {
@@ -362,9 +366,13 @@ impl Prompt {
             } else {
                 (Some(ReviewReason::Input), false)
             };
+            let verify = session_offer && call.lookup.is_some();
             (
                 Some(Source {
-                    session_offer,
+                    // A failed dynamic lookup must never be an opportunity
+                    // to extend approval to the rest of the session.
+                    session_offer: session_offer && !verify,
+                    verify,
                     identity,
                     item: item.clone(),
                 }),
@@ -388,7 +396,11 @@ impl Prompt {
             }
             (None, String::new(), fields, Some(ReviewReason::Input))
         };
-        let message = if source.as_ref().is_some_and(|s| s.session_offer) {
+        let message = if source.as_ref().is_some_and(|s| s.verify) {
+            // Wait for the provider's independent restrictions before
+            // choosing the reason to show for a one-time review.
+            message
+        } else if source.as_ref().is_some_and(|s| s.session_offer) {
             format!(
                 "{} · Multplx couldn’t verify the registration for automatic approval. Codex offers a choice of scope.\n{message}",
                 policy.label()
@@ -429,7 +441,7 @@ impl Adapter {
     // Retire all prompts with the completed call. A later call may reuse
     // its item ID and server, but must acquire fresh consent.
     pub(in crate::providers::codex) fn finish_mcp_prompts(&mut self, item: &str) -> Vec<Output> {
-        let mut out = Vec::new();
+        let mut out = self.finish_verification(item);
         self.requests.prompts.retain(|id, prompt| {
             if prompt
                 .source
@@ -452,12 +464,30 @@ impl Adapter {
                     .config
                     .codex_inactive_servers
                     .contains(&source.identity.0)
-                && self.mcp_sources.get(&source.item).map(|m| &m.identity) == Some(&source.identity)
+                && self
+                    .mcp_sources
+                    .get(&source.item)
+                    .is_some_and(|call| call.allows_prompt && call.identity == source.identity)
         })
+    }
+
+    pub(super) fn declined_prompt(&mut self, prompt: &Prompt) {
+        if let Some(source) = &prompt.source
+            && let Some(call) = self.mcp_sources.get_mut(&source.item)
+        {
+            call.declined = true;
+        }
     }
 
     pub(super) fn interactive(&mut self, rpc: &Value, p: &Value, mcp: bool) -> Outputs {
         let Some(prompt) = Prompt::new(self, rpc, p, mcp).filter(|p| self.live_source(p)) else {
+            if mcp {
+                for call in self.mcp_sources.values_mut() {
+                    if p["serverName"] == call.identity.0 && p["environmentId"] == call.identity.1 {
+                        call.declined = true;
+                    }
+                }
+            }
             return Ok(vec![
                 reply(rpc, decline(mcp)),
                 event(Event::Progress(INTERACTIVE_REFUSAL.into())),
@@ -465,37 +495,65 @@ impl Adapter {
         };
         if let Some(source) = &prompt.source {
             let call = self.mcp_sources.get_mut(&source.item).ok_or(Error::Stale)?;
-            call.requested = true;
+            call.requests += 1;
             if prompt.review.is_none() {
                 return Ok(vec![reply(rpc, prompt.result())]);
             }
-        }
-        // One completion produces a decline and a resolution per outstanding
-        // form, plus the closing Tool event. Reserve that space at intake.
-        const MAX_FORMS_PER_CALL: usize = (crate::providers::driver::MAX_BATCH - 1) / 2;
-        if let Some(source) = &prompt.source
-            && self
+            // Completion needs a Tool event plus two outputs per pending
+            // form. A revocation can retire several calls in a single batch.
+            const MAX_BATCH: usize = crate::providers::driver::MAX_BATCH;
+            let mut total = 0;
+            let mut this_call = 0;
+            for pending in self
                 .requests
                 .prompts
                 .values()
+                .chain(self.requests.verifying.values().map(|v| &v.prompt))
                 .filter_map(|p| p.source.as_ref())
-                .filter(|pending| pending.item == source.item)
-                .count()
-                >= MAX_FORMS_PER_CALL
-        {
-            return Ok(vec![
-                reply(rpc, decline(true)),
-                event(Event::Progress(
-                    "Declined an extra form because this tool has too many unanswered requests."
-                        .into(),
-                )),
-            ]);
+            {
+                total += 1;
+                this_call += usize::from(pending.item == source.item);
+            }
+            if this_call >= (MAX_BATCH - 1) / 2 || total >= MAX_BATCH / 2 {
+                call.declined = true;
+                return Ok(vec![
+                    reply(rpc, decline(true)),
+                    event(Event::Progress(
+                        "Declined an extra form because there are too many unanswered requests."
+                            .into(),
+                    )),
+                ]);
+            }
+            if source.verify
+                && call.requests == 1
+                && !call.declined
+                && let Some(lookup) = &call.lookup
+                && self.requests.verifying.len() < verification::MAX_PENDING
+            {
+                let (rpc, params) = lookup.query(&self.session, &source.identity);
+                let request = self.request(rpc, params);
+                self.requests
+                    .verifying
+                    .insert(self.next, Verification::new(prompt));
+                return Ok(vec![request]);
+            }
         }
         Ok(vec![self.prompt(prompt, false)])
     }
 
     fn prompt(&mut self, mut prompt: Prompt, invalid: bool) -> Output {
-        let mut summary = prompt.message.clone();
+        let reason = prompt.review.expect("only interactive requests are queued");
+        let mut summary = if prompt.source.as_ref().is_some_and(|s| s.verify) {
+            let explanation = if reason == ReviewReason::Multplx {
+                "Multplx couldn’t verify that this request is covered by the current grant.".into()
+            } else {
+                reason.summary("Codex")
+            };
+            let label = McpPolicy::for_config(&self.config).label();
+            format!("{label} · {explanation}\n{}", prompt.message)
+        } else {
+            prompt.message.clone()
+        };
         let prefix = if let Some(field) = prompt.fields.front() {
             let answered = prompt.answers.as_object().unwrap().len();
             summary.push_str(&format!(
@@ -523,7 +581,6 @@ impl Adapter {
         prompt.attempt += 1;
         let digest = Sha256::digest(prompt.rpc.to_string());
         let id = format!("{prefix}.{digest:x}.{}", prompt.attempt);
-        let reason = prompt.review.expect("only interactive requests are queued");
         self.requests.prompts.insert(id.clone(), prompt);
         event(Event::Permission {
             id,
@@ -539,6 +596,7 @@ impl Adapter {
         let mut prompt = self.requests.prompts.remove(id).ok_or(Error::Stale)?;
         let resolved = event(Event::Resolved(id.into()));
         if !self.live_source(&prompt) {
+            self.declined_prompt(&prompt);
             return Ok(vec![reply(&prompt.rpc, decline(true)), resolved]);
         }
         if prompt
@@ -577,6 +635,7 @@ impl Adapter {
         let result = if allow && self.live_source(&prompt) {
             prompt.result()
         } else {
+            self.declined_prompt(&prompt);
             decline(prompt.source.is_some())
         };
         Ok(vec![

@@ -129,6 +129,7 @@ impl Fixture {
             &|| false,
             &|| library::auth_target(&self.home, &item.id, &item.revision).map(drop),
         )
+        .map(|output| output.value)
     }
 }
 

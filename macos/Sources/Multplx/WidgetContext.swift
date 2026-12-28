@@ -12,11 +12,17 @@ import SwiftUI
     let expanded: Bool
     var compact: Bool { collapsed || size.width < 194 || size.height < 94 }
 
-    typealias Inspector = @MainActor (@escaping () -> Void) -> AnyView
-    let present: (@escaping Inspector) -> Void
+    struct Inspector {
+        let style: WidgetInspectorStyle
+        let content: @MainActor (@escaping () -> Void) -> AnyView
+
+        @MainActor func callAsFunction(_ close: @escaping () -> Void) -> AnyView { content(close) }
+    }
+
+    let present: (Inspector) -> Void
 
     init(workspace: Workspace, snapshot: PortfolioSnapshot, size: CGSize, collapsed: Bool, stale: Bool, expanded: Bool = false,
-         present: @escaping (@escaping Inspector) -> Void = { _ in }) {
+         present: @escaping (Inspector) -> Void = { _ in }) {
         self.workspace = workspace
         self.snapshot = snapshot
         self.size = size
@@ -27,8 +33,9 @@ import SwiftUI
     }
 
     func showInspector<Detail: View>(
+        style: WidgetInspectorStyle = .sidebar,
         @ViewBuilder _ detail: @escaping @MainActor (@escaping () -> Void) -> Detail
     ) {
-        present { close in AnyView(detail(close)) }
+        present(Inspector(style: style) { close in AnyView(detail(close)) })
     }
 }

@@ -569,11 +569,15 @@ mod native {
                     }
                     Output::Event(Event::Started { turn: id }) => turn = id,
                     Output::Event(Event::Permission { id, .. }) => {
+                        assert!(
+                            !config.full_access,
+                            "Unexpected review of a verified host callback"
+                        );
                         approved = true;
                         next = Some(Input::Decide { id, allow: true });
                     }
                     Output::Event(Event::Call { id, name, .. }) => {
-                        assert!(approved);
+                        assert_eq!(approved, !config.full_access);
                         assert_eq!(name, "mx_list_capabilities");
                         assert_eq!(id, if first { "toolu_0" } else { "toolu_3" });
                         called = true;
@@ -743,6 +747,16 @@ mod native {
     #[test]
     #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
     fn real_cli_synthetic_identity_inference_mcp_resume_and_interrupt() {
+        synthetic_session(false);
+    }
+
+    #[test]
+    #[ignore = "explicit MULTPLX_TEST_CLAUDE path to isolated macOS binary and optional MULTPLX_TEST_CLAUDE_VERSION"]
+    fn real_cli_synthetic_full_access_on_fresh_and_resumed_host_checks() {
+        synthetic_session(true);
+    }
+
+    fn synthetic_session(full_access: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         std::fs::create_dir(&home).unwrap();
@@ -758,6 +772,7 @@ mod native {
         let mut c = config();
         c.executable = std::env::var("MULTPLX_TEST_CLAUDE").unwrap().into();
         c.version = version();
+        c.full_access = full_access;
         assert!(c.executable.is_absolute());
         c.home = home.canonicalize().unwrap();
         c.cwd = cwd.canonicalize().unwrap();
@@ -1017,6 +1032,10 @@ fn sdk_requires_current_connected_role_inventory_after_discovery() {
 }
 
 fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
+    sdk_call(c, name, args, explicit, None);
+}
+
+fn sdk_call(c: Config, name: &str, args: Value, explicit: Option<bool>, source: Option<&str>) {
     let full = format!("mcp__multplx__{name}");
     let mode = if c.full_access {
         "bypassPermissions"
@@ -1053,7 +1072,28 @@ fn approved_call(c: Config, name: &str, args: Value, explicit: Option<bool>) {
             Err(Error::Policy)
         );
     }
-    if let Some(allow) = explicit {
+    if let Some(source) = source {
+        let out = frame(
+            &mut a,
+            json!({"type":"control_request","request_id":"approve","request":{
+                "subtype":"can_use_tool","tool_name":full,"tool_use_id":"tool_1","input":args,
+                "mcp_server":{"name":"multplx","source":source}
+            }}),
+        )
+        .unwrap();
+        let [Output::Send(v)] = &out[..] else {
+            panic!()
+        };
+        if source != "sdk" {
+            assert_eq!(v["response"]["response"]["behavior"], "deny");
+            assert_eq!(frame(&mut a, rpc("declined", call)), Err(Error::Policy));
+            return;
+        }
+        assert_eq!(
+            v["response"]["response"],
+            json!({"behavior":"allow","updatedInput":args})
+        );
+    } else if let Some(allow) = explicit {
         let request = frame(
         &mut a,
         json!({"type":"control_request","request_id":"approve","request":{"subtype":"can_use_tool",
@@ -1473,6 +1513,15 @@ fn full_access_keeps_role_tools_and_real_questions_and_never_overrules_a_decline
             decision,
         );
     }
+    for source in ["sdk", "plugin"] {
+        sdk_call(
+            c.clone(),
+            "mx_ask",
+            json!({"text":"Which version?"}),
+            None,
+            Some(source),
+        );
+    }
 }
 
 #[test]
@@ -1696,7 +1745,7 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     let out=frame(&mut a,reply("hooks",json!({"hooks":[{"event":"PreToolUse","commandText":"private payload","source":"policySettings"}]}))).unwrap();
     assert!(matches!(out.last(), Some(Output::Send(v)) if v["request"]["subtype"]=="mcp_status"));
     assert!(out.iter().any(|o| matches!(o,Output::Event(Event::NativePreview(items)) if items.iter().any(|row|row.name=="fixture"))));
-    let remote = json!({"name":"Docs","source":"claudeai","status":"connected","tools":[{"name":"find"},{"name":"delete"},{"name":"write","annotations":{"readOnlyHint":false}}],
+    let remote = json!({"name":"Docs","source":"claudeai","status":"connected","tools":[{"name":"find"},{"name":"delete"},{"name":"write","annotations":{"readOnlyHint":false}},{"name":"change","annotations":{"destructive":true,"readOnly":false}}],
         "config":{"url":"private payload"}});
     let local = json!({"name":"Local","source":"user","status":"pending"});
     let out = frame(
@@ -1737,7 +1786,12 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     c.tools = multplx_host::tools::schemas(&c.role);
     c.native_capabilities = entries
         .iter()
-        .filter(|e| e.name == "Docs: find" || e.name == "Docs: write" || e.kind == "skill")
+        .filter(|e| {
+            matches!(
+                e.name.as_str(),
+                "Docs: find" | "Docs: write" | "Docs: change"
+            ) || e.kind == "skill"
+        })
         .map(|e| e.id.clone())
         .collect();
     let mut a = signed(&c);
@@ -1768,13 +1822,14 @@ fn native_discovery_and_exact_tool_assignment_coexist_with_role_sdk() {
     let id = user["uuid"].as_str().unwrap();
     frame(&mut a, lifecycle(id, "started")).unwrap();
     frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-        "permissionMode":"default","tools":["Skill","Read","mcp__Docs__find","mcp__Docs__delete","mcp__Docs__write"],
+        "permissionMode":"default","tools":["Skill","Read","mcp__Docs__find","mcp__Docs__delete","mcp__Docs__write","mcp__Docs__change"],
         "mcp_servers":[remote,{"name":"multplx","source":"sdk","status":"connected"}],"claude_code_version":"2.1.332",
         "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
     for (id, name, input, selected) in [
         ("t1", "mcp__Docs__find", json!({}), true),
         ("t2", "mcp__Docs__delete", json!({}), false),
         ("t10", "mcp__Docs__write", json!({}), false),
+        ("t11", "mcp__Docs__change", json!({}), false),
         ("t3", "Skill", json!({"skill":"fixture"}), true),
         ("t4", "Skill", json!({"skill":"other"}), false),
         (
@@ -2077,13 +2132,40 @@ fn large_claude_inventory_keeps_healthy_tools_and_checks_the_control_envelope() 
 
 #[test]
 fn only_an_assigned_local_mcp_policy_check_is_automatic_in_full_access() {
+    assigned_mcp_check("", "user");
+}
+
+#[test]
+fn verified_plugin_checks_follow_the_effective_grant_in_top_and_nested_sessions() {
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "implementer",
+        "reviewer",
+    ] {
+        assigned_mcp_check(role, "plugin");
+    }
+}
+
+fn assigned_mcp_check(role: &str, source: &str) {
     use sha2::{Digest, Sha256};
+    let name = if source == "plugin" {
+        "plugin:library:Remote"
+    } else {
+        "Remote"
+    };
+    let prefix = format!("mcp__{}__", name.replace(':', "_"));
+    let lookup = format!("{prefix}lookup");
+    let other = format!("{prefix}other");
     let id = format!(
         "mcp:{:x}:lookup",
-        Sha256::digest(json!(["user", "Remote"]).to_string())
+        Sha256::digest(json!([source, name]).to_string())
     );
     for managed in [false, true] {
         let c = Config {
+            role: role.into(),
             full_access: true,
             native_capabilities: vec![id.clone()],
             ..config()
@@ -2096,35 +2178,39 @@ fn only_an_assigned_local_mcp_policy_check_is_automatic_in_full_access() {
             );
         }
         qualify_settings(&mut a, policy);
-        let server = json!({"source":"user","name":"Remote","status":"connected","tools":[{"name":"lookup"},{"name":"other"}]});
+        let server = json!({"source":source,"name":name,"status":"connected","tools":[{"name":"lookup"},{"name":"other"}]});
         frame(&mut a, reply("inventory-0", json!({"mcpServers":[server]}))).unwrap();
         let Output::Send(user) = a.handle(start()).unwrap().remove(0) else {
             panic!()
         };
         frame(&mut a, lifecycle(user["uuid"].as_str().unwrap(), "started")).unwrap();
-        frame(&mut a,json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
-            "permissionMode":"bypassPermissions","tools":["mcp__Remote__lookup","mcp__Remote__other"],
+        frame(
+            &mut a,
+            json!({"type":"system","subtype":"init","model":MODEL,"cwd":"/example",
+            "permissionMode":"bypassPermissions","tools":[lookup,other],
             "mcp_servers":[server],"claude_code_version":"2.1.332",
-            "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]})).unwrap();
+            "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"]}),
+        )
+        .unwrap();
         for (index, extra) in [
             json!({}),
-            json!({}),
+            json!({"mcp_server":{"name":name,"source":source}}),
             json!({"decision_reason":"External check"}),
             json!({"auto_mode_unchecked":true}),
             json!({"unknown":true}),
+            json!({"mcp_server":{"name":name,"source":source,"additional":true}}),
+            json!({"default_to_no":true}),
             json!({}),
             json!({}),
+            json!({"mcp_server":{"name":name,"source":"project"}}),
+            json!({"mcp_server":{"name":"changed","source":source}}),
         ]
         .into_iter()
         .enumerate()
         {
-            let tool = if index == 5 {
-                "mcp__Remote__other"
-            } else {
-                "mcp__Remote__lookup"
-            };
+            let tool = if index == 7 { &other } else { &lookup };
             let id = format!("t{index}");
-            let args = if index == 6 {
+            let args = if index == 8 {
                 json!({"api_key":"private-value"})
             } else {
                 json!({"index":index})
@@ -2146,7 +2232,7 @@ fn only_an_assigned_local_mcp_policy_check_is_automatic_in_full_access() {
                 json!({"type":"control_request","request_id":id,"request":request}),
             )
             .unwrap();
-            if index >= 5 {
+            if index >= 7 {
                 assert!(
                     matches!(&out[..],[Output::Send(v)] if v["response"]["response"]["behavior"]=="deny" && !v.to_string().contains("private-value"))
                 );

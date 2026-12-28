@@ -180,8 +180,33 @@ fn main() {
                 continue;
             }
             if text == "wait" {
+                if trace.controls.join("observe-checkout").exists() {
+                    trace.record("checkout", json!(env::current_dir().unwrap()));
+                }
                 waiting = true;
                 continue;
+            }
+            if text == "quota after submission" {
+                trace.record("quota", json!(true));
+                frame(
+                    &trace,
+                    json!({"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}),
+                );
+                continue;
+            }
+            for (id, blocks) in
+                library::images::results(text, |name, data| trace.record(name, data))
+            {
+                native_result(&trace, id, Some(blocks));
+            }
+            if text == "controlled native consent" {
+                native_result(&trace, "consent", Some(vec![]));
+            }
+            if text == "controlled native interaction" {
+                native_result(&trace, "interaction", Some(vec![]));
+            }
+            if text == "controlled lost tool" {
+                native_result(&trace, "lost-call", None);
             }
             let mut sequence = 1;
             let answer = library::run(text, |name, args| {
@@ -448,6 +473,55 @@ fn rpc(trace: &Trace, id: &str, message: Value) -> Value {
         json!({"subtype":"mcp_message","server_name":"multplx","message":message}),
     )["mcp_response"]
         .clone()
+}
+
+fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>) {
+    let name = "mcp__fixture-connector__lookup";
+    let args = json!({"query":id});
+    assistant(
+        trace,
+        id,
+        json!({"type":"tool_use","name":name,"id":id,"input":args}),
+    );
+    let mut request = json!({
+        "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args,
+        "mcp_server":{"name":"fixture-connector","source":"claude.ai"},
+        "display_name":"Lookup","decision_reason_type":"rule",
+        "decision_reason_rule_source":"flagSettings","server_policy_ask_only":false
+    });
+    if id == "consent" {
+        request["decision_reason"] = json!("Independent provider check");
+    } else if id == "interaction" {
+        request["requires_user_interaction"] = json!(true);
+    }
+    let approved = control(trace, &format!("approve-{id}"), request);
+    let denied = approved["behavior"] == "deny";
+    if matches!(id, "consent" | "interaction") {
+        assert!(denied);
+    } else {
+        assert_eq!(approved, json!({"behavior":"allow","updatedInput":args}));
+    }
+    trace.record("native-decision", approved["behavior"].clone());
+    let Some(blocks) = blocks else {
+        trace.lose_tool(id);
+    };
+    let content = blocks
+        .into_iter()
+        .map(|block| {
+            if block["type"] == "image" {
+                json!({"type":"image","source":{"type":"base64",
+                "media_type":block["mimeType"],"data":block["data"]}})
+            } else {
+                block
+            }
+        })
+        .collect::<Vec<_>>();
+    frame(
+        trace,
+        json!({"type":"user","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"is_error":denied,"content":content}
+        ]}}),
+    );
 }
 
 fn use_tool(trace: &Trace, name: &str, args: Value, ask: bool, sequence: u32) -> Value {

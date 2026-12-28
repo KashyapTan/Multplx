@@ -3,6 +3,7 @@
 //! binds that session to one execution, provider, role and checkout.
 use super::{Budget, Session, TICK, UNAVAILABLE};
 use crate::library::{self, Record, Server, disk, mcp, secrets};
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -356,8 +357,8 @@ pub(in crate::library::mcp) fn invoke(
     original: &Budget,
     revalidate: &dyn Fn() -> Result<(), String>,
     connect: impl FnOnce(&Budget) -> Result<Session, String>,
-    operation: impl FnOnce(&mut Session, &Budget) -> Result<Value, String>,
-) -> Result<Value, String> {
+    operation: impl FnOnce(&mut Session, &Budget) -> Result<mcp::Output, String>,
+) -> Result<mcp::Output, String> {
     let pool = lock(&OWNERS).get(home).cloned().ok_or(UNAVAILABLE)?;
     let slot = pool.slot(id, revision)?;
     let cancelled = || {

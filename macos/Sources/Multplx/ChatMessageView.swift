@@ -50,6 +50,7 @@ extension ChatMessage {
     var promptPreview: String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
+            if !images.isEmpty { return images.count == 1 ? "1 image" : "\(images.count) images" }
             if attachments.isEmpty { return hasUnrestorableInput ? "Attachment unavailable" : "Empty message" }
             return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
         }
@@ -58,6 +59,10 @@ extension ChatMessage {
     }
 
     var answerPreview: AttributedString {
+        if allowsVisualizations,
+           let label = ChatVisualization.label(for: text.drop(while: \.isWhitespace).prefix { !$0.isNewline }) {
+            return AttributedString(label)
+        }
         let preview = promptPreview
         guard let block = ChatMarkdownBlock.parse(preview).first, !block.text.characters.isEmpty else {
             return AttributedString(preview)
@@ -69,6 +74,9 @@ extension ChatMessage {
     var homeAnswerPreview: AttributedString {
         let source = text.drop(while: \.isWhitespace)
         guard let newline = source.firstIndex(where: \.isNewline) else { return answerPreview }
+        if allowsVisualizations, let label = ChatVisualization.label(for: source[..<newline]) {
+            return AttributedString(label)
+        }
         let body = source[newline...].drop(while: \.isWhitespace)
         guard !body.isEmpty,
               let heading = ChatMarkdownBlock.parse(String(source[..<newline])).first,
@@ -76,12 +84,18 @@ extension ChatMessage {
         guard heading.isShortHeading else { return heading.text + AttributedString("…") }
 
         let line = body.prefix { !$0.isNewline }
-        guard let answer = ChatMarkdownBlock.parse(String(line)).first, !answer.text.characters.isEmpty else {
-            return answerPreview
+        let answer: AttributedString
+        if allowsVisualizations, let label = ChatVisualization.label(for: line) {
+            answer = AttributedString(label)
+        } else {
+            guard let first = ChatMarkdownBlock.parse(String(line)).first, !first.text.characters.isEmpty else {
+                return answerPreview
+            }
+            answer = first.text
         }
         var result = heading.text
         result += AttributedString(heading.text.characters.last == ":" ? " " : " · ")
-        result += answer.text
+        result += answer
         if body[line.endIndex...].contains(where: { !$0.isWhitespace }) { result += AttributedString("…") }
         return result
     }
@@ -146,6 +160,7 @@ struct ChatMessageView<Actions: View>: View {
     @Environment(\.chatPalette) private var palette
     @Environment(\.activeChatMessage) private var active
     @Environment(\.openURL) private var openURL
+    @Environment(\.isEnabled) private var enabled
     @State private var expanded = false
     @State private var lastLink: Date?
 
@@ -266,16 +281,17 @@ struct ChatMessageView<Actions: View>: View {
         }
     }
 
-    private var compactAnswer: some View {
-        Text((homeStrip ? message.homeAnswerPreview : message.answerPreview).chatInlineText)
+    private func compactAnswer(_ label: AttributedString) -> some View {
+        ChatLinkText(label)
             .font(.astra(size: size)).lineLimit(1).truncationMode(.tail)
             .frame(minHeight: 20, alignment: .leading)
     }
 
     @ViewBuilder private var answer: some View {
         if !compact, let activity = group.activity { ChatWorkView(turn: activity).id(activity.id) }
-        if group.hasAnswer || !message.attachments.isEmpty {
-            if compact && homeStrip {
+        if group.hasAnswer || !message.attachments.isEmpty || !message.images.isEmpty {
+            let preview = compact ? (homeStrip ? message.homeAnswerPreview : message.answerPreview).chatInlineText : nil
+            if let preview, homeStrip {
                 // Home shares the prompt's trailing inset with the initial
                 // native track. Keep it outside the reply's hit area without
                 // moving the text or changing the streaming background.
@@ -283,27 +299,49 @@ struct ChatMessageView<Actions: View>: View {
                 // Pair the automatic surface with the same appearance as
                 // Color.primary. A custom palette already validates both.
                 let surface = palette?.background.color ?? Color(white: scheme == .dark ? 0.06 : 0.94)
-                messageText {
-                    compactAnswer
+                messageText(reading: ChatFileLinks.Reading(displayed: preview)) {
+                    compactAnswer(preview)
                         .padding(.leading, 10).padding(.trailing, 10 - inset)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.trailing, inset)
                 .background(surface, in: RoundedRectangle(cornerRadius: 10))
             } else {
-                messageText {
-                    if compact {
-                        compactAnswer
+                let visuals = compact ? nil : message.visualizationBlocks
+                let blocks = visuals ?? preparedLinkBlocks
+                let reading = preview.map(ChatFileLinks.Reading.init(displayed:))
+                    ?? blocks.map(ChatFileLinks.Reading.init(blocks:))
+                messageText(visuals: visuals != nil, reading: reading) {
+                    if let preview {
+                        compactAnswer(preview)
                     } else if group.hasAnswer {
-                        ChatMarkdown(source: message.text, size: size, palette: palette).equatable()
+                        ChatMarkdown(source: message.text, size: size, palette: palette,
+                                     preparedBlocks: blocks, pasteboardName: visuals == nil ? nil : pasteboard.name)
+                            .equatable()
                     } else {
                         Text(verbatim: message.promptPreview).font(.astra(size: size))
                     }
                 }
             }
+            if !message.images.isEmpty {
+                ChatMediaGallery(items: message.images, style: compact ? .compact : .answer)
+                    .padding(.top, compact ? 2 : 4)
+            }
             if !compact && !message.attachments.isEmpty { AttachmentRow(attachments: message.attachments) }
             if message.needsAttention && !compact { status }
         }
+    }
+
+    // Only link candidates need the parsed runs outside ChatMarkdown.
+    // Share its input so keyboard actions follow the visible destination.
+    private var preparedLinkBlocks: [ChatMarkdownBlock]? {
+        let source = message.text
+        guard !compact, group.hasAnswer, mayContainLinks else { return nil }
+        return ChatMarkdownBlock.parse(source)
+    }
+
+    private var mayContainLinks: Bool {
+        message.text.contains("/") || message.text.contains("]") || message.text.contains("`")
     }
 
     private func toggle() {
@@ -314,42 +352,69 @@ struct ChatMessageView<Actions: View>: View {
     }
 
     /// Keep the click target on the message, separate from prompt expansion.
-    private func messageText<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    @ViewBuilder private func messageText<Content: View>(visuals: Bool = false,
+                                                        reading: ChatFileLinks.Reading? = nil,
+                                                        @ViewBuilder content: () -> Content) -> some View {
         let panel = ChatMessageDetails(group: group, assistant: assistant, pasteboard: pasteboard,
                                        openConversation: openConversation, close: { active.wrappedValue = nil },
                                        actions: actions)
-        return content()
+        let destination = OpenURLAction { url in
+            guard enabled else { return .discarded }
+            lastLink = .now
+            active.wrappedValue = nil
+            openURL(url)
+            return .handled
+        }
+        let target = content()
             .foregroundStyle(palette?.text.color ?? Color.primary)
             .tint(palette?.text.color ?? Color.accentColor)
             .textSelection(.enabled)
-            .environment(\.openURL, OpenURLAction { url in
-                lastLink = .now
-                active.wrappedValue = nil
-                #if MULTPLX_UI_TESTS
-                ChatClickDiagnostics.recordLink(url)
-                #else
-                openURL(url)
-                #endif
-                return .handled
-            })
+            .environment(\.openURL, destination)
             .background(ChatMessageHitArea(messageID: message.id) {
                 if let lastLink, Date.now.timeIntervalSince(lastLink) < NSEvent.doubleClickInterval { return }
                 toggle()
             })
-            .focusable()
-            .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
-            .accessibilityElement(children: .contain)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { toggle() }
-            .accessibilityLabel(Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text))
-            .accessibilityValue(details ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("chat-message-details")
-            .help(details ? "Hide message details" : "Show message details and actions")
-            .accessibilityHint(isUser ? "Show or hide message details and actions"
-                : "Reply from \(assistant). Show or hide message details and actions")
             .anchorPreference(key: ChatTrayAnchor.self, value: .bounds) { bounds in
                 details ? .init(id: message.id, bounds: bounds, trailing: isUser, body: AnyView(panel)) : nil
             }
+        let label = reading.flatMap { reading in
+            let local = reading.actions.contains { !ChatFileLinks.isWeb($0.url) }
+            // A folded answer can hide a destination on a later line.
+            let foldedLink = compact && mayContainLinks && message.text.contains(where: \.isNewline)
+            return local || foldedLink ? reading.label : nil
+        } ?? (message.text.isEmpty ? message.promptPreview : message.text)
+        Group {
+            if visuals {
+                // Let VoiceOver enter the card controls instead of announcing
+                // the whole source as one button. A standalone card shields
+                // pointer clicks, so retain a separate way to open the tray.
+                let title = details ? "Hide message details" : "Show message details"
+                target
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Reply from \(assistant)")
+                    .accessibilityAction(named: Text(title)) { toggle() }
+                    .contextMenu { Button(title) { toggle() } }
+            } else {
+                target
+                    .focusable(enabled)
+                    .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { toggle() }
+                    .accessibilityLabel(Text(verbatim: label))
+                    .accessibilityValue(details ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("chat-message-details")
+                    .help(details ? "Hide message details" : "Show message details and actions")
+                    .accessibilityHint(isUser ? "Show or hide message details and actions"
+                        : "Reply from \(assistant). Show or hide message details and actions")
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if let reading, !reading.actions.isEmpty {
+                FilePreviewLinkActions(actions: reading.actions, identifier: "chat-file-link")
+                    .environment(\.openURL, destination)
+            }
+        }
     }
 
     @ViewBuilder private var status: some View {

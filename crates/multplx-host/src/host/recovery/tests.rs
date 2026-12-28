@@ -162,6 +162,7 @@ fn seed_with_cancellation(
         });
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: "first".into(),
             role: "user".into(),
@@ -746,3 +747,5 @@ fn interrupt_recovery_rechecks_exit_absence_and_open_effects() {
     ));
     assert!(live.chats[MAIN].queue.active().is_some());
 }
+
+mod legacy;

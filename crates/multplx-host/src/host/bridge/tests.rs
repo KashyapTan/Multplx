@@ -27,8 +27,11 @@ fn launch_scope_is_a_ceiling_and_each_read_requires_a_current_copy() {
             .capture(&host.home, projects, &chat.agent.target)
             .unwrap()
     };
-    let run =
-        |access: &Access, action| access.execute(&host.home, projects, target, action, &|| false);
+    let run = |access: &Access, action| {
+        access
+            .execute(&host.home, projects, target, action, &|| false)
+            .map(|output| output.value)
+    };
     let start = capture(active);
     let scan = library::execute(
         &host.home,
@@ -264,7 +267,7 @@ fn rejected_grants_request_sign_in_and_never_forward_the_previous_accounts_resul
         .result(
             &host.home,
             true,
-            Ok(json!({"content":"old-account-response"})),
+            Ok(json!({"content":"old-account-response"}).into()),
         )
         .unwrap_err();
     assert!(message.contains("may have run") && !message.contains("old-account"));
@@ -418,15 +421,21 @@ fn stop_library_cancels_only_the_exact_job_and_suppresses_late_results() {
         host.bridge.running[&tools::request_id(actor, "lookup")].result(
             &host.home,
             true,
-            Ok(json!("result")),
+            Ok(json!("result").into()),
         )
     };
     assert!(matches!(result(&target), Err(Fault("interrupted", _))));
-    assert_eq!(result(&other).ok(), Some(json!("result")));
+    assert_eq!(
+        result(&other).ok().map(|output| output.value),
+        Some(json!("result"))
+    );
     // Keep the cancelled job visible until its I/O callback settles.
     assert!(host.has_library_io(Some(&target)));
-    host.finish_library(&tools::request_id(&target, "lookup"), Ok(json!("late")))
-        .unwrap_or_else(|e| panic!("{}", e.1));
+    host.finish_library(
+        &tools::request_id(&target, "lookup"),
+        Ok(json!("late").into()),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.1));
     assert!(!host.has_library_io(Some(&target)));
     assert!(host.has_library_io(Some(&other)));
     assert!(!neighbor.load(Ordering::Acquire));
@@ -468,4 +477,147 @@ fn shared_catalog_pages_authorize_only_returned_schemas_on_the_same_grant() {
     let grant = Grant::capture(tmp.path(), "server", "r2");
     let replaced = Listed::page(Some(next), grant, &page("a", "two")).unwrap();
     assert!(replaced.authorize(tmp.path(), "one", "hash").is_err());
+}
+
+const PIXEL: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+fn private_output() -> Output {
+    let mut result =
+        Output::from(json!({"content":[{"type":"text","text":"private result"}],"isError":false}));
+    result
+        .images
+        .push(crate::media::ImagePayload::from_base64(PIXEL, Some("image/png")).unwrap());
+    result
+}
+
+#[test]
+fn captured_library_images_stay_in_activity_and_return_only_this_turns_handle() {
+    let (_dir, mut host, target, other) = two_turns();
+    let mut state = host.store.state().clone();
+    let mut output = private_output();
+    state
+        .record_library_output(&host.home, &target, "first", &mut output)
+        .unwrap();
+    host.store.commit(state).unwrap();
+    let mut state = host.store.state().clone();
+    let images = state.turn_images(&target).unwrap();
+    assert_eq!(images.len(), 1);
+    let image = &images[0];
+    let handle = tools::image_handle(&target, image);
+    assert_eq!(handle.len(), 64);
+    assert_ne!(handle, tools::image_handle(&other, image));
+    assert_eq!(
+        output.value["images"],
+        json!([{"id":handle,"mime":"image/png","size":image.size}])
+    );
+    assert!(
+        output.value["image_hint"]
+            .as_str()
+            .unwrap()
+            .contains("show")
+    );
+    assert!(output.images.is_empty());
+    let reply = output.value.to_string();
+    for private in [PIXEL, &image.id, &image.sha256] {
+        assert!(!reply.contains(private));
+    }
+    let row = state.chats[&target.conversation_id]
+        .agent
+        .messages
+        .last()
+        .unwrap();
+    assert_eq!(
+        row.id,
+        format!("{}:tool:library:first", target.execution_id)
+    );
+    assert_eq!(
+        (row.role.as_str(), row.status.as_str()),
+        ("system", "completed")
+    );
+    assert_eq!(row.images, images);
+    let serialized = serde_json::to_string(&state).unwrap();
+    assert!(!serialized.contains(PIXEL));
+    assert!(!serialized.contains("private result"));
+    assert!(!serialized.contains(&handle));
+    let select = || vec![crate::media::Selection::Existing(image.id.clone())];
+    assert!(state.turn_images(&other).unwrap().is_empty());
+    assert!(state.show_images(&host.home, &other, select()).is_err());
+    assert_eq!(
+        state.show_images(&host.home, &target, select()).unwrap(),
+        images
+    );
+    let row = state.chats[&target.conversation_id]
+        .agent
+        .messages
+        .last()
+        .unwrap();
+    assert_eq!(row.role, "assistant");
+    assert_eq!(row.images, images);
+}
+
+#[test]
+fn unavailable_image_storage_warns_without_changing_service_completion_or_retrying() {
+    let (dir, host, target, _) = two_turns();
+    let unavailable = dir.path().join("ordinary-file");
+    fs::write(&unavailable, "unchanged").unwrap();
+    let mut state = host.store.state().clone();
+    let mut output = private_output();
+    state
+        .record_library_output(&unavailable, &target, "storage", &mut output)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&unavailable).unwrap(), "unchanged");
+    assert_eq!(output.value["isError"], false);
+    assert!(output.value["warning"].is_string());
+    assert!(output.value.get("images").is_none());
+    assert!(state.turn_images(&target).unwrap().is_empty());
+    let row = state.chats[&target.conversation_id]
+        .agent
+        .messages
+        .last()
+        .unwrap();
+    assert_eq!(row.status, "completed");
+    assert!(row.text.contains("could not be displayed"));
+    let mut failed = private_output();
+    failed.value["isError"] = json!(true);
+    state
+        .record_library_output(&host.home, &target, "failed", &mut failed)
+        .unwrap();
+    assert!(failed.value.get("images").is_none());
+    assert!(state.turn_images(&target).unwrap().is_empty());
+    assert_eq!(
+        state.chats[&target.conversation_id]
+            .agent
+            .messages
+            .last()
+            .unwrap()
+            .status,
+        "failed"
+    );
+}
+
+#[test]
+fn cancelled_or_superseded_library_jobs_drop_private_images_before_capture() {
+    let (_dir, mut host, target, _) = two_turns();
+    let cancelled = running_lookup(&mut host, &target);
+    let key = tools::request_id(&target, "lookup");
+    let job = host.bridge.running.get_mut(&key).unwrap();
+    job.grant = Some(Grant::capture(&host.home, "fixture", "r1"));
+    assert!(matches!(
+        job.result(&host.home, false, Ok(private_output())),
+        Err(Fault("interrupted", _))
+    ));
+    cancelled.store(true, Ordering::Release);
+    assert!(matches!(
+        job.result(&host.home, true, Ok(private_output())),
+        Err(Fault("interrupted", _))
+    ));
+    cancelled.store(false, Ordering::Release);
+    job.grant.as_mut().unwrap().oauth += 1;
+    assert!(matches!(
+        job.result(&host.home, true, Ok(private_output())),
+        Err(Fault("stale_tool", _))
+    ));
+    assert!(host.store.state().turn_images(&target).unwrap().is_empty());
+    assert!(!host.home.join("artifacts/chat-images").exists());
 }

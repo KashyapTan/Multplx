@@ -286,7 +286,11 @@ impl Adapter {
             }
             "model/rerouted" => return Err(Error::Model),
             "thread/started" => self.context(&p["thread"], "idle")?,
-            "thread/settings/updated" => self.settings(&p["threadSettings"], "sandboxPolicy")?,
+            "thread/settings/updated" => {
+                self.settings(&p["threadSettings"], "sandboxPolicy")?;
+                self.registrations.thread_exclusions(&p["threadSettings"])?;
+                return self.revoke_mcp(method, p);
+            }
             "thread/status/changed" => match text(&p["status"]["type"])? {
                 "idle" => {}
                 "active" if running || self.phase == Phase::Starting => {}
@@ -299,6 +303,13 @@ impl Adapter {
             | "thread/deleted"
             | "thread/reverted" => return Err(Error::Uncertain),
             "serverRequest/resolved" => return self.resolved(p),
+            "mcpServer/startupStatus/updated" | "thread/environment/disconnected" if running => {
+                return self.revoke_mcp(method, p);
+            }
+            "app/list/updated" if !self.config.discovery => {
+                self.registrations.app_updates(&p["data"]);
+                return self.revoke_mcp(method, p);
+            }
             "turn/started" | "turn/completed" => {
                 if p["threadId"] != self.session {
                     return Err(Error::Stale);
@@ -362,6 +373,21 @@ impl Adapter {
             "item/started" | "item/completed" => {
                 return self.item(&p["item"], method == "item/started");
             }
+            "item/mcpToolCall/progress" => {
+                if let Some(call) = p["itemId"]
+                    .as_str()
+                    .and_then(|id| self.mcp_sources.get_mut(id))
+                {
+                    call.progress();
+                } else {
+                    // Older peers can report unscoped progress. Keep the
+                    // update but no longer assume any call is pre-execution.
+                    for call in self.mcp_sources.values_mut() {
+                        call.progress();
+                    }
+                }
+                Event::Progress("Running a tool".into())
+            }
             "item/fileChange/patchUpdated" => {
                 let item = key(&p["itemId"])?;
                 if self
@@ -404,8 +430,10 @@ impl Adapter {
                 let has_answer = !text.trim().is_empty();
                 let answer = if v["phase"] == "final_answer" {
                     Event::FinalAnswer { item: id, text }
-                } else {
+                } else if v["phase"].is_null() {
                     Event::Final { item: id, text }
+                } else {
+                    Event::DisplayOnly { item: id, text }
                 };
                 let mut out = vec![event(answer)];
                 if has_answer {
@@ -415,15 +443,18 @@ impl Adapter {
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {
+                let mut declined = false;
                 let name = if kind == "mcpToolCall" {
                     let name = self.mcp_tool(v)?;
                     if active {
                         let call = requests::ActiveMcp::new(v, self)?;
                         self.mcp_sources.insert(id.clone(), call);
-                    } else if self.mcp_sources.remove(&id).map(|m| m.identity)
-                        != Some((key(&v["server"])?, v["environmentId"].clone()))
-                    {
-                        return Err(Error::Uncertain);
+                    } else {
+                        let call = self.mcp_sources.remove(&id).ok_or(Error::Uncertain)?;
+                        if call.identity != (key(&v["server"])?, v["environmentId"].clone()) {
+                            return Err(Error::Uncertain);
+                        }
+                        declined = call.declined;
                     }
                     name
                 } else if kind == "dynamicToolCall" {
@@ -431,11 +462,25 @@ impl Adapter {
                 } else {
                     kind.into()
                 };
+                // Dynamic names are chosen by the tool provider. Neither a
+                // builtin name nor an MCP server/tool pair proves the same
+                // source. key() forbids spaces, so these identities cannot
+                // alias one another, even with a namespaced dynamic tool.
+                let identity = if kind == "dynamicToolCall" {
+                    let namespace = if v["namespace"].is_null() {
+                        String::new()
+                    } else {
+                        key(&v["namespace"])?
+                    };
+                    format!("{kind} {namespace} {name}")
+                } else {
+                    name.clone()
+                };
                 if active {
-                    if self.tools.insert(id.clone(), name.clone()).is_some() {
+                    if self.tools.insert(id.clone(), identity).is_some() {
                         return Err(Error::Stale);
                     }
-                } else if self.tools.remove(&id).as_ref() != Some(&name)
+                } else if self.tools.remove(&id).as_ref() != Some(&identity)
                     || (matches!(
                         kind,
                         "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall"
@@ -474,6 +519,11 @@ impl Adapter {
                         activity = activity.with_integration(Some(source));
                     }
                 }
+                // A result cannot override an explicit decline, or a
+                // pending form that completion just forced us to decline.
+                if !active && self.phase == Phase::Active && !declined && out.is_empty() {
+                    activity.codex_images(kind, v);
+                }
                 out.push(event(Event::Tool {
                     id,
                     name,
@@ -483,6 +533,140 @@ impl Adapter {
                 Ok(out)
             }
             _ => Ok(vec![]),
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn active() -> Adapter {
+        let mut adapter = new(&Config {
+            provider: "codex".into(),
+            version: "0.174.0".into(),
+            cwd: "/checkout".into(),
+            home: "/provider".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        adapter.phase = Phase::Active;
+        adapter.session = "thread".into();
+        adapter.turn = "turn".into();
+        adapter.mcp.push(McpStatus {
+            name: "reports".into(),
+            revision: "revision".into(),
+            status: "active".into(),
+            tools: vec!["chart".into()],
+        });
+        adapter
+    }
+
+    #[test]
+    fn images_require_the_matched_turn_and_successful_mcp_completion() {
+        let mut adapter = active();
+        let mut params = json!({"threadId":"thread","turnId":"turn","item":{
+            "type":"mcpToolCall","id":"t","status":"inProgress","server":"reports","tool":"chart",
+            "arguments":{},"result":{"content":[{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}
+        }});
+        let events = adapter.notify("item/started", &params).unwrap();
+        assert!(
+            matches!(&events[..], [Output::Event(Event::Tool{active:true, activity, ..})] if activity.images.is_empty())
+        );
+        params["item"]["status"] = json!("completed");
+        params["turnId"] = json!("other");
+        assert_eq!(
+            adapter.notify("item/completed", &params).err(),
+            Some(Error::Stale)
+        );
+        params["turnId"] = json!("turn");
+        let events = adapter.notify("item/completed", &params).unwrap();
+        assert!(
+            matches!(&events[..], [Output::Event(Event::Tool{active:false, activity, ..})] if activity.images.len()==1)
+        );
+        assert_eq!(
+            adapter.notify("item/completed", &params).err(),
+            Some(Error::Uncertain)
+        );
+
+        for declined in [false, true] {
+            let mut adapter = active();
+            params["item"]["status"] = json!("inProgress");
+            adapter.notify("item/started", &params).unwrap();
+            adapter.mcp_sources.get_mut("t").unwrap().declined = declined;
+            params["item"]["status"] = json!("completed");
+            params["item"]["result"]["isError"] = json!(!declined);
+            let events = adapter.notify("item/completed", &params).unwrap();
+            assert!(
+                matches!(&events[..], [Output::Event(Event::Tool{active:false, activity, ..})] if activity.images.is_empty())
+            );
+        }
+    }
+
+    #[test]
+    fn images_require_the_same_kind_and_namespace_that_started_the_tool() {
+        for (mut started, tool) in [
+            (
+                json!({"type":"mcpToolCall","server":"reports","tool":"chart","arguments":{}}),
+                "reports/chart",
+            ),
+            (json!({"type":"imageGeneration"}), "imageGeneration"),
+            (
+                json!({"type":"dynamicToolCall","tool":"render","namespace":"other"}),
+                "render",
+            ),
+        ] {
+            let mut adapter = active();
+            started["id"] = json!("t");
+            started["status"] = json!("inProgress");
+            adapter.item(&started, true).unwrap();
+            let completion = json!({"type":"dynamicToolCall","id":"t","tool":tool,
+                "status":"completed","success":true,
+                "contentItems":[{"type":"inputImage","imageUrl":"data:image/png;base64,iVBORw0KGgo="}]
+            });
+            assert_eq!(
+                adapter.item(&completion, false).err(),
+                Some(Error::Uncertain)
+            );
+        }
+    }
+
+    #[test]
+    fn images_from_generation_and_dynamic_outputs_remain_private_tool_results() {
+        for (mut item, count) in [
+            (json!({"type":"imageGeneration","result":"iVBORw0KGgo="}), 1),
+            (
+                json!({"type":"imageGeneration","fileId":"unverified","savedPath":"/outside"}),
+                0,
+            ),
+            (
+                json!({"type":"imageGeneration","result":"iVBORw0KGgo=","failure":{}}),
+                0,
+            ),
+            (
+                json!({"type":"dynamicToolCall","tool":"render","success":true,"contentItems":[
+                    {"type":"inputImage","imageUrl":"data:image/png;base64,iVBORw0KGgo="},
+                    {"type":"inputImage","imageUrl":"file:///outside"},
+                    {"type":"inputImage","imageUrl":"https://example.invalid/private"}
+                ]}),
+                1,
+            ),
+            (
+                json!({"type":"dynamicToolCall","tool":"render","success":false,"contentItems":[
+                    {"type":"inputImage","imageUrl":"data:image/png;base64,iVBORw0KGgo="}
+                ]}),
+                0,
+            ),
+        ] {
+            let mut adapter = active();
+            item["id"] = json!("t");
+            item["status"] = json!("inProgress");
+            adapter.item(&item, true).unwrap();
+            item["status"] = json!("completed");
+            let events = adapter.item(&item, false).unwrap();
+            assert!(
+                matches!(&events[..], [Output::Event(Event::Tool{activity,active:false,..})] if activity.images.len()==count)
+            );
         }
     }
 }

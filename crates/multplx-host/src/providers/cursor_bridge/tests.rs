@@ -211,3 +211,32 @@ fn stale_ambiguous_changed_and_oversized_intents_never_dispatch() {
         Err(Error::Policy)
     );
 }
+
+#[test]
+fn image_selection_matches_an_authenticated_acp_tool_call() {
+    let tool = "mx_images";
+    let mut calls = Calls::default();
+    for (i, args) in [
+        json!({"action":"list"}),
+        json!({"action":"show","images":[{"id":"a".repeat(64)}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("images-{i}");
+        calls.observe(&frame(&id, tool, args.clone())).unwrap();
+        assert_eq!(calls.next(true), Ok(None));
+        calls
+            .receive(json!(i), tool.into(), args.clone(), 128)
+            .unwrap();
+        assert_eq!(
+            calls.next(true),
+            Ok(Some(Event::Call {
+                id: format!("mcp.{id}"),
+                name: tool.into(),
+                args
+            }))
+        );
+        assert_eq!(calls.reply(&format!("mcp.{id}")), Ok(json!(i)));
+    }
+}

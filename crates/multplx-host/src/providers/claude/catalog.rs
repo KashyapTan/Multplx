@@ -73,6 +73,10 @@ struct Tool<'a> {
 #[serde(rename_all = "camelCase")]
 struct Annotations {
     #[serde(default, deserialize_with = "flag")]
+    destructive: Option<Value>,
+    #[serde(default, deserialize_with = "flag")]
+    read_only: Option<Value>,
+    #[serde(default, deserialize_with = "flag")]
     destructive_hint: Option<Value>,
     #[serde(default, deserialize_with = "flag")]
     read_only_hint: Option<Value>,
@@ -103,11 +107,15 @@ impl Tool<'_> {
             }
         }
         if let Some(annotations) = self.annotations {
-            if let Some(value) = annotations.destructive_hint {
-                tool["annotations"]["destructiveHint"] = value;
-            }
-            if let Some(value) = annotations.read_only_hint {
-                tool["annotations"]["readOnlyHint"] = value;
+            for (key, value) in [
+                ("destructive", annotations.destructive),
+                ("readOnly", annotations.read_only),
+                ("destructiveHint", annotations.destructive_hint),
+                ("readOnlyHint", annotations.read_only_hint),
+            ] {
+                if let Some(value) = value {
+                    tool["annotations"][key] = value;
+                }
             }
         }
         tool
@@ -220,6 +228,8 @@ mod tests {
             {"name":"duplicate"},{"name":"duplicate"},
             {"name":"write","annotations":{"readOnlyHint":false}},
             {"name":"destroy","destructiveHint":true},
+            {"name":"sdkWrite","annotations":{"readOnly":false,"readOnlyHint":true}},
+            {"name":"sdkDestroy","annotations":{"destructive":true,"destructiveHint":false}},
             {"name":"read","readOnlyHint":true,"annotations":{"destructiveHint":false}}
         ]);
         let mut ordinary = json!({"type":"control_response","response":{
@@ -259,7 +269,7 @@ mod tests {
             for name in ["disabled", "restricted", "invalid", "null", "duplicate"] {
                 assert!(!native.authorized(&format!("mcp__Remote__{name}"), &Value::Null));
             }
-            for name in ["write", "destroy"] {
+            for name in ["write", "destroy", "sdkWrite", "sdkDestroy"] {
                 assert!(native.reports_write(&format!("mcp__Remote__{name}")));
             }
             assert!(!native.reports_write("mcp__Remote__read"));

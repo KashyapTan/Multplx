@@ -412,13 +412,22 @@ impl Guard {
         timeout: Duration,
         limit: usize,
     ) -> io::Result<Option<Vec<u8>>> {
+        self.recv_frame(timeout, limit)
+            .map(|frame| frame.map(pipe::Frame::into_bytes))
+    }
+
+    pub(crate) fn recv_frame(
+        &mut self,
+        timeout: Duration,
+        limit: usize,
+    ) -> io::Result<Option<pipe::Frame>> {
         if !self.ready {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let result = self
             .connection
             .output
-            .next_bounded(Instant::now() + timeout.min(COMMAND), limit);
+            .next_frame(Instant::now() + timeout.min(COMMAND), limit);
         match result {
             Ok(Some(ref line)) if std::str::from_utf8(line).is_err() => {
                 self.connection.close();

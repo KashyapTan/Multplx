@@ -52,7 +52,7 @@ extension NativeSessionTests {
             let file = archive.appending(path: hash + ".json")
             let snapshot = try #require(workspace.store.snapshot)
             let header = TaskBoardToolbar(snapshot: snapshot, store: workspace.store, readOnly: false,
-                                          filter: .constant(TaskFilter()))
+                                          filter: .constant(TaskFilter()), previews: workspace.filePreviews)
             let view = HostedView(header.environment(\.accessibilityEnabled, true), width: 770, height: 62)
             defer { view.close() }
             try await view.wait(for: "task toolbar") { view.inboxButton("task-project-picker") != nil }

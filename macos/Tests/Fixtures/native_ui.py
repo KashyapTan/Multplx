@@ -16,10 +16,11 @@ import subprocess
 import sys
 import time
 
-CASES = {"routing", "providers", "github", "enterprise", "start", "projects", "signed-out", "conflict", "settings",
-         "library", "compatibility", "startup", "bulk-skills", "preferences"}
+CASES = {"native-plugin", "routing", "providers", "github", "pulls", "enterprise", "start", "projects",
+         "signed-out", "conflict", "settings",
+         "library", "compatibility", "startup", "bulk-skills", "preferences", "previews"}
 FLAGS = {"discover-codex", "offline", "restore", "finish-login", "finish-wait", "finish-main", "finish-scope",
-         "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog"}
+         "finish-leaf", "foreign-queue", "hold-ready", "release-ready", "hold-catalog", "release-catalog", "drop-active"}
 CONFIG = b'[mcp_servers.documents]\nurl = "https://example.invalid/mcp"\n'
 GIT_ENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
@@ -158,6 +159,34 @@ def assignments(port):
     return scripts
 
 
+def preview_inputs(root, controls):
+    # XCTest can give the app its own service temporary directory. Use
+    # the synthetic user's home, outside the private Workspace directory.
+    reports = root / "user" / "Local reports"
+    reports.mkdir(mode=0o700)
+    page, plan, notes = reports / "Status board.html", reports / "Plan.md", reports / "Notes.txt"
+    page.write_text("<!doctype html><h1>Release dashboard</h1><p>Seven checks passed.</p>")
+    plan.write_text("# Rollout checklist\n\nRead the [Notes](Notes.txt) before shipping.\n")
+    notes.write_text("Keep the old build available.\n")
+    base = reports.as_uri().removeprefix("file://")
+    links = (f"[Dashboard]({page.as_uri()}) · [Plan]({base}/Plan.md)\n\n"
+             f"[Notes](sandbox:{base}/Notes.txt) · [Missing]({base}/Missing.txt)")
+    flow = ("Proposed rollout\n\n```mermaid\nflowchart LR\n  A[Build] --> B[Verify]\n```\n\n"
+            f"Read the [Plan]({plan.as_uri()}) before deploying.")
+    card = ("Ordinary sample\n\n```html\n<code>Example only</code>\n```\n\n"
+            "Current status\n\n```html-preview\n<h1>Ready for release</h1>\n```\n\nEnd of report.")
+    (controls / "preview-artifact").write_text(links)
+    (controls / "finish-leaf").touch(mode=0o600, exist_ok=False)
+    (controls / "delegations").write_text(json.dumps({
+        "Show the release files.": [dict(id="writer", name="Writer", role="researcher", text=links)],
+        "Share the file receipt.": [dict(id="reporter", name="Reporter", role="researcher", text="investigate")],
+        "Prepare the release review.": [
+            dict(id="planner", name="Planner", role="researcher", text=flow),
+            dict(id="designer", name="Designer", role="researcher", text=card),
+        ]
+    }))
+
+
 class Fixture:
     def __init__(self, base, peer):
         self.base = base
@@ -189,7 +218,7 @@ class Fixture:
             script.chmod(0o700)
         for name in (".zshrc", ".zprofile", ".bash_profile"):
             (root / "user" / name).write_text('echo startup >> "$HOME/forbidden"\n')
-        if profile in ("signed-out", "enterprise", "preferences"):
+        if profile in ("signed-out", "enterprise", "preferences", "native-plugin"):
             (controls / profile).touch()
         if profile in ("start", "projects", "preferences"):
             (controls / "delegations").write_text(json.dumps(assignments(self.port)))
@@ -213,8 +242,23 @@ class Fixture:
                 (controls / name).chmod(0o700)
             for name in ("codex", "claude", "cursor"):
                 (controls / ("discover-" + name)).touch(mode=0o600, exist_ok=False)
-        if profile == "github":
+        if profile in ("github", "pulls"):
             (controls / "discover-github").touch(mode=0o600, exist_ok=False)
+        if profile == "pulls":
+            # Only the children see URLs. The main conversation cannot satisfy
+            # a session-wide lookup, even if its own prompt is echoed back.
+            (controls / "delegations").write_text(json.dumps({
+                "Review both proposals.": [
+                    dict(id="writer", name="Writer", role="researcher",
+                         text="Review https://github.com/tools/common/pull/1 and https://github.com/tools/common/pull/2"),
+                    dict(id="designer", name="Designer", role="researcher",
+                         text="Review https://github.com/Tools/Common/pull/1 and https://github.com/tools/common/pull/3")
+                ]
+            }))
+        if profile == "previews":
+            preview_inputs(root, controls)
+            for marker in ("preview-artifact", "finish-leaf", "delegations"):
+                self.files[controls / marker] = (controls / marker).read_bytes()
         if profile == "conflict":
             # An unrelated file at the proposed root is never available for initialization.
             (root / "Workspace").write_text("Unrelated data.\n")

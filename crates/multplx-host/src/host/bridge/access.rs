@@ -297,7 +297,7 @@ impl Access {
         target: &Target,
         action: LibraryAction,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Value, String> {
+    ) -> Result<library::mcp::Output, String> {
         let resolve = || -> Result<BTreeMap<String, Approved>, String> {
             let mut items = BTreeMap::new();
             if cancelled() {
@@ -328,13 +328,14 @@ impl Access {
         };
         let items = resolve()?;
         let (id, call) = match &action {
-            LibraryAction::Inventory => return Ok(self.inventory(&items)),
+            LibraryAction::Inventory => return Ok(self.inventory(&items).into()),
             LibraryAction::Read { id, reference } => {
                 return library::skills::read(
                     &self.bundles,
                     items.get(id).ok_or(CHANGED)?,
                     reference.as_deref(),
-                );
+                )
+                .map(Into::into);
             }
             LibraryAction::List { id, query, cursor } => (
                 id,

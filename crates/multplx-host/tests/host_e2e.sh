@@ -86,6 +86,7 @@ else
       /^test controlled::cli::disconnect_is_local_after_restart_and_preserves_the_thread_binding .* ok$/ { cli = 1 }
       /^test controlled::cli::four_workers_share_cli_profile .* ok$/ { workers = 1 }
       /^test controlled::library::(codex|claude|cursor)_clean_cli .* ok$/ { matrix++ }
+      /^test controlled::library::managed_image_result_.* ok$/ { managed_image = 1 }
       /^test controlled::library::shared_catalog_call_.* ok$/ { large_shared = 1 }
       /^test controlled::library::conversation::.* ok$/ { registration = 1 }
       /^test controlled::library::startup::.* ok$/ { startup++ }
@@ -108,7 +109,16 @@ else
       /^test controlled::crash_after_.* ok$/ { crash = 1 }
       /^test controlled::external_provider_loss_.* ok$/ { update = 1 }
       /^test controlled::continuity::.* ok$/ { continuity++ }
+      /^test controlled::handoff::.* ok$/ { handoffs++ }
+      /^test controlled::results::(codex|claude|cursor)_large_results .* ok$/ { results++ }
+      /^test controlled::results::local_output_.* ok$/ { local_image = 1 }
+      /^test controlled::results::scoped_native_calls_.* ok$/ { scoped_native = 1 }
+      /^test controlled::results::native_consent_remains_mandatory .* ok$/ { mandatory = 1 }
+      /^test controlled::results::read_only_denies_an_ordinary_native_operation .* ok$/ { restrictive = 1 }
+      /^test controlled::results::recovery::verified_exit_.* ok$/ { interrupted++ }
       END {
+        if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 5)) exit 1
+        if (handoffs < 5) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1

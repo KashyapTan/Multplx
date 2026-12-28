@@ -12,6 +12,15 @@ struct ArtifactsWidgetRow: Identifiable {
     var period: String { report.isHistorical ? "Earlier assignment" : "Current assignment" }
     var origin: String { "\(project), \(assignment), revision \(source.revision)" }
 
+    static func images(_ snapshot: PortfolioSnapshot) -> [PortfolioArtifact] {
+        snapshot.artifacts.filter { $0.chatImage?.image.saved == true }
+    }
+
+    static func summary(count: Int, hasImages: Bool) -> String {
+        if hasImages { return count == 1 ? "1 artifact" : "\(count) artifacts" }
+        return count == 1 ? "1 report" : "\(count) reports"
+    }
+
     static func rows(_ snapshot: PortfolioSnapshot) -> [Self] {
         guard let main = snapshot.primary?.nativeAgent else { return [] }
         let tasks = Dictionary(grouping: snapshot.tasks, by: \.id)
@@ -46,35 +55,60 @@ struct ArtifactsWidgetRow: Identifiable {
     var body: some View {
         let rows = ArtifactsWidgetRow.rows(context.snapshot)
         let unavailable = context.snapshot.tasks.flatMap(\.unavailableEvidence)
-        let count = rows.count + unavailable.count
-        let summary = count == 1 ? "1 report" : "\(count) reports"
+        let images = ArtifactsWidgetRow.images(context.snapshot)
+        let count = rows.count + images.count + unavailable.count
+        let summary = ArtifactsWidgetRow.summary(count: count, hasImages: !images.isEmpty)
         if context.collapsed {
             WidgetRecordSummary(value: String(count), label: summary, stale: context.stale)
         } else {
             AstraScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if context.stale { Text("Last known reports").foregroundStyle(.secondary) }
-                    if rows.isEmpty && unavailable.isEmpty { Text("No reports yet").foregroundStyle(.secondary) }
-                    ForEach(rows) { row in
+                    if context.stale {
+                        Text(images.isEmpty ? "Last known reports" : "Last known artifacts").foregroundStyle(.secondary)
+                    }
+                    if count == 0 { Text("No reports yet").foregroundStyle(.secondary) }
+                    ForEach(images) { file in
                         Button {
-                            context.showInspector { close in
-                                ArtifactsWidgetDetail(row: row, store: context.workspace.store, close: close)
-                                    .id(row.report)
-                            }
+                            context.workspace.filePreviews.open(FilePreviewRequest(artifact: file))
                         } label: {
                             HStack(spacing: 4) {
-                                WidgetSymbol(.verified, label: "Verified report")
-                                WidgetRecordRow(title: row.report.displayTitle,
-                                    badge: row.report.isHistorical ? "Earlier" : nil,
-                                    subtitle: row.report.displayTitle == row.assignment ? "" : row.assignment,
-                                    extra: context.expanded ? "Revision \(row.source.revision)" : nil)
+                                AstraIcon("image", size: 15)
+                                WidgetRecordRow(title: file.displayTitle, badge: nil, subtitle: "Saved image")
                             }.contentShape(Rectangle())
                         }
                         .astraSelection(false)
-                        .help(Text(verbatim: "Read verified report\n\(row.period)\n\(row.origin)"))
-                        .accessibilityLabel(Text(verbatim: row.report.displayTitle))
-                        .accessibilityValue(Text(verbatim: "Verified report, \(row.period), \(row.origin), result \(row.recordID)"))
-                        .accessibilityHint("Read recorded report")
+                        .help("Open saved image")
+                        .accessibilityLabel(Text(verbatim: file.displayTitle))
+                        .accessibilityHint("Open saved image")
+                        .accessibilityIdentifier("saved-chat-image-\(file.chatImage?.id ?? "")")
+                        .disabled(context.stale)
+                    }
+                    ForEach(rows) { row in
+                        HStack(spacing: 4) {
+                            Button {
+                                context.workspace.filePreviews.open(FilePreviewRequest(artifact: row.report))
+                            } label: {
+                                HStack(spacing: 4) {
+                                    WidgetSymbol(.verified, label: "Verified report")
+                                    WidgetRecordRow(title: row.report.displayTitle,
+                                        badge: row.report.isHistorical ? "Earlier" : nil,
+                                        subtitle: row.report.displayTitle == row.assignment ? "" : row.assignment,
+                                        extra: context.expanded ? "Revision \(row.source.revision)" : nil)
+                                }.contentShape(Rectangle())
+                            }
+                            .astraSelection(false)
+                            .help(Text(verbatim: "Read verified report\n\(row.period)\n\(row.origin)"))
+                            .accessibilityLabel(Text(verbatim: row.report.displayTitle))
+                            .accessibilityValue(Text(verbatim: "Verified report, \(row.period), \(row.origin), result \(row.recordID)"))
+                            .accessibilityHint("Read recorded report")
+                            AstraIconButton("Report details", icon: "circle-info", size: 14) {
+                                context.showInspector { close in
+                                    ArtifactsWidgetDetail(row: row, store: context.workspace.store, close: close)
+                                        .id(row.report)
+                                }
+                            }
+                            .accessibilityValue(Text(verbatim: row.report.displayTitle))
+                        }
                         .disabled(context.stale)
                     }
                     ForEach(unavailable) { report in
@@ -89,7 +123,7 @@ struct ArtifactsWidgetRow: Identifiable {
                         .help(Text(verbatim: "Verification unavailable for " + report.displayTitle))
                     }
                 }
-            }.widgetCount(context.stale || count < 2 ? 0 : count, label: "All reports")
+            }.widgetCount(context.stale || count < 2 ? 0 : count, label: images.isEmpty ? "All reports" : "All artifacts")
         }
     }
 }

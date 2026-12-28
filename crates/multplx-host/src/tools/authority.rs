@@ -29,6 +29,7 @@ enum Resource {
     Inbox,
     Library,
     Integration,
+    Images,
     Application,
 }
 
@@ -39,6 +40,7 @@ enum Grant {
     Coordination,
     AssignedLibrary,
     EffectiveMcp,
+    TurnImages,
     ApplicationAccess,
 }
 
@@ -48,6 +50,7 @@ enum Effect {
     Coordinate,
     Connect,
     Invoke,
+    Publish,
     Configure,
 }
 
@@ -110,6 +113,7 @@ register! {
     ReadSkill: "mx_read_skill", All, Current, Library, AssignedLibrary, Read, Bridge;
     ListMcpTools: "mx_list_mcp_tools", All, Current, Integration, EffectiveMcp, Connect, Bridge;
     CallMcp: "mx_call_mcp", All, Current, Integration, EffectiveMcp, Invoke, Bridge;
+    Images: "mx_images", All, Current, Images, TurnImages, Publish, None;
     RecordEvidence: "mx_record_evidence", Child, Current, Evidence, Coordination, Coordinate, None;
     ReportStatus: "mx_report_status", Child, ParentRoute, Inbox, Coordination, Coordinate, None;
     StartHold: "mx_start_hold", Researcher, Current, Assignment, Coordination, Coordinate, None;
@@ -150,6 +154,11 @@ impl Capability {
                 Resource::Integration,
                 Effect::Connect | Effect::Invoke,
                 Review::Bridge
+            ) | (
+                Grant::TurnImages,
+                Resource::Images,
+                Effect::Publish,
+                Review::None
             ) | (
                 Grant::ApplicationAccess,
                 Resource::Application,

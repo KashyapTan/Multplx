@@ -3,7 +3,7 @@
 use super::review_tests::git;
 use super::*;
 
-fn project(tmp: &TempDir, host: &mut Host, name: &str) -> String {
+pub(super) fn project(tmp: &TempDir, host: &mut Host, name: &str) -> String {
     let path = tmp.path().join(name);
     std::fs::create_dir(&path).unwrap();
     git(&path, &["init", "-b", "main"]);

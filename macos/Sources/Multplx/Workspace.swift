@@ -56,6 +56,7 @@ extension PortfolioSnapshot {
 @Observable final class Workspace {
     let demo: Bool
     let store: PortfolioStore
+    let filePreviews = FilePreviewNavigation()
     let host: NativeHostStore
     // A notification or an Inbox link may replace Settings without closing
     // its editor first. Keep the reviewed profile and draft together in memory.
@@ -94,9 +95,14 @@ extension PortfolioSnapshot {
     var filter = TaskFilter()
     var history = false
     @ObservationIgnored let overlayFocus = WorkspaceOverlayFocus()
+    @ObservationIgnored private(set) var finderID = UUID()
+    @ObservationIgnored var searchDestination: (finder: UUID, session: String)?
     var findingAgent = false {
         willSet {
-            if newValue && !findingAgent && sheet == nil { overlayFocus.remember() }
+            if newValue && !findingAgent {
+                finderID = UUID()
+                if sheet == nil { overlayFocus.remember() }
+            }
         }
     }
     var orbitFilters = OrbitFilters() {
@@ -107,6 +113,7 @@ extension PortfolioSnapshot {
     var displayedSessionID: String? {
         didSet {
             guard displayedSessionID != oldValue else { return }
+            filePreviews.close()
             overlayFocus.clear()
             providerReviewTarget = nil
             orbitFilters = sessionVisibility(defaults: welcomeDefaults)
@@ -467,6 +474,7 @@ extension PortfolioSnapshot {
         if let saved = answers.first(where: { $0.matches(node) }) {
             saved.workspaceTab = .transcript
             saved.resumeVisit = nil
+            saved.searchDetail = nil
             sheet = .agent(saved)
         } else {
             let selection = GraphAgentSelection(node: node)
@@ -563,7 +571,7 @@ struct MultplxApp: App {
                     workspace.sheet = .setup
                 }
                 .keyboardShortcut(",")
-                .disabled(workspace.demo || workspace.updateHandoff || workspace.findingAgent ||
+                .disabled(workspace.filePreviews.isPresented || workspace.demo || workspace.updateHandoff || workspace.findingAgent ||
                           (workspace.sheet != nil && workspace.sheet?.agent == nil))
             }
             CommandGroup(replacing: .newItem) {
@@ -582,7 +590,7 @@ struct MultplxApp: App {
                     workspace.sheet = nil
                     workspace.findingAgent = false
                 }.keyboardShortcut("2")
-                    .disabled(workspace.updateHandoff || workspace.setupHomeID != nil ||
+                    .disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || workspace.setupHomeID != nil ||
                               (workspace.sheet != nil && workspace.sheet?.agent == nil))
                 Group {
                     Button("Orchestrator", action: workspace.showPrimaryChat)
@@ -591,15 +599,16 @@ struct MultplxApp: App {
                     Button("Search agents") { workspace.findingAgent = true }.keyboardShortcut("f")
                     Button("Recenter", action: workspace.recenter)
                         .keyboardShortcut("0", modifiers: [.option, .command])
-                }.disabled(workspace.updateHandoff || workspace.setupHomeID != nil ||
+                }.disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || workspace.setupHomeID != nil ||
                            workspace.sheet != nil || workspace.providerReviewTarget != nil ||
                            workspace.findingAgent || workspace.store.counts == nil)
                 Button("Chat history", action: workspace.showHistory)
                     .keyboardShortcut("h", modifiers: [.command, .shift])
-                    .disabled(workspace.updateHandoff || !workspace.canOpenHistory)
+                    .disabled(workspace.filePreviews.isPresented || workspace.updateHandoff || !workspace.canOpenHistory)
                 Divider()
                 Button("Workspace Activity", action: statusMenu.showWorkspaceActivity)
-                    .keyboardShortcut("m", modifiers: [.command, .shift]).disabled(workspace.updateHandoff)
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
+                    .disabled(workspace.filePreviews.isPresented || workspace.updateHandoff)
                 Button("Refresh workspace") { Task { await workspace.store.refresh() } }
                     .keyboardShortcut("r").disabled(workspace.demo || workspace.updateHandoff)
                 Button("Reconnect Chat") { Task { await workspace.reconcile() } }
@@ -641,7 +650,8 @@ struct WorkspaceView: View {
             if let homeID = workspace.setupHomeID {
                 welcome(homeID)
             } else {
-                WorkspacePortfolio(workspace: workspace, covered: covered, hasChatDraft: $hasChatDraft,
+                WorkspacePortfolio(workspace: workspace, covered: covered || workspace.filePreviews.isPresented,
+                                   hasChatDraft: $hasChatDraft,
                                    expandedWidget: $expandedWidget, widgetInspector: $widgetInspector)
             }
         }
@@ -654,11 +664,15 @@ struct WorkspaceView: View {
         .accessibilityHidden(covered)
         .modifier(HomeUpdateLayer(workspace: workspace, covered: covered || expandedWidget != nil))
         .overlay { WidgetInspectorOverlay(selection: $widgetInspector) }
-        .onChange(of: workspace.sheet?.id) { _, id in if id != nil { widgetInspector = nil } }
+        .onChange(of: workspace.sheet?.id) { _, id in
+            if id != nil { widgetInspector = nil }
+            workspace.filePreviews.close()
+        }
         .onChange(of: workspace.displayedSessionID) {
             widgetInspector = nil
             expandedWidget = nil
-            workspace.findingAgent = false
+            // reconcileWorkspaceSession owns finder dismissal, including
+            // the interval between a search switch and its source read.
         }
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
@@ -683,7 +697,10 @@ struct WorkspaceView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
-        .background(AstraPresentationFocus(onMount: { workspace.overlayFocus.anchor = $0 }).allowsHitTesting(false))
+        .background(AstraPresentationFocus(onMount: { anchor in
+            workspace.overlayFocus.anchor = anchor
+            workspace.filePreviews.focus.anchor = anchor
+        }).allowsHitTesting(false))
         .onChange(of: covered) {
             if !covered { workspace.overlayFocus.restore() }
         }
@@ -701,14 +718,17 @@ struct WorkspaceView: View {
         }
         // An attached sheet can navigate directly to an in-window chat.
         // A late dismissal must never clear that new destination.
-        .sheet(isPresented: Binding(get: { workspace.sheet?.isNativeSheet == true }, set: { presented in
+        .sheet(isPresented: workspace.filePreviews.suspending(Binding(get: {
+            workspace.sheet?.isNativeSheet == true
+        }, set: { presented in
             if !presented, workspace.sheet?.isNativeSheet == true { workspace.sheet = nil }
-        })) {
+        }))) {
             if workspace.sheet?.isNativeSheet == true {
                 presentation(in: viewport ?? minimum)
                     .font(.astra(.body))
             }
         }
+        .filePreviewLayer(workspace.filePreviews, store: workspace.store, host: workspace.host, scale: workspace.zoom.scale)
         .modifier(HomeUpdateHandoffLayer(workspace: workspace))
         .environment(workspace)
         .environment(workspace.host)
@@ -1051,7 +1071,8 @@ struct OrbitSheet: View {
                 Text("Tasks").font(.astra(.title3, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 TaskBoardToolbar(snapshot: snapshot, store: workspace.store,
-                                 readOnly: workspace.demo, filter: $workspace.filter)
+                                 readOnly: workspace.demo, filter: $workspace.filter,
+                                 previews: workspace.filePreviews)
                 WorkspaceToolbarButton(symbol: "x", label: "Close tasks") { workspace.sheet = nil }
                     .keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 22).frame(height: 62)

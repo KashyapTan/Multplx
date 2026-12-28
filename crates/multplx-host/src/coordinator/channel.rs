@@ -119,6 +119,13 @@ pub(super) fn message(id: String, text: String) -> Message {
     }
 }
 
+fn handoff_notice(recipient: &Target, id: &str, text: &str) -> Message {
+    message(
+        key("handoff-notice", &[id, recipient.lease_id()]),
+        text.into(),
+    )
+}
+
 impl Tree {
     /// No action is still owned by this assignment or an unfinished child.
     /// Check the caller's current authority before disclosing readiness.
@@ -260,6 +267,126 @@ impl Tree {
             },
         );
         Ok(true)
+    }
+
+    /// One immutable task note, with an actual queue receipt at both
+    /// destinations. The caller must stage all returned messages atomically.
+    pub(crate) fn handoff_notices(
+        &mut self,
+        actor: &Target,
+        request: &str,
+        text: &str,
+    ) -> Result<Vec<(Target, Message)>> {
+        let parent = self
+            .parent(actor)?
+            .ok_or("Missing handoff parent.")?
+            .clone();
+        let root = self
+            .session_of(&actor.conversation_id)
+            .ok_or("Missing handoff session.")?;
+        let main = self.nodes[root].target.clone();
+        let id = key("handoff", &[actor.lease_id(), request]);
+        let direct = handoff_notice(&parent, &id, text);
+        if !self.relay(
+            actor,
+            &id,
+            "task-note",
+            text,
+            None,
+            Disposition::FollowUp(direct.id.clone()),
+        )? {
+            return Ok(vec![]);
+        }
+        let mut messages = vec![(parent.clone(), direct)];
+        if main != parent {
+            let top = handoff_notice(&main, &id, text);
+            let event = key("fact", &[actor.lease_id(), "task-note", &id]);
+            let hop = self
+                .events
+                .get_mut(&event)
+                .and_then(|fact| fact.hops.last_mut())
+                .filter(|hop| hop.home == main.lease_id())
+                .ok_or("Missing main handoff receipt.")?;
+            hop.disposition = Disposition::FollowUp(top.id.clone());
+            messages.push((main, top));
+        }
+        Ok(messages)
+    }
+
+    /// Recovery may keep a never-sent notification on this exact assignment.
+    /// No delivery, answer or other correlated instruction moves with it.
+    pub(crate) fn verified_notices(
+        &self,
+        target: &Target,
+        mut pending: BTreeMap<&str, &Message>,
+    ) -> bool {
+        if pending.is_empty() {
+            return true;
+        }
+        let Ok(node) = self.open(target) else {
+            return false;
+        };
+        for (index, key_id) in node.inbox.received.iter().enumerate().rev() {
+            if pending.is_empty() {
+                break;
+            }
+            let Some(fact) = self.events.get(key_id) else {
+                continue;
+            };
+            let Some(hop) = fact.hops.iter().find(|h| h.home == target.lease_id()) else {
+                continue;
+            };
+            let Disposition::FollowUp(id) = &hop.disposition else {
+                continue;
+            };
+            let Some(saved) = pending.remove(id.as_str()) else {
+                continue;
+            };
+            let actor = &fact.origin;
+            let event = &fact.envelope;
+            let Some(sender) = self.nodes.get(&actor.conversation_id) else {
+                return false;
+            };
+            let (Some(task), Some(parent)) = (&sender.assignment, &sender.parent) else {
+                return false;
+            };
+            let direct = *parent == target.conversation_id;
+            if hop.cursor != index as u64 + 1
+                || hop.epoch != target.epoch
+                || !same_assignment(actor, &sender.target)
+                || event.automatic_wake != Some(true)
+                || event.acknowledgement != Acknowledgement::Acknowledged
+                || event.message_id != *key_id
+                || event.message_id
+                    != key(
+                        "fact",
+                        &[actor.lease_id(), &event.kind, &event.correlation_id],
+                    )
+                || event
+                    .validate_current(&task.task, &actor.conversation_id, parent)
+                    .is_err()
+                || !self.same_session(actor, target)
+            {
+                return false;
+            }
+            let expected = match event.kind.as_str() {
+                "done" | "blocked" | "failed" if direct => lifecycle::report_notice(
+                    actor,
+                    &event.correlation_id,
+                    &event.kind,
+                    &event.summary,
+                    event.artifact.as_deref(),
+                ),
+                "task-note" if direct || target.is_main() => {
+                    handoff_notice(target, &event.correlation_id, &event.summary)
+                }
+                _ => return false,
+            };
+            if *saved != expected {
+                return false;
+            }
+        }
+        pending.is_empty()
     }
 
     /// Select direct done notices for exact results delivered and answered

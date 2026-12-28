@@ -28,7 +28,7 @@ extension NativeAgent {
     var isWorking: Bool { ["starting", "busy"].contains(state) }
     var canInterrupt: Bool { isWorking || (state == "blocked" && target.turnID != nil) }
     var canResumeQueue: Bool {
-        reportingBlocker == nil && paused && ["idle", "interrupted", "failed", "completed"].contains(state)
+        !handoffPending && reportingBlocker == nil && paused && ["idle", "interrupted", "failed", "completed"].contains(state)
     }
 }
 
@@ -215,7 +215,7 @@ struct ChatActionScope: Hashable {
 
     private func queueAgent(_ target: NativeTarget) -> NativeAgent? {
         guard target.ownerID == snapshot?.ownerID,
-              let agent = agent(for: target), agent.target == target, !agent.archived,
+              let agent = agent(for: target), agent.target == target, !agent.archived, !agent.handoffPending,
               !writing.contains(ChatActionScope(target)) else { return nil }
         return agent
     }
@@ -233,6 +233,31 @@ struct ChatActionScope: Hashable {
 
     func canManageQueue(_ target: NativeTarget) -> Bool {
         isReady && canDisplayQueueManagement(target)
+    }
+
+    /// Serialize with local sends and assignment changes. A stalled source
+    /// account need not be able to send or edit preferences to hand off.
+    func handoff(_ review: AgentHandoff, selection: AgentHandoff.Selection, note: String, id: String) async throws {
+        let target = review.id
+        guard let host, !workspaceSelection.switching, host.hasLiveSnapshot else { throw NativeHostError.stale }
+        let key = ChatActionScope(target)
+        let editor = drafts.drafts(for: target)
+        guard sending[target.conversationID] == nil, !writing.contains(key),
+              !editor.managing, !editor.current.busy, !editor.current.changingSettings,
+              host.pendingAgentActions[target] == nil, host.pendingTransfers.insert(target).inserted else {
+            throw NativeHostError.overloaded
+        }
+        writing.insert(key)
+        defer {
+            writing.remove(key)
+            host.pendingTransfers.remove(target)
+        }
+        let active = review.stopsLiveTurn
+        if !active, await host.readySnapshot(for: target) == nil { throw NativeHostError.stale }
+        guard host.hasLiveSnapshot, let snapshot = host.snapshot,
+              let request = review.request(selection, note: note, in: snapshot) else { throw NativeHostError.stale }
+        let receipt = try await host.handoff(request, id: id, active: active)
+        guard receipt.status == "saved", receipt.id == id else { throw NativeHostError.unresolved }
     }
 
     func prepareChatAction(_ target: NativeTarget) async throws {
@@ -269,8 +294,17 @@ struct ChatActionScope: Hashable {
         isReady && canDisplayRecovery(target)
     }
 
+    // A prior owner's permission is history. Never act on a conflicting
+    // projection that still carries a live request for this exact turn.
+    func hasPendingPermission(for target: NativeTarget) -> Bool {
+        snapshot?.questions.contains {
+            $0.target == target && $0.kind == "permission" && $0.status == "pending"
+        } == true
+    }
+
     func canDisplayRecovery(_ target: NativeTarget) -> Bool {
-        hasLiveSnapshot && sending[target.conversationID] == nil && queueAgent(target)?.offersRecovery == true
+        hasLiveSnapshot && sending[target.conversationID] == nil &&
+            queueAgent(target)?.offersRecovery == true && !hasPendingPermission(for: target)
     }
 
     /// The host alone verifies that the previous execution is gone. This
@@ -371,7 +405,7 @@ struct ChatActionScope: Hashable {
                 } else if !isReady && hasLiveSnapshot {
                     await refresh()
                 }
-                try await dispatch(delivery, to: target, mode: mode, account: account)
+                try await dispatch(delivery, to: target, mode: mode, account: account, handoffID: agent.handoffID)
                 local.transition(id, from: [.sending], to: .accepted)
             } catch {
                 let uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
@@ -385,11 +419,11 @@ struct ChatActionScope: Hashable {
     }
 
     private func dispatch(_ delivery: ChatDelivery, to target: NativeTarget, mode: String,
-                          account: NativeProviderInfo) async throws {
+                          account: NativeProviderInfo, handoffID: String?) async throws {
         // A queued follow-up can span a turn boundary in this assignment.
         // Both Steer variants require the exact turn visible at submission.
         for attempt in 0...1 {
-            guard let current = agent(for: target), canSend(current),
+            guard let current = agent(for: target), current.handoffID == handoffID, canSend(current),
                   BusyFollowUp.isCurrent(mode, for: current),
                   current.target == target || (mode == "queue" && current.target.ownerID == target.ownerID
                     && current.target.epoch == target.epoch && !current.target.executionID.hasPrefix("replaced:")
@@ -769,9 +803,13 @@ struct ChatActionScope: Hashable {
             }
         } catch {
             let failure: Error
-            if let error = error as? NativeHostError,
+            if recovery, let error = error as? NativeHostError, error.code == "blocked" {
+                failure = ChatFailure.unavailable("The previous run may still be active. Check delivery before recovering.")
+            } else if let error = error as? NativeHostError,
                ["disconnected", "timeout", "invalid_frame", "uncertain", "unconfirmed", "storage", "conflict"].contains(error.code) {
-                failure = ChatFailure.uncertain("Delivery unconfirmed. " + error.message)
+                failure = ChatFailure.uncertain(recovery
+                    ? "Recovery is unconfirmed. Check delivery before continuing."
+                    : "Delivery unconfirmed. " + error.message)
             } else if submission && !(error is NativeHostError) && !(error is ChatFailure)
                         && !(error is ChatAttachmentError) {
                 failure = ChatFailure.uncertain("Delivery unconfirmed. Check this message before retrying.")

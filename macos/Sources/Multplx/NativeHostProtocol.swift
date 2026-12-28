@@ -86,6 +86,9 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     var nativeRevision: UInt64?
     var usageRevision: UInt64?
     var promptSuggestionsEnabled: Bool?
+    @NativeList var sessionPullRequests: [SessionPullRequest] = []
+    var sessionPullRequestCount: Int?
+    var sessionPullRequestRevision: String?
 
     enum CodingKeys: String, CodingKey {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
@@ -100,12 +103,15 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
         case usageRevision = "usage_revision"
         case promptSuggestionsEnabled = "prompt_suggestions_enabled"
+        case sessionPullRequests = "session_pull_requests"
+        case sessionPullRequestCount = "session_pull_request_count"
+        case sessionPullRequestRevision = "session_pull_request_revision"
     }
 
     var main: NativeAgent? { agents.first { $0.target.taskID == "main" } }
 
     func validate() throws {
-        guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory,
+        guard !ownerID.isEmpty, !homeID.isEmpty, validSessionDirectory, validSessionPullRequests,
               Set(agents.map(\.target.conversationID)).count == agents.count,
               Set(modelRequests.map(\.id)).count == modelRequests.count,
               modelRequests.allSatisfy(\.isWellFormed),
@@ -140,6 +146,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     @NativeList var queue: [NativeQueueItem] = []
     @NativeList var messages: [NativeMessage] = []
+    @NativeList var savedImages: [ChatImage] = []
     var reason, parentID, projectID, requestedModel, actualModel: String?
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
@@ -173,13 +180,18 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     @NativeFlag var canCompact: Bool = false
     var compactUnavailable: String?
     var compaction: NativeCompaction?
+    /// The receipt acknowledges the request. Only this projection proves a switch.
+    @NativeFlag var canHandoff: Bool = false
+    @NativeFlag var handoffPending: Bool = false
+    @NativeFlag var handoffAccountChanged: Bool = false
+    var handoffUnavailable, handoffID: String?
     /// A connected provider alone does not establish a question's recipient.
     var questionAccountMatches: Bool?
     var preferences: NativePreferences?
 
     enum CodingKeys: String, CodingKey {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
-        case reportedContext = "context_window"
+        case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
@@ -191,6 +203,9 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case canSteer = "can_steer"
         case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
         case canCompact = "can_compact", compactUnavailable = "compact_unavailable", compaction
+        case canHandoff = "can_handoff", handoffPending = "handoff_pending"
+        case handoffUnavailable = "handoff_unavailable", handoffID = "handoff_id"
+        case handoffAccountChanged = "handoff_account_changed"
         case questionAccountMatches = "question_account_matches"
         case parentID = "parent_id", projectID = "project_id"
         case requestedModel = "requested_model", actualModel = "actual_model"
@@ -238,11 +253,12 @@ struct NativeQueueItem: Codable, Equatable, Sendable, Identifiable {
 struct NativeMessage: Codable, Equatable, Sendable, Identifiable {
     let id, role, text, status: String
     @NativeList var attachments: [String] = []
+    @NativeList var images: [ChatImage] = []
     var timestampMs: UInt64?
     var actualModel: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, status, attachments
+        case id, role, text, status, attachments, images
         case timestampMs = "timestamp_ms", actualModel = "actual_model"
     }
 }
@@ -429,6 +445,15 @@ struct NativeProject: Codable, Equatable, Sendable, Identifiable {
 private extension KeyedDecodingContainer {
     func decode<T>(_ type: NativeList<T>.Type, forKey key: Key) throws -> NativeList<T> {
         try NativeList(wrappedValue: decodeIfPresent([T].self, forKey: key) ?? [])
+    }
+
+    // Media is optional display data. A malformed reference must never
+    // prevent a conversation, its controls or the next valid image loading.
+    func decode(_ type: NativeList<ChatImage>.Type, forKey key: Key) -> NativeList<ChatImage> {
+        let records = try? decode([ChatImage.Record].self, forKey: key)
+        var seen = Set<String>()
+        let images = (records ?? []).compactMap(\.image).filter { $0.isValid && seen.insert($0.id).inserted }
+        return NativeList(wrappedValue: images)
     }
 
     func decode(_ type: NativeFlag.Type, forKey key: Key) throws -> NativeFlag {

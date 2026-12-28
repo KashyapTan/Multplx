@@ -505,7 +505,7 @@ extension WorkspaceUITestCase {
     func requireUnconfirmedTurn(in app: XCUIApplication, timeout: TimeInterval = 10) throws {
         let recover = app.buttons["chat-recover"]
         try requireSetup(recover.existsOrWait(timeout: timeout), "Missing conversation recovery")
-        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover conversation…"))
+        expect(recover, NSPredicate(format: "enabled == true AND label == %@", "Recover Conversation…"))
         XCTAssertTrue(button("chat-check-delivery", app).isEnabled)
         XCTAssertFalse(app.buttons["chat-resume"].exists)
         XCTAssertFalse(button("chat-composer-send", app).isEnabled)
@@ -625,6 +625,7 @@ extension ChatUITests {
         preview.click()
         let previewImage = element("attachment-image-preview", app)
         XCTAssertTrue(previewImage.existsOrWait(timeout: 5))
+        _ = try filePreview(in: app, attachment: true)
         captureComposer(app, named: "Chat attachment chips and image preview")
         app.buttons["attachment-preview-close"].click()
         XCTAssertTrue(previewImage.waitForNonExistence(timeout: 5))
@@ -632,10 +633,12 @@ extension ChatUITests {
         preview.click()
         XCTAssertTrue(previewImage.existsOrWait(timeout: 5))
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
-        XCTAssertFalse(previewImage.exists)
+        XCTAssertTrue(previewImage.waitForNonExistence(timeout: 5))
 
-        editor.click()
+        // Escape must restore typing to the same draft without clicking it again.
+        try requireSetup(ownsForeground(app), "Lost the composer after dismissing the preview")
         paste("Composer root attachment test" as NSString, in: app)
+        expect(editor, NSPredicate(format: "value == %@", "Composer root attachment test"))
         pressReturn(app, shift: true)
         editor.typeText("Second line")
         let request = "Composer root attachment test\nSecond line"

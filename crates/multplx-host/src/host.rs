@@ -29,8 +29,10 @@ mod compact;
 mod delivery;
 mod diagnostics;
 mod events;
+mod handoff;
 mod inspection;
 mod lifecycle;
+mod media;
 mod model_routes;
 mod native;
 mod observations;
@@ -40,6 +42,7 @@ mod preferences;
 mod provider;
 mod recovery;
 mod servers;
+mod session_pulls;
 mod sessions;
 mod setup;
 mod skills;
@@ -102,6 +105,8 @@ struct State {
     ledger: Ledger,
     projects: Projects,
     attachments: Attachments,
+    #[serde(default, skip_serializing_if = "crate::media::Index::is_empty")]
+    images: crate::media::Index,
     providers: BTreeMap<String, setup::Account>,
     // A pending private Codex adoption drops its login, but may verify
     // original checkpoints with the same personal instructions consent.
@@ -130,9 +135,20 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_handoff: Option<handoff::Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Transfer>,
+    // Only canonical PR identifiers from matched creation results survive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    created_pulls: BTreeMap<String, u64>,
     // Valid only alongside the same Codex thread's cumulative token count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     usage_cache: Option<(u64, u64)>,
+    // Thread creation pins the dynamic tool inventory. Existing Codex
+    // threads predate the image tool if this owner-only marker is absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    image_tool_advertised: bool,
     // A saved orchestrator default belongs to new sessions. Missing on
     // legacy chats until the first change to the workspace defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +234,7 @@ impl State {
             ledger: Ledger::default(),
             projects: Projects::default(),
             attachments: Attachments::default(),
+            images: Default::default(),
             providers: BTreeMap::new(),
             guidance_upgrade: None,
             hooks_upgrade: None,
@@ -267,7 +284,13 @@ impl State {
             needs_session_recovery: false,
             follow_up_message_id: None,
             prompt_suggestion: None,
+            saved_images: vec![],
             can_compact: false,
+            can_handoff: false,
+            handoff_pending: false,
+            handoff_unavailable: None,
+            handoff_account_changed: false,
+            handoff_id: None,
             compact_unavailable: None,
             compaction: None,
             can_steer: false,
@@ -289,7 +312,11 @@ impl State {
         };
         Chat {
             agent,
+            pending_handoff: None,
+            handoff: None,
+            created_pulls: Default::default(),
             usage_cache: None,
+            image_tool_advertised: true,
             session_defaults: None,
             follow_up: None,
             assigned_permission: Some(FileAccess::FullAccess),
@@ -516,6 +543,7 @@ impl Chat {
 }
 
 struct Host {
+    session_pulls: std::cell::RefCell<session_pulls::Index>,
     brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
     suggestions: suggestions::Offers,
     previews: BTreeMap<String, setup::Account>,
@@ -530,6 +558,7 @@ struct Host {
     registry: Arc<Registry>,
     runtime: crate::upgrade::Runtime,
     runs: BTreeMap<String, Run>,
+    pending_exit_checks: std::collections::VecDeque<(Instant, Target)>,
     bridge: bridge::Pending,
     inbox: mpsc::Receiver<Update>,
     updates: mpsc::SyncSender<Update>,
@@ -592,6 +621,9 @@ impl Host {
                 chat.agent.target.owner_id.clone_from(&lease.owner_id);
                 chat.agent.target.epoch = lease.epoch;
                 chat.queue.recover();
+                chat.stop_handoff(
+                    "The host restarted. Check the previous turn before trying again.",
+                );
                 chat.close_steers();
                 state.tree.update_target(&chat.agent.target)?;
                 state.timing.recover(&previous, &chat.agent.target);
@@ -610,12 +642,14 @@ impl Host {
                 state.history.restore(chat);
             }
             state.recover_compactions()?;
+            state.expire_images(now());
             store.commit(state).map_err(|e| e.to_string())?;
         }
         let home = home.canonicalize().map_err(|e| e.to_string())?;
         let registry = Arc::new(Registry::load(&home));
         let (updates, inbox) = mpsc::sync_channel(128);
         let mut host = Self {
+            session_pulls: Default::default(),
             brew_handoff,
             suggestions: Default::default(),
             previews: BTreeMap::new(),
@@ -628,6 +662,7 @@ impl Host {
             updates,
             inbox,
             runs: BTreeMap::new(),
+            pending_exit_checks: Default::default(),
             bridge: bridge::Pending::default(),
             last_tick: Instant::now(),
             schedule: false,
@@ -645,6 +680,7 @@ impl Host {
         host.recheck().map_err(|e| e.1)?;
         host.refresh_plan().map_err(|e| e.1)?;
         let _ = host.store.state().attachments.collect(&host.home);
+        let _ = host.store.state().images.collect(&host.home);
         Ok(host)
     }
 
@@ -675,14 +711,22 @@ impl Host {
                     chat.project_verification(&mut agent, run.map(|r| &r.target));
                     if run.is_none()
                         && agent.turn_verification == Some(TurnVerification::Unverified)
-                        && self.recovery_path(state, &agent.target).ok()
-                            == Some(queue::Isolation::ExitedInterrupt)
+                        && let Ok(path) = self.recovery_path(state, &agent.target)
                     {
-                        agent.turn_verification = Some(TurnVerification::ExitedUnconfirmed);
+                        agent.turn_verification = Some(match path {
+                            queue::Isolation::PreviousOwner => TurnVerification::OwnerLost,
+                            queue::Isolation::ExitedBeforeAck => TurnVerification::ExitedBeforeAck,
+                            queue::Isolation::ExitedInterrupt | queue::Isolation::ExitedFailure => {
+                                TurnVerification::ExitedUnconfirmed
+                            }
+                        });
                     }
                 }
                 chat.project_submission(&mut agent);
                 chat.project_assignment_actions(state, &mut agent);
+                if include_history && !agent.target.is_main() {
+                    self.project_handoff(state, chat, &mut agent);
+                }
                 agent.needs_session_recovery =
                     self.needs_session_recovery(state, chat, &agent, &providers);
                 if chat.awaiting_model.is_none()
@@ -729,18 +773,27 @@ impl Host {
             providers,
             projects: state.projects.list(),
             groups: state.projects.groups(),
+            session_pull_requests: vec![],
+            session_pull_request_count: None,
+            session_pull_request_revision: None,
         };
         self.project_preferences(&mut snapshot);
         if let Some(page) = history {
             page.install(&mut snapshot);
+            self.describe_session_pulls(&mut snapshot);
             self.suggestions.project(state, &mut snapshot);
             self.project_suggestion_reads(&mut snapshot);
         }
         // Keep full transcripts on disk. Clip only older conversation history
         // from a large projection so a verbose peer cannot hide controls.
-        while let Ok(bytes) = serde_json::to_vec(&snapshot)
-            && bytes.len() > MAX_FRAME_BYTES - 4096
-        {
+        while let Ok(bytes) = serde_json::to_vec(&snapshot) {
+            if let Some(room) = (MAX_FRAME_BYTES - 4096).checked_sub(bytes.len()) {
+                // Fill only spare capacity. Extra PRs have a separate read path.
+                if snapshot.session_pull_request_count.is_some() {
+                    self.fill_session_pulls(&mut snapshot, room);
+                }
+                break;
+            }
             // Optional guidance cannot displace transcript rows or controls.
             if snapshot
                 .agents
@@ -907,6 +960,12 @@ impl Host {
         ) {
             return self.navigate_session(req, target, &key);
         }
+        if let Command::ReadSessionPullRequests {
+            revision, offset, ..
+        } = &req.command
+        {
+            return self.read_session_pulls(id, target, revision, *offset);
+        }
         if let Command::InspectSend { request_id, .. } | Command::InspectEdit { request_id, .. } =
             &req.command
         {
@@ -961,6 +1020,7 @@ impl Host {
                 | Command::Update { .. }
                 | Command::SetPreferences { .. }
                 | Command::SetModel { .. }
+                | Command::Handoff { .. }
                 | Command::Compact { .. }
                 | Command::Resume { .. }
                 | Command::ReplaceSession { .. }
@@ -981,6 +1041,8 @@ impl Host {
                     | Command::RestoreToGraph { .. }
                     | Command::ReadEvents { .. }
                     | Command::ReadEvidence { .. }
+                    | Command::ReadChatImage { .. }
+                    | Command::SaveChatImage { .. }
                     | Command::Open { .. }
             )
         {
@@ -993,6 +1055,7 @@ impl Host {
             req.command,
             Command::Send { .. }
                 | Command::Compact { .. }
+                | Command::Handoff { .. }
                 | Command::Resume { .. }
                 | Command::Batch { .. }
                 | Command::ChooseModels { cancel: false, .. }
@@ -1023,6 +1086,9 @@ impl Host {
         let mut quit = false;
         let cid = &target.conversation_id;
         match &req.command {
+            Command::Handoff { .. } => {
+                (message, control) = self.handoff(&mut next, req)?;
+            }
             Command::Compact { .. } => {
                 self.lifecycle_ready(&next, target)?;
                 next.reserve_compaction(target, &id)?;
@@ -1142,6 +1208,10 @@ impl Host {
                     text: next.ledger.read(target, evidence_id)?,
                     truncated: false,
                 });
+            }
+            Command::SaveChatImage { image_id, .. } => {
+                next.save_image(&self.home, target, image_id)?;
+                message = "Image saved to Artifacts.".into();
             }
             Command::AddAttachment { path, .. } => {
                 self.check_registration(target, &id)?;
@@ -1567,7 +1637,7 @@ impl Host {
                 Fault("unconfirmed", "The file may have changed. Reload before editing and check the account connection.".into())
             } else { e.into() }
         })?;
-        if matches!(req.command, Command::Send { .. }) {
+        if matches!(req.command, Command::Send { .. } | Command::Handoff { .. }) {
             self.clear_suggestion(target);
         }
         if let Command::Disconnect { provider, .. } = &req.command {

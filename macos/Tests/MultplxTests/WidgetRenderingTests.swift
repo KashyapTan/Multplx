@@ -397,7 +397,10 @@ private struct HostedBoard: View {
         case .artifacts:
             #expect(await peer.reports.isEmpty)
             #expect(!shows("Receipt #42"))
-            try await inspect("Report", close: "Close Verified report", detail: "Receipt #42")
+            try await view.pressWidget("Report")
+            #expect(workspace.filePreviews.current?.request.artifact == snapshot.artifacts.first)
+            workspace.filePreviews.close()
+            try await inspect("Report details", close: "Close Verified report", detail: "Receipt #42")
             #expect(await peer.reports == ["e1"])
         case .projects:
             try await inspect("Shop", close: "Close Project", detail: "Copy project path")
@@ -498,7 +501,7 @@ private struct HostedBoard: View {
         case .draftsQueues: return row("Launch", "1 queued, Held for editing")
         case .resumePoints: return row("Details", "Task tab in Shop")
         case .projectUpdates: return row("Shop, Failed", "Mobile export omitted tax")
-        case .gitPullRequests: return row("Show pull requests") && !row("Open Changes")
+        case .gitPullRequests: return row("Show Git") && row("Open", "0") && !row("Open Changes")
         case .artifacts: return row("Report", "Current assignment") && row("Original", "Earlier assignment")
         case .projects: return row("Shop", "Details is blocked")
         case .usage:

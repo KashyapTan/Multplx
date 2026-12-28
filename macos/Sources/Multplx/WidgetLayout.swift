@@ -18,7 +18,7 @@ enum WidgetKind: String, CaseIterable, Codable, Identifiable {
         case .draftsQueues: "Drafts & Queues"
         case .resumePoints: "Resume Points"
         case .projectUpdates: "Project Updates"
-        case .gitPullRequests: "Git & Pull Requests"
+        case .gitPullRequests: "Git"
         case .artifacts: "Artifacts"
         case .projects: "Projects"
         case .usage: "Usage"
@@ -31,7 +31,6 @@ enum WidgetKind: String, CaseIterable, Codable, Identifiable {
     var briefTitle: String {
         switch self {
         case .decisionHistory: "Decisions"
-        case .gitPullRequests: "Git & PRs"
         case .draftsQueues: "Drafts"
         case .projectUpdates: "Updates"
         case .resumePoints: "Resume"
@@ -56,7 +55,7 @@ enum WidgetKind: String, CaseIterable, Codable, Identifiable {
         case .draftsQueues: "Unsent drafts and queued messages"
         case .resumePoints: "Remember recent conversation positions on this Mac"
         case .projectUpdates: "Recent activity by project"
-        case .gitPullRequests: "Local changes and connected pull requests"
+        case .gitPullRequests: "Session pull requests and local changes"
         case .artifacts: "Recorded files and deliverables"
         case .projects: "Checkouts and assigned work"
         case .usage: "Reported tokens and provider limits"

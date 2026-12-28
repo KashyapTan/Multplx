@@ -10,6 +10,17 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, thread};
 
+mod image_data;
+mod markdown_images;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssistantText {
+    Delta,
+    Final,
+    DisplayOnly,
+    Answer,
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub(super) struct Dispatch {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -21,6 +32,9 @@ pub(super) struct Dispatch {
     // Only a freshly prepared execution can use this launch inventory.
     #[serde(skip)]
     pub(super) library: Option<Arc<bridge::Access>>,
+    // Pin the prepared starting directory for this execution only.
+    #[serde(skip)]
+    pub(super) image_output: Option<Arc<actions::OutputDirectory>>,
     #[serde(skip)]
     pub(super) library_revoked: bool,
     #[serde(skip)]
@@ -43,9 +57,14 @@ pub(super) struct Dispatch {
     pub(super) sample_recorded: bool,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) quota_failure: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delivery_failure: Option<recovery::DeliveryFailure>,
     pub(super) failure: Option<String>,
-    // Only an uninterrupted main execution may retire its own pending
-    // result notices. Restart keeps the full queue and drops this hint.
+    // Direct results accepted in this execution can supply explicit images.
+    // Only an uninterrupted main execution may retire its result notices.
+    // Restart drops both capabilities and keeps the full queue.
     #[serde(skip)]
     pub(super) accepted: BTreeMap<String, Target>,
     #[serde(skip)]
@@ -53,9 +72,13 @@ pub(super) struct Dispatch {
     // Codex can abandon a delta stream when it consumes new guidance.
     #[serde(skip)]
     pub(super) partials: BTreeSet<String>,
+    #[serde(skip)]
+    pub(super) image_streams: image_data::Streams,
 }
 
 pub(super) struct Run {
+    // This capability expires with the live run, even across a restart.
+    pub(super) markdown: markdown_images::Pending,
     pub prompt_suggestions: bool,
     pub suggestion_cancelled: bool,
     pub started: Instant,
@@ -76,15 +99,64 @@ pub(super) struct Preparation {
 pub(super) enum Update {
     Observed(String, Observation),
     Prepared(Box<Preparation>),
-    Library(String, Result<serde_json::Value, String>),
+    Library(String, Result<crate::library::mcp::Output, String>),
     Setup(setup::Finished),
     Inspection(String, bool, Result<Reply, String>),
 }
 
+impl markdown_images::Pending {
+    fn record(&mut self, chat: &mut Chat, part: AssistantText, item: &str, text: String) {
+        let (row, start) = if part == AssistantText::Answer {
+            chat.final_answer(item, text)
+        } else {
+            chat.append(item, text, part != AssistantText::Delta)
+        };
+        // A phase-less Codex message is eligible only if nothing follows it.
+        // ACP emits chunks only. Other streams must finalize their text.
+        self.unphased = None;
+        match part {
+            AssistantText::Final if chat.agent.provider == "codex" => self.unphased = Some(row),
+            AssistantText::Delta if chat.agent.provider != "cursor" => self.revoke(row),
+            AssistantText::DisplayOnly => self.revoke(row),
+            _ => self.note(row, start),
+        }
+    }
+
+    fn completed(&self, chat: &Chat, outcome: Outcome) -> Vec<PathBuf> {
+        if outcome != Outcome::Completed {
+            return vec![];
+        }
+        self.paths(&chat.agent.messages, &chat.agent.target.execution_id)
+    }
+}
+
 impl Chat {
+    // Codex thread/resume retains the tools registered at thread/start.
+    // Other adapters register the current inventory on every connection.
+    // Derive this only from owner state, never from a failed call or a
+    // provider claim that a tool was unavailable.
+    pub(super) fn tool_inventory(&self) -> tools::Inventory {
+        if !self.image_tool_advertised
+            && self.agent.provider == "codex"
+            && self.agent.target.session_id.is_some()
+        {
+            tools::Inventory::BeforeImages
+        } else {
+            tools::Inventory::Current
+        }
+    }
+
+    pub(super) fn bind_ready_session(&mut self, session: String) {
+        // A new session (including Handoff) gets a new tool inventory.
+        self.image_tool_advertised = self.tool_inventory() == tools::Inventory::Current;
+        self.agent.target.session_id = Some(session);
+    }
+
     fn note_session_failure(&mut self, error: &crate::providers::Error) {
-        if *error == crate::providers::Error::Resume
-            && self.queue.active().is_some()
+        if matches!(
+            error,
+            crate::providers::Error::Resume | crate::providers::Error::ResumeOversize
+        ) && self.queue.active().is_some()
             && self.agent.target.session_id.is_some()
             && self
                 .execution
@@ -119,6 +191,7 @@ impl Chat {
         }
         self.agent.messages.push(Message {
             timestamp_ms: Some(now()),
+            images: vec![],
             actual_model: None,
             id,
             role: "system".into(),
@@ -145,6 +218,7 @@ impl Chat {
         } else {
             self.agent.messages.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: None,
                 id: item,
                 role: "system".into(),
@@ -170,6 +244,9 @@ impl Chat {
             .ok_or_else(|| "Missing execution proof".into())
     }
     fn uncertain(&mut self, reason: String) {
+        self.stop_handoff(
+            "The previous turn is unverified. Check the conversation before trying again.",
+        );
         self.close_steers();
         if let Some(execution) = self.execution.as_mut() {
             execution.failure = Some(reason.clone());
@@ -184,16 +261,29 @@ impl Chat {
         }
         let _ = self.observe(TurnEvent::Uncertain { reason });
     }
-    fn final_answer(&mut self, item: &str, text: String) {
+
+    fn provider_failed(&mut self, error: crate::providers::Error) -> Result<(), String> {
+        let started = self.agent.target.turn_id.is_some();
+        let dispatch = self.record()?;
+        if dispatch.failure.is_none() {
+            dispatch.delivery_failure = recovery::DeliveryFailure::from_error(error, started);
+        }
+        dispatch.quota_failure = error == crate::providers::Error::Quota
+            && (dispatch.failure.is_none() || dispatch.quota_failure);
+        self.uncertain(error.to_string());
+        Ok(())
+    }
+
+    fn final_answer(&mut self, item: &str, text: String) -> (usize, usize) {
         if !text.trim().is_empty()
             && let Some(run) = &mut self.execution
         {
             run.answered.append(&mut run.accepted);
         }
-        self.append(item, text, true);
+        self.append(item, text, true)
     }
 
-    fn append(&mut self, item: &str, text: String, replace: bool) {
+    fn append(&mut self, item: &str, text: String, replace: bool) -> (usize, usize) {
         let id = format!("{}:{item}", self.agent.target.execution_id);
         if self.agent.provider == "codex"
             && let Some(run) = &mut self.execution
@@ -205,19 +295,24 @@ impl Chat {
             }
         }
         let current = &mut self.agent.messages;
-        if let Some(existing) = current
+        let (row, start) = if let Some((row, existing)) = current
             .iter_mut()
+            .enumerate()
             .rev()
-            .find(|m| m.role == "assistant" && m.id == id)
+            .find(|(_, m)| m.role == "assistant" && m.id == id)
         {
             if replace {
                 existing.text = text;
+                (row, 0)
             } else {
+                let start = existing.text.len();
                 existing.text.push_str(&text);
+                (row, start)
             }
         } else {
             current.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: self.execution.as_ref().and_then(|d| d.actual_model.clone()),
                 id,
                 text,
@@ -225,7 +320,13 @@ impl Chat {
                 role: "assistant".into(),
                 attachments: vec![],
             });
-        }
+            (current.len() - 1, 0)
+        };
+        let start = self.execution.as_mut().map_or(start, |run| {
+            run.image_streams
+                .bound(row, &mut current[row].text, start, replace)
+        });
+        (row, start)
     }
 }
 
@@ -375,6 +476,18 @@ impl State {
     fn finish(&mut self, target: &Target, exit: Option<ExitProof>) -> Result<(), String> {
         let chat = self.chat(target)?;
         let state = chat.record()?.clone();
+        let continuation = chat.continued_handoff();
+        if chat.pending_handoff.is_some()
+            && !(state.terminal == Some(Outcome::Interrupted)
+                && chat
+                    .queue
+                    .active()
+                    .is_some_and(queue::ActiveTurn::confirmed_stop))
+        {
+            chat.stop_handoff(
+                "The turn did not confirm interruption. Check the result before continuing.",
+            );
+        }
         if (state.submitted && exit.is_none())
             || state.proof.as_ref() != exit.as_ref().map(|e| &e.process)
             || exit.as_ref().is_some_and(|e| !e.output_closed)
@@ -462,6 +575,13 @@ impl State {
                 chat.queue.retire_notices(&notices, &chat.routed);
             }
         } else {
+            if failed.is_empty() && state.terminal.is_none() {
+                chat.record()?.delivery_failure = Some(if target.turn_id.is_some() {
+                    recovery::DeliveryFailure::Connection
+                } else {
+                    recovery::DeliveryFailure::BeforeAck
+                });
+            }
             chat.uncertain(if failed.is_empty() {
                 "No verified end of the turn and all its tool work.".into()
             } else {
@@ -481,6 +601,7 @@ impl State {
                 );
                 self.chat(&parent)?.agent.messages.push(Message {
                     timestamp_ms: Some(now()),
+                    images: vec![],
                     actual_model: None,
                     id: format!("{}:denied", target.execution_id),
                     role: "system".into(),
@@ -493,6 +614,9 @@ impl State {
             self.settle_completion(target, report, state.terminal == Some(Outcome::Completed))?;
         }
         let chat = self.chat(target)?;
+        if continuation {
+            chat.hold_saved_handoff_input();
+        }
         chat.execution = None;
         chat.agent.target.turn_id = None;
         let idle = chat.agent.target.clone();
@@ -629,6 +753,7 @@ impl Host {
         self.runs.insert(
             id,
             Run {
+                markdown: Default::default(),
                 prompt_suggestions,
                 suggestion_cancelled: false,
                 started,
@@ -658,19 +783,46 @@ impl Host {
             Control::Steer { id, .. } => Some(id.clone()),
             _ => None,
         };
+        let interrupt = matches!(control, Control::Interrupt);
+        let start = matches!(
+            control,
+            Control::Start { .. } | Control::StartAttached { .. }
+        );
         let sent = self
             .runs
             .get(&self.store.state().provider_run_key(target))
             .filter(|run| run.target == *target)
-            .is_some_and(|run| run.execution.send(target, control).is_ok());
-        if !sent {
+            .map(|run| run.execution.send(target, control));
+        if sent != Some(Ok(())) {
             let mut next = self.store.state().clone();
             if let Some(id) = steering {
                 // Failed mailbox admission is proof this guidance wasn't sent.
                 next.chat(target)?
                     .steer_status(&id, crate::providers::SteerStatus::Rejected);
+            } else if interrupt
+                && matches!(
+                    sent,
+                    Some(Err(
+                        crate::providers::Error::Stale | crate::providers::Error::Busy
+                    ))
+                )
+                && next.chat(target)?.pending_handoff.is_some()
+            {
+                // A terminal frame may already be in the inbound mailbox.
+                // A refused stop grants no continuation and says nothing
+                // about the actual outcome of the previously submitted turn.
+                next.chat(target)?.refused_handoff_stop();
             } else {
-                next.chat(target)?.uncertain(
+                let chat = next.chat(target)?;
+                // Ready was committed before the mailbox write. A dead
+                // receiver can race its queued Failure and exit callbacks.
+                if start && target.turn_id.is_none() {
+                    let dispatch = chat.record()?;
+                    if dispatch.submitted && dispatch.failure.is_none() {
+                        dispatch.delivery_failure = Some(recovery::DeliveryFailure::BeforeAck);
+                    }
+                }
+                chat.uncertain(
                     "The provider could not confirm the action. Check the turn before retrying."
                         .into(),
                 );
@@ -774,7 +926,14 @@ impl Host {
         }
         let checkout = next.projects.checkout(target)?;
         next.chat(target)?.check_project(checkout.as_ref())?;
+        let cwd = match checkout.as_ref() {
+            Some(c) => c.path.clone(),
+            None => self.scratch(target)?,
+        };
+        let image_output =
+            actions::OutputDirectory::pin(&cwd, &next.chats[&target.conversation_id]);
         let dispatch = next.chat(target)?.record()?;
+        dispatch.image_output = image_output;
         dispatch.prelaunch = false;
         let access = access.filter(|_| !dispatch.library_revoked);
         let library_mcp = access.as_ref().is_some_and(bridge::Access::has_mcp);
@@ -804,13 +963,18 @@ impl Host {
             provider.account_display = None;
             provider.usage = None;
         }
-        let mut instructions = tools::launch_instructions(
+        let inventory = chat.tool_inventory();
+        let mut instructions = tools::launch_for_inventory(
             &snapshot,
             target,
             &state.tree.brief(target)?,
             checkout.as_ref(),
+            inventory,
         )?;
         instructions.push_str(&dependencies);
+        if target.session_id.is_none() && chat.recovered_submission() {
+            instructions.push_str("\nA previous turn in this conversation has an unknown outcome. Earlier actions may already have taken effect. Review current work before acting. Never repeat a request or tool action solely because its result is missing.");
+        }
         state.append_routed_guidance(chat, &mut instructions);
         let project = checkout.as_ref().map(|c| c.path.as_path());
         instructions.push_str(&settings::checkout_guidance(
@@ -830,10 +994,6 @@ impl Host {
         if let Some(routes) = state.task_routes(target) {
             instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
         }
-        let cwd = match project {
-            Some(path) => path.to_owned(),
-            None => self.scratch(target)?,
-        };
         let mut config = self
             .registry
             .prepare(
@@ -863,7 +1023,7 @@ impl Host {
             config.git_scope =
                 Some(crate::providers::policy::GitScope::new(checkout).map_err(|e| e.to_string())?);
         }
-        config.tools = tools::schemas(role);
+        config.tools = inventory.schemas(role);
         config.library_mcp = library_mcp;
         config.effort = effort;
         config.options = agent.model_options(&defaults, chat.assigned_effort.as_ref());
@@ -913,7 +1073,7 @@ impl Host {
         if matches!(observation, Observation::Event(Event::Ready { .. })) {
             self.recheck()?;
         }
-        let Some(run) = self.runs.get(id) else {
+        let Some(run) = self.runs.get_mut(id) else {
             return Ok(());
         };
         if run.probe.is_some() {
@@ -927,6 +1087,7 @@ impl Host {
             args,
         }) = observation
         {
+            run.markdown.clear();
             let (result, error) = match self.call(&target, &call, &name, args) {
                 Ok(Some(value)) => (value, false),
                 Ok(None) => return Ok(()),
@@ -987,12 +1148,17 @@ impl Host {
                     state.finish(&target, None)?;
                     remove = true;
                 } else if chat.record()?.submitted {
-                    chat.uncertain(error.to_string());
+                    chat.provider_failed(error)?;
                 } else {
                     chat.record()?.failure = Some(error.to_string());
                 }
             }
             Observation::Exited(exit) => {
+                if run.provider != state.chats[cid].agent.provider {
+                    return Err("The provider changed before its exit was confirmed."
+                        .to_owned()
+                        .into());
+                }
                 state.finish(&target, Some(exit))?;
                 remove = true;
             }
@@ -1052,7 +1218,11 @@ impl Host {
                         .or_else(|| (self.registry.digest(&run.provider).ok().as_ref() != Some(&account.digest))
                             .then(|| "The installed CLI changed. Verify the installation before resuming.".into()))
                         .or_else(|| state.thread_in_other_session(&target, &run.provider, &session)
-                            .then(|| "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()))
+                            .then(|| if chat.needs_fresh_thread() {
+                                "The provider returned an existing session. Check the connection before resuming.".into()
+                            } else {
+                                "The CLI returned a thread belonging to another workspace session. Reconnect before sending.".into()
+                            }))
                         .or_else(|| target.session_id.as_ref().filter(|old| *old != &session)
                             .map(|_| "The CLI returned another session. Recover the original conversation before resuming.".into()))
                         .or_else(|| chat.agent.requested_model.as_ref().filter(|m| *m != &model)
@@ -1088,7 +1258,7 @@ impl Host {
                         dispatch.actual_model = Some(model);
                         control = Some(Control::Compact);
                     } else {
-                        let message = message.expect("verified turn reservation");
+                        let mut message = message.expect("verified turn reservation");
                         let attachments = attachments?.expect("verified turn attachments");
                         if run.provider == "cursor" {
                             state.upgrades.cursor_ready(
@@ -1105,7 +1275,7 @@ impl Host {
                         }
                         state.upgrades.submitted(cid);
                         let chat = state.chat(&target)?;
-                        chat.agent.target.session_id = Some(session);
+                        chat.bind_ready_session(session);
                         chat.agent.actual_model = Some(model.clone());
                         let execution = chat.record()?;
                         execution.actual_model = Some(model);
@@ -1113,6 +1283,9 @@ impl Host {
                         execution.new_session = target.session_id.is_none();
                         let row = chat.submission_row(&message, "sent", Some(now()));
                         chat.agent.messages.push(row);
+                        if let Some(context) = chat.take_handoff_context(&message.id) {
+                            message.text = context;
+                        }
                         control = Some(if attachments.is_empty() {
                             Control::Start {
                                 id: message.id,
@@ -1153,7 +1326,7 @@ impl Host {
                     chat.agent.can_interrupt_and_follow_up = run
                         .execution
                         .can_interrupt_and_follow_up(&chat.agent.target);
-                    state.tree.submitted(&target, &message)?;
+                    state.record_submission(&target, &message)?;
                     if target.is_main() {
                         state.history.turn(
                             &state.chats[cid].agent.target,
@@ -1176,10 +1349,57 @@ impl Host {
                     {
                         return Ok(());
                     }
+                    if status == crate::providers::SteerStatus::Accepted {
+                        run.markdown.clear();
+                    }
                 }
-                Event::Delta { item, text } => state.chat(&target)?.append(&item, text, false),
-                Event::Final { item, text } => state.chat(&target)?.append(&item, text, true),
-                Event::FinalAnswer { item, text } => state.chat(&target)?.final_answer(&item, text),
+                Event::Delta { item, text } => {
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Delta, &item, text)
+                }
+                Event::Final { item, text } => {
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Final, &item, text)
+                }
+                Event::DisplayOnly { item, text } => run.markdown.record(
+                    state.chat(&target)?,
+                    AssistantText::DisplayOnly,
+                    &item,
+                    text,
+                ),
+                Event::FinalAnswer { item, text } => {
+                    run.markdown
+                        .record(state.chat(&target)?, AssistantText::Answer, &item, text)
+                }
+                Event::Images { item, images } => {
+                    if state.image_run(&target).is_err() {
+                        return Ok(());
+                    }
+                    let selected = images
+                        .into_iter()
+                        .map(crate::media::Selection::Import)
+                        .collect();
+                    if state
+                        .present_images(&self.home, &target, Some(&item), selected)
+                        .is_err()
+                    {
+                        let chat = state.chat(&target)?;
+                        let warning = format!("{}:image-unavailable", target.execution_id);
+                        if !chat.agent.messages.iter().any(|m| m.id == warning) {
+                            chat.agent.messages.push(Message {
+                                id: warning,
+                                timestamp_ms: Some(now()),
+                                actual_model: None,
+                                role: "system".into(),
+                                status: "failed".into(),
+                                text: "An image could not be displayed. You can continue chatting."
+                                    .into(),
+                                attachments: vec![],
+                                images: vec![],
+                            });
+                        }
+                    }
+                }
                 Event::ContextWindow(window) => {
                     // The live run and full target were checked above. Only
                     // its confirmed provider turn may replace the reading.
@@ -1252,6 +1472,7 @@ impl Host {
                     summary,
                     reason,
                 } => {
+                    run.markdown.clear();
                     let prompt = Question {
                         id,
                         target: target.clone(),
@@ -1274,12 +1495,15 @@ impl Host {
                 }
                 Event::Progress(note)
                     if note == crate::providers::codex::INTERACTIVE_REFUSAL
+                        || run.provider == "claude"
+                            && note == crate::providers::claude::INTERACTIVE_REFUSAL
                         || note
                             == "Declined file approval because the proposed changes were missing, stale or outside this checkout." =>
                 {
                     let chat = state.chat(&target)?;
                     chat.agent.messages.push(Message {
                         timestamp_ms: Some(now()),
+                        images: vec![],
                         actual_model: None,
                         id: format!(
                             "{}:declined:{}",
@@ -1295,24 +1519,54 @@ impl Host {
                 Event::Tool {
                     id,
                     active,
-                    activity,
+                    mut activity,
                     ..
                 } => {
+                    run.markdown.clear();
+                    let text = activity.text();
+                    let captured =
+                        (!active && activity.status == "completed" && !activity.images.is_empty())
+                            .then(|| {
+                                state.capture_images(
+                                    &self.home,
+                                    &target,
+                                    std::mem::take(&mut activity.images),
+                                )
+                            });
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
-                    chat.record_tool(item, active, activity.text(), activity.status);
+                    chat.record_tool(item.clone(), active, text, activity.status);
+                    if let Some(captured) = captured
+                        && let Some(row) = chat
+                            .agent
+                            .messages
+                            .iter_mut()
+                            .rev()
+                            .find(|m| m.id == item && m.role == "system")
+                    {
+                        match captured {
+                            Ok(images) => row.images = images,
+                            Err(_) => {
+                                activity.omitted_images = true;
+                                row.text = activity.text();
+                            }
+                        }
+                    }
                     let tools = &mut chat.record()?.tools;
                     if active {
                         tools.insert(id);
-                    } else if tools.remove(&id)
-                        && let Some(source) = activity.integration
-                    {
-                        state.observe_integration(
-                            &target,
-                            run.seen_account.as_deref(),
-                            &source,
-                            None,
-                        );
+                    } else if tools.remove(&id) {
+                        if let Some(pull) = activity.created_pull {
+                            chat.created_pulls.insert(pull.url(), now());
+                        }
+                        if let Some(source) = activity.integration {
+                            state.observe_integration(
+                                &target,
+                                run.seen_account.as_deref(),
+                                &source,
+                                None,
+                            );
+                        }
                     }
                 }
                 Event::Ended { turn, status } => {
@@ -1324,6 +1578,12 @@ impl Host {
                         End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
+                    let paths = run.markdown.completed(&state.chats[cid], outcome);
+                    if !paths.is_empty() {
+                        // As with mx_images, only the host can authorize a file.
+                        // Missing previews must not fail the answer or alter its links.
+                        let _ = self.show_output_files(&mut state, &target, &paths);
+                    }
                     let chat = state.chat(&target)?;
                     if status == End::PermissionDenied {
                         chat.observe(TurnEvent::PermissionDenied)?;
@@ -1341,6 +1601,13 @@ impl Host {
                         chat.note_session_failure(&e);
                     }
                     let dispatch = chat.record()?;
+                    if dispatch.failure.is_none() && dispatch.servers.permits_chat() {
+                        dispatch.delivery_failure =
+                            recovery::DeliveryFailure::from_error(e, target.turn_id.is_some());
+                    }
+                    dispatch.quota_failure = e == crate::providers::Error::Quota
+                        && dispatch.servers.permits_chat()
+                        && (dispatch.failure.is_none() || dispatch.quota_failure);
                     if dispatch.compact {
                         dispatch.terminal = Some(Outcome::Failed);
                     }
@@ -1367,9 +1634,15 @@ impl Host {
         }
         let current = state.chats[cid].agent.target.clone();
         state.tree.update_target(&current)?;
+        let collect = remove && state.expire_images(now());
         self.store.commit(state)?;
+        if collect {
+            let _ = self.store.state().images.collect(&self.home);
+        }
         if remove {
             self.runs.remove(id);
+            self.finish_handoff(&target)?;
+            self.recover_failed_exit(&target, true)?;
             self.schedule = true;
         } else {
             self.runs.get_mut(id).unwrap().target = current.clone();
@@ -1462,6 +1735,7 @@ impl Host {
         if let Some(last) = pending {
             self.update(last)?;
         }
+        self.recheck_failed_exits()?;
         self.timers()?;
         // A hint can arrive in its own frame, between usage and the next
         // delta. Advance the snapshot cursor only if no other event did.
@@ -1593,6 +1867,7 @@ fn terminal_fixture(outcome: Outcome) -> (State, Target, ProcessProof) {
     ] {
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: id.into(),
             role: role.into(),
@@ -1616,7 +1891,11 @@ fn session_recovery_only_records_a_failed_saved_thread_open() {
     assert!(!chat.agent.needs_session_recovery);
     chat.execution = Some(Dispatch::default());
     chat.note_session_failure(&Error::Protocol);
+    chat.note_session_failure(&Error::Oversize);
     assert!(!chat.agent.needs_session_recovery);
+    chat.note_session_failure(&Error::ResumeOversize);
+    assert!(chat.agent.needs_session_recovery);
+    chat.agent.needs_session_recovery = false;
     chat.note_session_failure(&Error::Resume);
     assert!(chat.agent.needs_session_recovery);
 }
@@ -1863,6 +2142,178 @@ fn message_details_survive_streaming_switches_and_legacy_history() {
 }
 
 #[cfg(test)]
+fn markdown_fixture(provider: &str) -> (Chat, markdown_images::Pending) {
+    let mut state = State::initial(&Lease {
+        root_id: "root".into(),
+        owner_id: "writer".into(),
+        epoch: 1,
+    });
+    let mut chat = state.chats.remove(MAIN).unwrap();
+    chat.execution = Some(Dispatch::default());
+    chat.agent.provider = provider.into();
+    chat.agent.target.execution_id = "run-1".into();
+    (chat, Default::default())
+}
+
+#[test]
+fn markdown_delivery_only_considers_the_current_answer() {
+    use AssistantText::*;
+    use Outcome::Completed;
+    let (mut chat, mut images) = markdown_fixture("codex");
+    images.record(
+        &mut chat,
+        DisplayOnly,
+        "progress",
+        "![sample](step.png)".into(),
+    );
+    images.record(&mut chat, Delta, "draft", "![pending](draft.png)".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Answer, "reply", "![result](answer.png)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("answer.png")]
+    );
+    let restored: Chat = serde_json::from_slice(&serde_json::to_vec(&chat).unwrap()).unwrap();
+    assert!(
+        markdown_images::Pending::default()
+            .completed(&restored, Completed)
+            .is_empty()
+    );
+    chat.agent.target.execution_id = "run-10".into();
+    assert!(images.completed(&chat, Completed).is_empty());
+
+    let (mut chat, mut images) = markdown_fixture("claude");
+    images.record(&mut chat, Delta, "block", "![draft](draft.png)".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "block", "![final](new.png)".into());
+    images.record(&mut chat, Final, "second", "![other](other.png)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        ["new.png", "other.png"].map(PathBuf::from)
+    );
+    chat.agent.messages.last_mut().unwrap().role = "user".into();
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("new.png")]
+    );
+    images.record(
+        &mut chat,
+        Final,
+        "block",
+        "x".repeat(256 * 1024) + "![big](too-big.png)",
+    );
+    assert!(images.completed(&chat, Completed).is_empty());
+
+    let (mut chat, mut images) = markdown_fixture("cursor");
+    images.record(
+        &mut chat,
+        Delta,
+        "stream",
+        "![progress](internal.jpg)\n".into(),
+    );
+    images.clear();
+    chat.record_tool("tool".into(), true, "![tool](tool.png)".into(), "sent");
+    chat.record_tool(
+        "tool".into(),
+        false,
+        "![tool](tool.png)".into(),
+        "completed",
+    );
+    images.record(&mut chat, Delta, "stream", "![output](".into());
+    images.record(&mut chat, Delta, "stream", "final.gif)".into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("final.gif")]
+    );
+    assert_eq!(
+        chat.agent
+            .messages
+            .iter()
+            .find(|m| m.id == "run-1:stream")
+            .unwrap()
+            .text,
+        "![progress](internal.jpg)\n![output](final.gif)"
+    );
+}
+
+#[test]
+fn unphased_codex_delivery_requires_terminal_position_and_success_without_answer_proof() {
+    use AssistantText::*;
+    use Outcome::*;
+    let (mut chat, mut images) = markdown_fixture("codex");
+    let source = chat.agent.target.clone();
+    chat.record()
+        .unwrap()
+        .accepted
+        .insert("notice".into(), source);
+    let link = "![plot](plot.png)";
+    images.record(&mut chat, Final, "first", link.into());
+    for interrupted in [Failed, Interrupted] {
+        assert!(images.completed(&chat, interrupted).is_empty());
+    }
+    images.record(&mut chat, DisplayOnly, "comment", link.into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-tool", link.into());
+    images.clear();
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-delta", link.into());
+    images.record(&mut chat, Delta, "draft", link.into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "before-text", link.into());
+    images.record(&mut chat, Final, "text", "Done".into());
+    assert!(images.completed(&chat, Completed).is_empty());
+    images.record(&mut chat, Final, "answer", link.into());
+    assert_eq!(
+        images.completed(&chat, Completed),
+        [PathBuf::from("plot.png")]
+    );
+    let run = chat.record().unwrap();
+    assert!(run.answered.is_empty());
+    assert!(run.accepted.contains_key("notice"));
+}
+
+#[test]
+fn a_non_live_replacement_keeps_display_text_but_revokes_its_delivery() {
+    use AssistantText::*;
+    let (mut chat, mut images) = markdown_fixture("claude");
+    images.record(&mut chat, Final, "one", "![live](new.png)".into());
+    images.record(&mut chat, DisplayOnly, "one", "![old](old.png)".into());
+    images.record(
+        &mut chat,
+        DisplayOnly,
+        "two",
+        "![replayed](other.png)".into(),
+    );
+    assert_eq!(chat.agent.messages.len(), 2);
+    assert_eq!(chat.agent.messages[0].id, "run-1:one");
+    assert_eq!(chat.agent.messages[0].text, "![old](old.png)");
+    assert!(images.completed(&chat, Outcome::Completed).is_empty());
+}
+
+#[test]
+fn large_image_data_stays_out_of_saved_assistant_text() {
+    let (mut chat, mut images) = markdown_fixture("cursor");
+    for text in [
+        "![example](data:image/".into(),
+        "png;base64,".to_owned() + &"a".repeat(80_000),
+        "b".repeat(20_000) + ")\n![kept](ok.png)",
+    ] {
+        images.record(&mut chat, AssistantText::Delta, "stream", text);
+    }
+    let saved = serde_json::to_vec(&chat).unwrap();
+    assert!(saved.len() < 20_000);
+    let restored: Chat = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        restored.agent.messages.last().unwrap().text,
+        "![example]([Large embedded image omitted])\n![kept](ok.png)"
+    );
+    assert_eq!(
+        images.completed(&chat, Outcome::Completed),
+        [PathBuf::from("ok.png")]
+    );
+}
+
+#[cfg(test)]
 #[test]
 fn tool_activity_updates_the_original_step_only() {
     let tmp = tempfile::TempDir::new().unwrap();
@@ -1896,6 +2347,7 @@ impl State {
         let message = chat.queue.active().unwrap().message.clone();
         chat.agent.messages.push(Message {
             timestamp_ms: None,
+            images: vec![],
             actual_model: None,
             id: message.id,
             role: "user".into(),
@@ -2063,3 +2515,6 @@ mod capacity_tests;
 
 #[cfg(test)]
 mod compact_tests;
+
+#[cfg(test)]
+mod exit_tests;

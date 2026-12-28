@@ -23,7 +23,7 @@ fn open(tmp: &TempDir) -> Host {
     host
 }
 
-fn fixture() -> (TempDir, Host, Target, Target, Target) {
+pub(super) fn fixture() -> (TempDir, Host, Target, Target, Target) {
     let tmp = TempDir::new().unwrap();
     let mut host = open(&tmp);
     let mut state = host.store.state().clone();
@@ -989,6 +989,8 @@ mod outcomes;
 
 mod records;
 
+mod session_pulls;
+
 mod sessions;
 
 #[test]
@@ -1088,3 +1090,5 @@ fn closed_coordinator_preserves_question_history_and_live_provider_decisions() {
     );
     assert_eq!(all(&mut host, &main).counts.approvals, 0);
 }
+
+mod search;

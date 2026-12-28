@@ -52,7 +52,7 @@ impl State {
 }
 
 impl Chat {
-    fn preference_revision(&self) -> u64 {
+    pub(super) fn preference_revision(&self) -> u64 {
         self.agent
             .preferences
             .as_ref()
@@ -61,7 +61,7 @@ impl Chat {
             })
     }
 
-    fn store_preferences(&mut self, choice: Preferences, pin_read_only: bool) {
+    pub(super) fn store_preferences(&mut self, choice: Preferences, pin_read_only: bool) {
         // Read only may just reflect the actor's role. Keep that distinction
         // for model saves, but honor a deliberate reselection.
         if pin_read_only || self.permission() != choice.permission {
@@ -410,7 +410,7 @@ impl State {
                 .is_some_and(|v| crate::providers::version::supported(&p.id, v))
     }
 
-    fn role_support(&self, p: &ProviderInfo) -> bool {
+    pub(super) fn role_support(&self, p: &ProviderInfo) -> bool {
         self.verified_catalog(p) && self.upgrades.blocked(&p.id).is_none()
     }
 
@@ -493,6 +493,7 @@ impl Host {
         state: &State,
         agent: &Agent,
         providers: &[ProviderInfo],
+        change: Option<&Command>,
     ) -> Result<(Vec<String>, bool), Fault> {
         let chat = &state.chats[&agent.target.conversation_id];
         let reduce_only = chat.permission() == FullAccess
@@ -500,8 +501,24 @@ impl Host {
             && !chat.queue.items().is_empty()
             && chat.account.is_some()
             && !(agent.provider == "cursor" && agent.target.session_id.is_some());
+        // A snapshot and the model picker use the same readiness gate. Access
+        // changes and provider switches still require an idle conversation.
+        let model_only = match change {
+            None => true,
+            Some(Command::SetModel { provider, .. }) => provider == &agent.provider,
+            Some(Command::SetPreferences {
+                provider,
+                permission,
+                pin_read_only: false,
+                permission_only: false,
+                ..
+            }) => provider == &agent.provider && *permission == chat.permission(),
+            _ => false,
+        };
         if reduce_only {
             self.reduction_ready(state, &agent.target)?;
+        } else if model_only {
+            self.model_ready(state, &agent.target)?;
         } else {
             self.lifecycle_ready(state, &agent.target)?;
         }
@@ -565,7 +582,7 @@ impl Host {
             {
                 agent.context_window = None;
             }
-            let access = self.preference_access(state, agent, &snapshot.providers);
+            let access = self.preference_access(state, agent, &snapshot.providers, None);
             let (providers, reduce_only) = access.as_ref().cloned().unwrap_or_default();
             let reason = access
                 .err()
@@ -599,7 +616,8 @@ impl Host {
         command: &Command,
     ) -> Result<(), Fault> {
         let agent = &state.chats[&target.conversation_id].agent;
-        let (allowed, reduce_only) = self.preference_access(state, agent, &self.provider_info())?;
+        let (allowed, reduce_only) =
+            self.preference_access(state, agent, &self.provider_info(), Some(command))?;
         let provider = match command {
             Command::SetModel { provider, .. } | Command::SetPreferences { provider, .. } => {
                 provider
@@ -795,7 +813,7 @@ fn resolution_preserves_a_saved_choice_and_fences_capability_drift() {
     assert!(agent.launch_preferences(&account, &defaults, None).is_err());
     agent.provider = "other".into();
     assert!(
-        host.preference_access(host.store.state(), &agent, &[])
+        host.preference_access(host.store.state(), &agent, &[], None)
             .is_err()
     );
 }

@@ -4,6 +4,7 @@ use super::*;
 mod outcomes;
 mod projection;
 mod records;
+mod search;
 mod tasks;
 use crate::coordinator::{Wake, key, same_assignment};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -465,7 +466,7 @@ fn timestamp_ms(ns: i128) -> Option<u64> {
     u64::try_from(ns / 1_000_000).ok()
 }
 
-fn fact_stamp_ns(fact: &Wake) -> Option<i128> {
+pub(super) fn fact_stamp_ns(fact: &Wake) -> Option<i128> {
     OffsetDateTime::parse(&fact.envelope.created_at, &Rfc3339)
         .ok()
         .map(|dt| dt.unix_timestamp_nanos())
@@ -704,6 +705,26 @@ impl Host {
     ) -> Result<Option<Reply>, Fault> {
         let state = self.store.state();
         match &req.command {
+            Command::SearchWorkspace {
+                query,
+                before,
+                limit,
+                selected,
+                ..
+            } => {
+                let page = state.search_workspace(
+                    target,
+                    &query.0,
+                    before.as_deref(),
+                    *limit,
+                    selected.as_ref(),
+                    self.store.cursor(),
+                )?;
+                Ok(Some(Reply::Settings {
+                    id: req.id.clone(),
+                    value: page,
+                }))
+            }
             Command::ReadDependencies {
                 project_id,
                 before,

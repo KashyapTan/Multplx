@@ -6,6 +6,9 @@ actor ChangesPeer: NativeHostTransport {
     private var generation: UInt64 = 1
     private var change: (@Sendable () async -> Void)?
     private(set) var reads = 0
+    private let pulls: [SessionPullRequest]
+
+    init(pulls: [SessionPullRequest] = []) { self.pulls = pulls }
 
     func replaceDuringRead(_ body: @escaping @Sendable () async -> Void) { change = body }
 
@@ -16,6 +19,7 @@ actor ChangesPeer: NativeHostTransport {
         case "hello", "snapshot":
             var native = AgentFixture.snapshot(generation: generation)
             native.agents[0].projectID = "shop"
+            native.sessionPullRequests = pulls
             let state = String(decoding: try JSONEncoder().encode(native), as: UTF8.self)
             return Data(#"{"v":1,"type":"snapshot","id":"\#(id)","snapshot":\#(state)}"#.utf8)
         case "read_changes":
@@ -84,13 +88,10 @@ actor ChangesPeer: NativeHostTransport {
         ]
         let links = GitWidgetMentions.links(agent: agent, evidence: evidence, site: try GitHubSite("github.com"))
         #expect(links.map(\.number) == [4,7])
-        let repo = try #require(GitHubRepository("github.com/team/docs"))
-        let account = GitHubAccount(registration: try GitHubRegistration(site: repo.site, client: "reader.demo"), id: 1)
-        let list = GitHubOpenPulls(account: account, repository: repo, items: [.init(id: links[0], title: "Title")],
-                                  more: false, observed: Date())
-        let otherHost = try #require(GitHubPull("https://other.ghe.com/team/docs/pull/4"))
-        #expect(GitWidgetMentions.outsideList(links + [otherHost], list: list) == [links[1], otherHost])
-        #expect(GitWidgetMentions.outsideList(links, list: nil) == links)
+        let server = try GitHubSite("code.example.test")
+        #expect(!GitPullRequestScope.isGitHub(server, confirmed: []))
+        #expect(GitPullRequestScope.isGitHub(server, confirmed: [server, try GitHubSite("github.com")]))
+        #expect(GitPullRequestScope.isGitHub(try GitHubSite("other.ghe.com"), confirmed: []))
     }
 
     @Test func patchLayoutBoundsGeneratedLinesAndLongRows() {
@@ -130,12 +131,14 @@ actor ChangesPeer: NativeHostTransport {
         for (width, height, collapsed) in [(130.0, 32.0, true), (148.0, 86.0, false), (340.0, 360.0, false)] {
             let size = CGSize(width: width, height: height)
             let context = WidgetContext(workspace: workspace, snapshot: portfolio, size: size, collapsed: collapsed, stale: false)
-            let view = HostedView(GitPullRequestsWidget(context: context).textSelection(.enabled), width: width, height: height)
+            let view = HostedView(GitPullRequestsWidget(context: context).textSelection(.enabled)
+                .environment(\.accessibilityEnabled, true), width: width, height: height)
             defer { view.close() }
             if collapsed {
-                try await view.wait(for: "collapsed project") { view.displayedText("Shop") != nil }
+                try await view.wait(for: "collapsed session PR count") { view.displayedText("0 PRs") != nil }
                 #expect(await peer.reads == 0)
             } else {
+                try await view.pressWidget("Show Git")
                 try await view.wait(for: "checkout") { view.displayedText("feature-branch") != nil }
             }
         }

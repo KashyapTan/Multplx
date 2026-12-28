@@ -133,7 +133,7 @@ pub(crate) fn registration_owner(request_id: &str) -> Option<&str> {
     (valid_uuid(id) && matches!(index.as_bytes(), [b'0'..=b'7'])).then_some(id)
 }
 
-fn child_directory(parent: &File, name: &str, create: bool) -> Result<File> {
+pub(crate) fn child_directory(parent: &File, name: &str, create: bool) -> Result<File> {
     if create {
         match mkdirat(parent, name, Mode::RWXU) {
             Ok(()) => parent.sync_all().map_err(|_| STORAGE)?,
@@ -163,7 +163,7 @@ fn directory(root: &Path) -> Result<File> {
     child_directory(&artifacts, "attachments", true)
 }
 
-fn private_file(file: &File) -> Result<std::fs::Metadata> {
+pub(crate) fn private_file(file: &File) -> Result<std::fs::Metadata> {
     let meta = file.metadata().map_err(|_| INVALID)?;
     if !meta.is_file()
         || meta.nlink() != 1
@@ -198,7 +198,7 @@ fn read(dir: &File, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn mime(data: &[u8]) -> &'static str {
+pub(crate) fn mime(data: &[u8]) -> &'static str {
     match data {
         [137, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
         [255, 216, 255, ..] => "image/jpeg",

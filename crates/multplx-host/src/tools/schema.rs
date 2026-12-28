@@ -76,6 +76,22 @@ fn registrations(role: &str) -> Vec<(Capability, Value)> {
             object(json!({}), &[]),
         ),
         tool(
+            Operation::Images,
+            "Return selected images in this assistant response. Use list to identify current-turn captures and accepted child results in order. For show, supply only the intended deliverables in display order, one id from list or one relative path to a new image in your writable starting directory per item. Leave navigation and verification images in tool activity.",
+            object(
+                json!({
+                    "action":{"type":"string","enum":["list","show"]},
+                    "offset":{"type":"integer","minimum":0,"maximum":65536,"description":"For list only, copy next_offset for the next page."},
+                    "images":{"type":"array","minItems":1,"maxItems":crate::media::MAX_IMAGES,
+                        "items":object(json!({
+                            "id":{"type":"string","minLength":64,"maxLength":64,"description":"Current image ID from list."},
+                            "path":{"type":"string","minLength":1,"maxLength":1024,"description":"Relative PNG, JPEG, WebP or GIF output path."}
+                        }), &[])}
+                }),
+                &["action"],
+            ),
+        ),
+        tool(
             Operation::Delegate,
             "Delegate a batch of managed standing assignments. Use unique task ids and approved projects only. Multplx provides a worktree for each project assignment. Never delegate worktree creation. Resolve prerequisites first or assign one child per decision to ask. Honor the user's choice of who asks each question. Omit provider and model. Use task_route for an explicit user choice. Otherwise use role defaults. A shared ref can cover multiple requested tasks in this batch only. Do not duplicate tasks in awaiting_model. Use mx_inspect for delegation_defaults.",
             object(

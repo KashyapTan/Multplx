@@ -3,7 +3,7 @@
 pub(super) mod lifecycle;
 
 use super::{
-    Budget, FRAME, INVALID, TICK, TOO_LARGE, Transport, UNAVAILABLE, catalog, pin, response,
+    Budget, FRAME, INVALID, Output, TICK, TOO_LARGE, Transport, UNAVAILABLE, catalog, pin,
 };
 use crate::owner::pipe::{Lines, nonblocking};
 use crate::{library::Server, protocol::SessionCredentials};
@@ -148,7 +148,7 @@ impl Transport for Session {
         self.initialized = true;
     }
 
-    fn exchange(&mut self, mut msg: Value, budget: &Budget) -> Result<Value, String> {
+    fn exchange(&mut self, mut msg: Value, budget: &Budget) -> Result<Output, String> {
         // Never reuse a JSON-RPC request ID on the same connection.
         if msg.get("id").is_some() {
             msg["id"] = self.next_id.into();
@@ -156,9 +156,11 @@ impl Transport for Session {
         }
         self.write(&msg, budget)?;
         let Some(id) = msg["id"].as_u64() else {
-            return Ok(Value::Null);
+            return Ok(Value::Null.into());
         };
-        let mut left = catalog::frame(&msg);
+        let frame = catalog::frame(&msg);
+        let mut left = frame;
+        let mut control = FRAME;
         loop {
             budget.check()?;
             let until = budget.until.min(Instant::now() + TICK);
@@ -173,7 +175,11 @@ impl Transport for Session {
                 continue;
             };
             left = left.checked_sub(line.len() + 1).ok_or(TOO_LARGE)?;
-            let packet = catalog::decode(&line)?;
+            let received = Output::decode(&line, id, frame)?;
+            let packet = &received.value;
+            if frame == super::output::CALL_FRAME && packet.get("method").is_some() {
+                control = control.checked_sub(line.len() + 1).ok_or(TOO_LARGE)?;
+            }
             if packet["jsonrpc"] == "2.0"
                 && packet["method"] == "ping"
                 && (packet["id"].is_string() || packet["id"].is_number())
@@ -182,7 +188,7 @@ impl Transport for Session {
                     &serde_json::json!({"jsonrpc":"2.0","id":packet["id"],"result":{}}),
                     budget,
                 )?;
-            } else if let Some(result) = response(packet, id)? {
+            } else if let Some(result) = received.response(id)? {
                 return Ok(result);
             }
         }

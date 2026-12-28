@@ -449,6 +449,7 @@ fn result_destinations_follow_the_settled_execution_and_never_guess_a_later_repl
         role: "assistant".into(),
         text: "Same response".into(),
         status: status.into(),
+        images: vec![],
         actual_model: None,
         attachments: vec![],
     };
@@ -470,6 +471,35 @@ fn result_destinations_follow_the_settled_execution_and_never_guess_a_later_repl
         Stage::Settled(Some(Outcome::Completed)),
         false,
     );
+    // An image alone is a destination for this verified result. An
+    // empty, unfinished or ambiguous row still cannot become a link.
+    for with_image in [false, true] {
+        let mut changed = state.clone();
+        let row = changed
+            .chat(&child)
+            .unwrap()
+            .agent
+            .messages
+            .last_mut()
+            .unwrap();
+        row.text.clear();
+        if with_image {
+            row.images.push(ChatImage {
+                id: "img_0123456789abcdef0123456789abcdef".into(),
+                mime: "image/png".into(),
+                size: 100,
+                sha256: "a".repeat(64),
+                saved: false,
+            });
+        }
+        host.store.commit(changed).unwrap();
+        assert_eq!(
+            find(&all(&mut host, &main), "result")
+                .final_message_id
+                .as_deref(),
+            with_image.then_some(message.id.as_str())
+        );
+    }
     for extra in [message.clone(), reply("unfinished", "sent")] {
         let mut ambiguous = state.clone();
         ambiguous.chat(&child).unwrap().agent.messages.push(extra);

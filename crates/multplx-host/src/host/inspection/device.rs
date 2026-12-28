@@ -330,10 +330,9 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn device_history_lifecycle_preserves_model_controls_and_compaction_until_switch() {
+    fn idle_session() -> (tempfile::TempDir, Host, Target) {
         use crate::owner::{ExitProof, ProcessProof};
-        let (_temp, mut host, mut target) = fixture();
+        let (temp, mut host, mut target) = fixture();
         host.connected = true;
         // An eligible idle session with a synthetic catalog and proved exit.
         let mut state = host.store.state().clone();
@@ -379,6 +378,152 @@ mod tests {
             },
         );
         host.store.commit(state).unwrap();
+        (temp, host, target)
+    }
+
+    fn image_session() -> (tempfile::TempDir, Host, Target, Vec<ChatImage>) {
+        let (temp, mut host, target) = idle_session();
+        let candidate = temp.path().join("inert-provider");
+        fs::write(&candidate, b"inert test data").unwrap();
+        host.registry.adopt("codex", &candidate).unwrap();
+        let mut state = host.store.state().clone();
+        let account = state.providers.get_mut("codex").unwrap();
+        account.digest = host.registry.digest("codex").unwrap();
+        account.models.push("next".into());
+        account.efforts.insert("next".into(), vec!["high".into()]);
+        let mut images = vec![];
+        for suffix in [1, 2] {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.push(suffix);
+            let payload = crate::media::ImagePayload::from_bytes(bytes, None).unwrap();
+            let image = payload.describe(&target);
+            state
+                .images
+                .store(
+                    &host.home,
+                    BTreeMap::from([(image.sha256.clone(), payload)]),
+                )
+                .unwrap();
+            images.push(image);
+        }
+        state.chat(&target).unwrap().agent.messages.push(Message {
+            timestamp_ms: Some(now()),
+            actual_model: None,
+            id: format!("{}:tool:images", target.execution_id),
+            role: "system".into(),
+            text: "Integration tool".into(),
+            status: "completed".into(),
+            attachments: vec![],
+            images: images.clone(),
+        });
+        host.store.commit(state).unwrap();
+        (temp, host, target, images)
+    }
+
+    #[test]
+    fn image_reads_preserve_model_and_effort_without_releasing_other_guards() {
+        let (_temp, mut host, target, images) = image_session();
+        let preferences = |host: &Host| host.snapshot().agents.remove(0).preferences.unwrap();
+        let before = preferences(&host);
+        assert!(before.editable, "{before:?}");
+        assert_eq!(before.providers, ["codex"]);
+        let change = Command::SetPreferences {
+            target: target.clone(),
+            provider: "codex".into(),
+            account: "cli:verified".into(),
+            model: "next".into(),
+            effort: Some("high".into()),
+            options: BTreeMap::new(),
+            permission: before.permission,
+            pin_read_only: false,
+            permission_only: false,
+            revision: before.revision,
+        };
+
+        // Hold both completions in the owner's inbox until after projection and save.
+        for image in images {
+            let req = Request {
+                v: VERSION,
+                id: image.id.clone(),
+                command: Command::ReadChatImage {
+                    target: target.clone(),
+                    image_id: image.id,
+                    offset: 0,
+                },
+            };
+            assert!(
+                matches!(host.handle(&req), Ok(Reply::Receipt { status, .. }) if status=="pending")
+            );
+        }
+        assert_eq!(host.readers.len(), 2);
+        assert_eq!(preferences(&host), before);
+        assert!(host.lifecycle_ready(host.store.state(), &target).is_err());
+        assert!(host.reduction_ready(host.store.state(), &target).is_err());
+        assert!(host.require_update_drain().is_err());
+        let mut access = change.clone();
+        if let Command::SetPreferences { permission, .. } = &mut access {
+            *permission = FileAccess::ReadOnly;
+        }
+        let mut state = host.store.state().clone();
+        assert!(matches!(
+            host.save_preferences(&mut state, &target, &access),
+            Err(Fault("blocked", _))
+        ));
+
+        let blocked = |host: &Host| {
+            assert!(!preferences(host).editable);
+            let mut state = host.store.state().clone();
+            assert!(host.save_preferences(&mut state, &target, &change).is_err());
+        };
+        host.readers.insert("other".into(), target.clone());
+        blocked(&host);
+        host.read_classes.insert("other".into(), ReadClass::Access);
+        blocked(&host);
+        host.readers.remove("other");
+        host.read_classes.remove("other");
+        for status in ["pending", "uncertain", "completed"] {
+            let mut state = host.store.state().clone();
+            state.chat(&target).unwrap().agent.messages[0].status = status.into();
+            host.store.commit(state).unwrap();
+            if status != "completed" {
+                blocked(&host);
+            }
+        }
+
+        let mut state = host.store.state().clone();
+        host.save_preferences(&mut state, &target, &change)
+            .map_err(|e| e.1)
+            .unwrap();
+        host.store.commit(state).unwrap();
+        let after = preferences(&host);
+        assert_eq!(after.model.as_deref(), Some("next"));
+        assert_eq!(after.effort.as_deref(), Some("high"));
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.permission, before.permission);
+        let state = host.store.state();
+        let chat = &state.chats[MAIN];
+        let defaults = settings::Selection::default();
+        let choice = chat
+            .agent
+            .launch_preferences(&state.providers["codex"], &defaults, None)
+            .unwrap();
+        assert_eq!(
+            (choice.0.as_str(), choice.1.as_deref()),
+            ("next", Some("high"))
+        );
+        let cursor = host.store.cursor();
+        for _ in 0..2 {
+            finish(&mut host);
+            assert!(matches!(host.results.pop(), Some(Reply::ChatImage { .. })));
+            assert_eq!(host.store.cursor(), cursor);
+            assert_eq!(preferences(&host), after);
+        }
+        assert!(host.lifecycle_ready(host.store.state(), &target).is_ok());
+    }
+
+    #[test]
+    fn device_history_lifecycle_preserves_model_controls_and_compaction_until_switch() {
+        let (_temp, mut host, target) = idle_session();
         let preferences = |host: &Host| {
             let mut snapshot = host.snapshot();
             let p = snapshot

@@ -10,10 +10,23 @@ fn update(body: Value) -> Input {
 
 #[test]
 fn full_access_retains_one_shot_native_and_plugin_consent_across_resume() {
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "implementer",
+        "reviewer",
+    ] {
+        native_consent(role);
+    }
+}
+
+fn native_consent(role: &str) {
     for plugin in [None, Some("sample-plugin")] {
         let config = Config {
             full_access: true,
-            role: "researcher".into(),
+            role: role.into(),
             ..config()
         };
         for resume in [false, true] {

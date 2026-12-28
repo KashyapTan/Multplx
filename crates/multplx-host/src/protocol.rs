@@ -77,6 +77,17 @@ pub enum Command {
         target: Target,
         before: String,
     },
+    /// App-only, ephemeral lookup. Never give a result the authority of a target.
+    SearchWorkspace {
+        target: Target,
+        query: PersonalText,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default = "events::default_page_size")]
+        limit: u16,
+        #[serde(default)]
+        selected: Option<SearchSelection>,
+    },
     /// Request.id is also the stable client message ID.
     Send {
         target: Target,
@@ -164,6 +175,16 @@ pub enum Command {
     },
     Cancel {
         target: Target,
+    },
+    /// App-only reads resolve an existing row in the selected conversation.
+    ReadChatImage {
+        target: Target,
+        image_id: String,
+        offset: u64,
+    },
+    SaveChatImage {
+        target: Target,
+        image_id: String,
     },
     AddAttachment {
         target: Target,
@@ -327,6 +348,26 @@ pub enum Command {
         target: Target,
         provider: String,
         model: String,
+    },
+    /// The user's confirmation applies to this source execution and exactly
+    /// one verified destination. File permissions cannot be changed here.
+    Handoff {
+        target: Target,
+        revision: u64,
+        provider: String,
+        account: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        options: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    ReadSessionPullRequests {
+        target: Target,
+        revision: String,
+        offset: usize,
     },
     ReadDependencies {
         target: Target,
@@ -743,6 +784,7 @@ impl Command {
             Self::CreateWorkspaceSession { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
+            | Self::SearchWorkspace { target, .. }
             | Self::Send { target, .. }
             | Self::InspectSend { target, .. }
             | Self::InspectEdit { target, .. }
@@ -764,6 +806,8 @@ impl Command {
             | Self::Cleanup { target }
             | Self::Retire { target }
             | Self::Cancel { target }
+            | Self::ReadChatImage { target, .. }
+            | Self::SaveChatImage { target, .. }
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
             | Self::SyncProvider { target, .. }
@@ -790,6 +834,8 @@ impl Command {
             | Self::Settings { target, .. }
             | Self::SetPreferences { target, .. }
             | Self::SetModel { target, .. }
+            | Self::Handoff { target, .. }
+            | Self::ReadSessionPullRequests { target, .. }
             | Self::ReadDependencies { target, .. }
             | Self::ReadDecisions { target, .. }
             | Self::ReadEvents { target, .. }
@@ -887,6 +933,14 @@ pub enum Reply {
         id: String,
         changes: Box<crate::projects::changes::Changes>,
     },
+    ChatImage {
+        id: String,
+        image_id: String,
+        offset: u64,
+        data: String,
+        size: u64,
+        sha256: String,
+    },
     Artifact {
         id: String,
         evidence_id: String,
@@ -909,6 +963,7 @@ impl std::fmt::Debug for Reply {
             Self::Event { .. } => "Event",
             Self::Receipt { .. } => "Receipt",
             Self::Error { .. } => "Error",
+            Self::ChatImage { .. } => "ChatImage",
             Self::Artifact { .. } => "Artifact",
             Self::Changes { .. } => "Changes",
         })
@@ -977,6 +1032,14 @@ pub struct WorkspaceSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPullRequest {
+    pub url: String,
+    pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Absent on legacy frames. App snapshots advertise even an explicit opt-out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -997,6 +1060,12 @@ pub struct Snapshot {
     pub native_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_pull_requests: Vec<SessionPullRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_pull_request_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_pull_request_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_requests: Vec<ModelRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1068,9 +1137,12 @@ pub struct Preferences {
 #[serde(rename_all = "snake_case")]
 pub enum TurnVerification {
     AwaitingExit,
-    /// A matching local exit was recorded after an interrupt. The outcome
+    /// A matching local exit followed an interrupt or failure. The outcome
     /// remains unknown. The host still has to prove absence on confirmation.
     ExitedUnconfirmed,
+    /// The provider exited after submission but before acknowledging a turn.
+    /// Only explicit reconciliation can retire this local reservation.
+    ExitedBeforeAck,
     Unverified,
     OwnerLost,
 }
@@ -1109,6 +1181,9 @@ impl std::fmt::Debug for PromptSuggestion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    /// Saved originals remain discoverable when transcript rows are clipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_images: Vec<ChatImage>,
     /// Ephemeral, populated only on the client-facing snapshot clone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestion: Option<PromptSuggestion>,
@@ -1164,6 +1239,17 @@ pub struct Agent {
     pub follow_up_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_compact: bool,
+    /// App-only projections. A fresh check at confirmation owns authority.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_handoff: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_pending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff_account_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1223,8 +1309,21 @@ pub struct QueueItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatImage {
+    pub id: String,
+    pub mime: String,
+    pub size: u64,
+    pub sha256: String,
+    pub saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
+    /// Host-issued references only. Assistant rows carry explicit outputs.
+    /// System tool rows keep intermediate captures inside their activity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
     /// Time this row first entered the conversation, in Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<u64>,
@@ -1496,6 +1595,31 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::SearchWorkspace {
+                target,
+                query,
+                before,
+                limit,
+                selected,
+            } => {
+                if !target.is_main()
+                    || !(1..=40).contains(limit)
+                    || query.0.trim().is_empty()
+                    || query.0.len() > 256
+                    || query.0.chars().any(char::is_control)
+                    || (before.is_some() && selected.is_some())
+                {
+                    return Err("Choose a workspace and enter a short search phrase.".into());
+                }
+                if let Some(token) = before {
+                    identifier(token)?;
+                }
+                if let Some(pin) = selected {
+                    identifier(&pin.id)?;
+                    identifier(&pin.conversation_id)?;
+                    identifier(&pin.source_id)?;
+                }
+            }
             Command::ReadWorkspaceSessions { target, before } => {
                 if !target.is_main() {
                     return Err("history requires the main conversation".into());
@@ -1522,6 +1646,14 @@ impl Request {
                 {
                     identifier(workspace_session_id)?;
                 }
+            }
+            Command::ReadSessionPullRequests {
+                target, revision, ..
+            } => {
+                if !target.is_main() {
+                    return Err("session pull requests require the main conversation".into());
+                }
+                identifier(revision)?;
             }
             Command::ReadDependencies {
                 before,
@@ -1650,8 +1782,37 @@ impl Request {
                     identifier(version)?;
                 }
             }
+            Command::ReadChatImage { image_id, .. } | Command::SaveChatImage { image_id, .. } => {
+                if !crate::media::valid_id(image_id) {
+                    return Err("Invalid chat image reference.".into());
+                }
+            }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
+            Command::Handoff {
+                target,
+                provider,
+                account,
+                model,
+                effort,
+                options,
+                note,
+                ..
+            } => {
+                if target.is_main() {
+                    return Err("Only a delegated assignment can be handed off.".into());
+                }
+                if let Some(text) = note {
+                    nonempty(text)?;
+                    if text.len() > 4096
+                        || text.contains('\0')
+                        || crate::library::skills::sensitive(text)
+                    {
+                        return Err("Use a brief direction without credentials.".into());
+                    }
+                }
+                validate_selection(provider, account, model, effort, options)?;
+            }
             Command::SetPreferences {
                 provider,
                 account,
@@ -1662,19 +1823,10 @@ impl Request {
                 options,
                 ..
             } => {
-                if options.len() > 128 {
-                    return Err("Too many model options".into());
-                }
-                for (key, value) in options {
-                    identifier(key)?;
-                    identifier(value)?;
-                }
                 if *pin_read_only && *permission != FileAccess::ReadOnly {
                     return Err("pin_read_only requires read_only permission".into());
                 }
-                for id in [provider, account, model].into_iter().chain(effort) {
-                    identifier(id)?;
-                }
+                validate_selection(provider, account, model, effort, options)?;
             }
             Command::SetCommitIdentity {
                 target,
@@ -2033,6 +2185,29 @@ fn absolute_path(value: &str) -> Result<(), String> {
 fn nonempty(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("empty text".into());
+    }
+    Ok(())
+}
+
+fn validate_selection(
+    provider: &str,
+    account: &str,
+    model: &str,
+    effort: &Option<String>,
+    options: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if options.len() > 128 {
+        return Err("Too many model options".into());
+    }
+    for (key, value) in options {
+        identifier(key)?;
+        identifier(value)?;
+    }
+    for id in [provider, account, model]
+        .into_iter()
+        .chain(effort.as_deref())
+    {
+        identifier(id)?;
     }
     Ok(())
 }

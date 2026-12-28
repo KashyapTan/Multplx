@@ -40,7 +40,8 @@ private actor ProjectReviewPeer: NativeHostTransport {
                 "service": "foreground", "read_only": false, "agents": [
                     ["target": target, "name": "Worker", "role": "implementer", "project_id": "p",
                      "state": mode == .retired ? "retired" : "idle", "archived": mode == .retired, "provider": "codex"] as [String: Any],
-                    ["target": root, "name": "Root", "role": "orchestrator", "state": "idle", "provider": "codex"]
+                    ["target": root, "name": "Root", "role": "orchestrator", "state": "idle", "provider": "codex",
+                     "project_id": "p"]
                 ]
             ]
             return try frame("snapshot", ["snapshot": snapshot])
@@ -80,6 +81,52 @@ private actor ProjectReviewPeer: NativeHostTransport {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         return ProjectReviewPeer(directory: folder.path)
+    }
+
+    @Test func filePreviewUsesTheSelectedWorktreeOrAgentScratchDirectoryOnly() async throws {
+        let peer = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = NativeHostStore(home: folder.appending(path: "Workspace"), transport: peer)
+        await host.refresh()
+        let worker = try #require(host.snapshot?.agents.first?.target)
+        let main = try #require(host.snapshot?.main?.target)
+        let previews = FilePreviewNavigation()
+        previews.open(href: "docs/My%20Plan.md#L17", agent: worker)
+        let page = try #require(previews.current)
+        #expect(page.request.path == nil)
+        await previews.resolve(page, host: host)
+        #expect(previews.current?.request.path == folder.path + "/docs/My Plan.md")
+        #expect(previews.current?.request.line == 17)
+        let document = try #require(previews.current?.request)
+        #expect(document.verifiedCheckout == folder.path)
+        previews.open(href: "more.txt", from: document)
+        #expect(previews.current?.request.verifiedCheckout == folder.path)
+        #expect(previews.current?.request.path == folder.path + "/docs/more.txt")
+        #expect(await peer.actions == ["read_work"])
+
+        previews.close()
+        previews.open(href: "./notes.txt", agent: main)
+        let scratch = try #require(previews.current)
+        await previews.resolve(scratch, host: host)
+        let base = FilePreviewRequest.scratchDirectory(for: main, home: host.home)
+        #expect(previews.current?.request.path == base + "/notes.txt")
+        #expect(await peer.actions == ["read_work"])
+
+        await peer.respond(.invalidPath)
+        previews.close()
+        previews.open(href: "report.md", agent: worker)
+        let invalid = try #require(previews.current)
+        await previews.resolve(invalid, host: host)
+        let failure = try #require(previews.current)
+        #expect(failure.failed && failure.request.needsBaseDirectory)
+        #expect(await peer.actions == ["read_work", "read_work"])
+        await peer.respond(.normal)
+        previews.retry(failure)
+        let retry = try #require(previews.current)
+        #expect(retry.id != failure.id)
+        await previews.resolve(retry, host: host)
+        #expect(previews.current?.request.path == folder.path + "/report.md")
+        #expect(await peer.actions == ["read_work", "read_work", "read_work"])
     }
 
     @Test func exposesOnlyVerifiedWorkAndReviewsWithoutDeleting() async throws {

@@ -11,12 +11,13 @@ struct AgentWorkspace: View {
     let close: () -> Void
     @Binding var tab: AgentWorkspaceTab
     let resumeVisit: ResumePointsVisit?
+    var searchDetail: WorkspaceSearchDetail? = nil
+    @State private var dismissedSearchDetail = false
 
     @Environment(NativeHostStore.self) private var host
     @EnvironmentObject private var controller: ChatController
     @State private var optionsOpen = false
     @State private var gallery = false
-    @State private var artifact: PortfolioArtifact?
     @State private var restartEvents = false
     @State private var recoveredPage: Recovery?
 
@@ -35,6 +36,12 @@ struct AgentWorkspace: View {
     private var current: Bool { scope.matches(host.snapshot) && host.home.path == scope.snapshot.home }
     private var writable: Bool { current && !scope.readOnly && host.hasLiveSnapshot }
     private var canControl: Bool { writable && scope.canControlConversation(in: host.snapshot) }
+    private var displayedSource: WorkspaceSearchDetail? {
+        guard let searchDetail, !dismissedSearchDetail, tab == searchDetail.tab, current,
+              searchDetail.target.belongsToAssignment(scope.target) else { return nil }
+        return searchDetail
+    }
+
     private var editing: Bool {
         guard tab == .transcript, canControl else { return false }
         let drafts = controller.drafts.drafts(for: scope.target)
@@ -42,9 +49,13 @@ struct AgentWorkspace: View {
     }
 
     var body: some View {
+        let source = displayedSource
+        // A clipped message occupies the Chat tab but is a read-only record.
+        let allowsHandoff = source == nil && !scope.node.isRoot && !scope.readOnly && !scope.changed
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
-                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close) {
+                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
+                                    handoff: allowsHandoff ? AgentHandoff(agent) : nil) {
                 options
             }
             Divider()
@@ -65,7 +76,9 @@ struct AgentWorkspace: View {
             } else if !writable {
                 notice("Read only. Check the assignment and workspace connection to make changes.")
             }
-            if tab == .transcript {
+            if let source {
+                WorkspaceSearchSource(detail: source) { dismissedSearchDetail = true }
+            } else if tab == .transcript {
                 transcript
             } else {
                 AstraScrollView(gutter: .reserved) {
@@ -100,7 +113,6 @@ struct AgentWorkspace: View {
                                     message: resumeVisit.message, date: Date())
             workspace.resumePoints.record(point, defaults: workspace.widgetDefaults)
         }
-        .sheet(item: $artifact) { ArtifactReader(artifact: $0, store: workspace.store) }
     }
 
     // Recover once per interrupted cursor and visit. A page still catching
@@ -168,10 +180,11 @@ struct AgentWorkspace: View {
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if agent.historyTruncated { EarlierMessagesNotice() }
-                    ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title)
+                    ChatMessageRows(messages: ChatTranscript.rows(for: agent), assistant: scope.node.title,
+                                    lazyHistorySpacing: 18) { _ in EmptyView() }
                 }.chatConversationColumn().padding(.vertical, 22)
             }
-            .chatMessageSurface().chatAppearance()
+            .chatMessageSurface().chatAppearance().filePreviewLinks(for: scope.target)
         }
     }
 
@@ -189,7 +202,9 @@ struct AgentWorkspace: View {
             AgentWorkspaceTask(workspace: workspace, scope: scope, task: task, progress: progress, writable: writable,
                                openTask: openTask)
         case .files:
-            AgentWorkspaceFiles(scope: scope, writable: writable, open: { artifact = $0 })
+            AgentWorkspaceFiles(scope: scope, writable: writable) {
+                workspace.filePreviews.open(FilePreviewRequest(artifact: $0))
+            }
         case .timeline:
             AgentTimelineFeed(scope: scope, feed: feed)
         case .transcript: EmptyView()

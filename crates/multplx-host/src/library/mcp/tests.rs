@@ -1,5 +1,6 @@
 mod catalog;
 mod legacy;
+mod results;
 mod validation;
 
 use super::*;
@@ -8,6 +9,17 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+
+fn tool_result(result: Output, secrets: &[&String]) -> Result<Output, String> {
+    output::tool_result(
+        result,
+        secrets,
+        &Budget {
+            until: Instant::now() + Duration::from_secs(30),
+            cancelled: &|| false,
+        },
+    )
+}
 
 const PEER: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
@@ -88,6 +100,9 @@ for line in sys.stdin:
         if '--lost' in sys.argv:
             sys.exit(0)
         word = req['params']['arguments']['word']
+        if (folder / 'output.json').exists():
+            reply(json.loads((folder / 'output.json').read_text()))
+            continue
         if word == 'echo-credential':
             word = os.environ['API_KEY']
         reply(dict(content=[dict(type='text',text=word)],
@@ -138,6 +153,7 @@ fn run_test(
         &|| false,
         &|| Ok(()),
     )
+    .map(|output| output.value)
 }
 
 #[test]

@@ -31,6 +31,16 @@ struct OrbitPress {
     }
 }
 
+extension GraphNode {
+    // A timer can project "busy" without a provider turn. Conversely, a
+    // turn can stay bound while awaiting an answer, approval or safe exit.
+    var workingInOrbit: Bool {
+        guard !isRoot, !isHistorical, !graphHidden, let task, task.observationQuality == "current",
+              let agent = task.nativeAgent, agent.state == "busy", agent.hasActiveTurn else { return false }
+        return task.boardStatus == .working
+    }
+}
+
 final class OrbitSurface: NSView {
     typealias Point = OrbitScene.Point
     private(set) var camera = OrbitCamera()
@@ -48,6 +58,7 @@ final class OrbitSurface: NSView {
         let question: Bool
     }
     private var nodeAppearances: [Appearance] = []
+    private var lightStarts: [String: Double] = [:]
     var inspectedIndex: Int? {
         guard !suspended else { return nil }
         return hover ?? selected.flatMap { scene?.indices[$0] }
@@ -107,18 +118,23 @@ final class OrbitSurface: NSView {
 
     func update(model: GraphModel, scene: OrbitScene, paused: Bool, reduced: Bool,
                 focus: GraphFocusRequest?, resetSequence: Int, working: Bool = false, dark: Bool = true,
-                increasedContrast: Bool = false) {
+                increasedContrast: Bool = false, live: Bool = false) {
         let working = working && scene.bodies.first?.id == GraphModel.rootID
         // Keep hit targets current even when only a transcript changed.
         // Rebuilding accessibility children on every token interrupts focus.
+        var starts: [String: Double] = [:]
         let next = scene.bodies.compactMap { body -> Appearance? in
             guard let node = model.byID[body.id] else { return nil }
+            if live && !reduced && node.workingInOrbit {
+                starts[node.id] = lightStarts[node.id] ?? clock.time
+            }
             return Appearance(identity: OrbitPress.Identity(node), parent: body.parent,
                               title: node.title, subtitle: node.subtitle, status: node.statusLabel,
                               index: model.orbitIndex(for: node.id),
                               question: node.attention.contains { $0.kind == .question })
         }
-        if next == nodeAppearances, working == turn.working, paused == suspended, reduced == reduceMotion, dark == self.dark,
+        if next == nodeAppearances, starts == lightStarts, working == turn.working,
+           paused == suspended, reduced == reduceMotion, dark == self.dark,
            increasedContrast == self.increasedContrast, focus == lastFocus, resetSequence == self.resetSequence {
             self.model = model
             return
@@ -133,6 +149,7 @@ final class OrbitSurface: NSView {
         self.dark = dark
         self.increasedContrast = increasedContrast
         nodeAppearances = next
+        lightStarts = starts
         if let id = selected, self.model?.byID[id]?.hostAgent?.target != model.byID[id]?.hostAgent?.target {
             selected = nil
         }
@@ -310,7 +327,11 @@ final class OrbitSurface: NSView {
     }
 
     var wantsMotion: Bool {
-        !suspended && !reduceMotion && !inspecting && points.count > 1
+        guard !suspended, !reduceMotion, !inspecting else { return false }
+        if points.count > 1 { return true }
+        // A focused branch can consist solely of its working coordinator.
+        guard !lightStarts.isEmpty, let point = points.first else { return false }
+        return point.center.square(point.radius * 1.26).intersects(visibleRect)
     }
 
     private var visibleRoot: OrbitScene.Projection? {
@@ -378,7 +399,7 @@ final class OrbitSurface: NSView {
         if !wantsMotion { clock.pause() }
         guard wantsMotion || busy else { pauseClock(); return }
         let display = link ?? displayLink(target: self, selector: #selector(tick(_:)))
-        let fps = Self.preferredRate(conservingPower: conservingPower, workersMoving: wantsMotion)
+        let fps = Self.preferredRate(conservingPower: conservingPower, workersMoving: wantsMotion && points.count > 1)
         if display.preferredFrameRateRange.preferred != fps {
             display.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: fps, preferred: fps)
         }
@@ -557,12 +578,16 @@ final class OrbitSurface: NSView {
         let focus = inspectedIndex
         OrbitPainter.links(context, scene: scene, points: points, focus: focus, dark: dark,
                            increasedContrast: increasedContrast)
+        let lighting = !lightStarts.isEmpty && active
         for i in points.indices.sorted(by: { points[$0].z < points[$1].z }) {
             guard Self.spriteBounds(points[i], center: i == 0).intersects(dirtyRect) else { continue }
-            let index = indices[scene.bodies[i].id] ?? -1
+            let id = scene.bodies[i].id
+            let index = indices[id] ?? -1
+            let lightTime = lighting ? lightStarts[id].map { clock.time - $0 } : nil
             OrbitPainter.sprite(context, point: points[i], index: index, camera: camera,
                                 highlighted: i == focus, question: badges.contains(i), refinement: detail,
-                                turn: index == 0 ? turnFrame : nil, dark: dark, staticTurn: staticTurn)
+                                turn: index == 0 ? turnFrame : nil, dark: dark, staticTurn: staticTurn,
+                                lightTime: lightTime)
         }
         if !suspended, let angle = Self.upcomingAngle(camera, from: lastDrawnYaw, count: points.count - 1) {
             prepareMiniatures(angle, scene: scene, transform: context.ctm, start: start)

@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-/// Render only the UTF-8 content already obtained from the artifact catalog.
+/// Render only the UTF-8 content provided by the offline viewer.
 /// An ephemeral in-memory origin serves exactly one document. Its response
 /// applies the sandbox before any embedded resources can be requested.
 struct ArtifactHTML: NSViewRepresentable {
@@ -20,6 +20,7 @@ struct ArtifactHTML: NSViewRepresentable {
         let view = Preview(frame: .zero, configuration: configuration)
         view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         return view
     }
 
@@ -33,12 +34,21 @@ struct ArtifactHTML: NSViewRepresentable {
         coordinator.navigation = view.load(URLRequest(url: url))
     }
 
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.navigation = nil
+        coordinator.address = nil
+        coordinator.source = nil
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.stopLoading()
+    }
+
     private final class Preview: WKWebView {
         // Link menus can dispatch outside WebKit's navigation delegate.
         override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) { menu.removeAllItems() }
     }
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler {
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler, WKUIDelegate {
         var address: URL?
         var onFailure: () -> Void
         var source: String?
@@ -53,6 +63,11 @@ struct ArtifactHTML: NSViewRepresentable {
             return .allow
         }
 
+        // A local document must never present a file picker, even when a
+        // form in the page is clicked. The scheme exposes no filesystem URL.
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo) async -> [URL]? { nil }
+
         func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
             guard let source, let address, urlSchemeTask.request.url == address,
                   let response = HTTPURLResponse(url: address, statusCode: 200, httpVersion: nil, headerFields: [
@@ -60,6 +75,8 @@ struct ArtifactHTML: NSViewRepresentable {
                       "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
                           + "img-src data:; base-uri 'none'; form-action 'none'",
                       "X-DNS-Prefetch-Control": "off",
+                      "Referrer-Policy": "no-referrer",
+                      "X-Content-Type-Options": "nosniff",
                       "Cache-Control": "no-store"
                   ]) else {
                 urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
@@ -72,6 +89,32 @@ struct ArtifactHTML: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+        // A script-only app can finish loading successfully with nothing to
+        // display. Check the rendered pixels without injecting any script or
+        // inspecting the DOM. Never discard a newer document's preview.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard navigation === self.navigation,
+                  source?.localizedCaseInsensitiveContains("<script") == true else { return }
+            let configuration = WKSnapshotConfiguration()
+            configuration.snapshotWidth = 160
+            webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+                guard let self, navigation === self.navigation, let image,
+                      let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      Self.isBlank(bitmap) else { return }
+                self.onFailure()
+            }
+        }
+
+        private static func isBlank(_ image: CGImage) -> Bool {
+            guard let context = CGContext(data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 640,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = context.data else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 160, height: 100))
+            let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt32.self), count: 160 * 100)
+            return pixels.allSatisfy { $0 == pixels[0] }
+        }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             if navigation === self.navigation { onFailure() }

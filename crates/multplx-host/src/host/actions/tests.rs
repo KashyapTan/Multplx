@@ -544,6 +544,8 @@ fn recent_outcomes_are_explicit_only_and_never_promote_unsettled_evidence() {
     assert!(host.store.state().chats[MAIN].queue.items().is_empty());
 }
 
+#[path = "tests/images.rs"]
+mod images;
 #[path = "tests/reports.rs"]
 mod reports;
 #[path = "tests/review.rs"]

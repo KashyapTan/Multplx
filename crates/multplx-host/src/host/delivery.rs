@@ -12,6 +12,7 @@ impl Chat {
     ) -> Message {
         Message {
             timestamp_ms,
+            images: vec![],
             actual_model: None,
             id: message.id.clone(),
             role: if self.routed.contains(&message.id) {

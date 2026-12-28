@@ -308,7 +308,7 @@ enum ChatClickDiagnostics {
     @MainActor private static var counts = [String: Int]()
     @MainActor private static var pending = false
 
-    // Consume every UI-test chat link without launching another app.
+    // Consume UI-test web links without launching another app.
     // Record only the expected loopback click, never the URL itself.
     @MainActor static func recordLink(_ url: URL) {
         guard let value = ProcessInfo.processInfo.environment["MX_UI_TEST_LINK_PORT"],

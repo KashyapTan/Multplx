@@ -76,6 +76,18 @@ extension GitHubAPI {
         let number: Int
         let draft, merged: Bool
         let base, head: Branch
+        let user: GitHubUser?
+        let body: String?
+        let additions, deletions, changedFiles, commits: Int?
+
+        func summary(_ pull: GitHubPull) -> GitHubPullSummary {
+            let status: GitHubPullState = merged ? .merged : state == "closed" ? .closed : .open
+            return GitHubPullSummary(pull: pull, state: status, title: String(title.prefix(512)),
+                                     author: user?.login ?? "Unknown", source: head.ref, destination: base.ref,
+                                     updated: updatedAt, sha: head.sha, draft: draft && status == .open,
+                                     additions: additions, deletions: deletions, changedFiles: changedFiles,
+                                     commits: commits, observed: Date())
+        }
     }
     private struct Checks: Decodable {
         struct Run: Decodable {
@@ -89,22 +101,24 @@ extension GitHubAPI {
         let sha: String
         let statuses: [Status]
     }
-    private struct Review: Decodable {
+    struct Review: Decodable {
         let user: GitHubUser?
         let state: String
-        let commitId: String?
+        let commitId, body, submittedAt: String?
+        let id: UInt64?
     }
 
     private func metadata(_ pull: GitHubPull, _ token: String?) async throws -> Metadata {
         let (pr, _): (Metadata, Bool) = try await get(.pull(pull), token: token)
         guard pr.number == pull.number, pr.base.repo?.fullName.lowercased() == pull.repo,
               ["open", "closed"].contains(pr.state),
+              [pr.additions, pr.deletions, pr.changedFiles, pr.commits].allSatisfy({ ($0 ?? 0) >= 0 }),
               pr.head.sha.range(of: "^[a-f0-9]{40}$", options: .regularExpression) != nil else { throw GitHubError.invalid }
         return pr
     }
 
-    private func collect<Item>(_ label: String, warnings: inout [String],
-                               page: (Int) async throws -> ([Item], Bool)) async throws -> [Item] {
+    func collect<Item>(_ label: String, warnings: inout [String], partial: Bool = false,
+                       page: (Int) async throws -> ([Item], Bool)) async throws -> [Item] {
         var list: [Item] = []
         for index in 1...3 {
             do {
@@ -115,44 +129,85 @@ extension GitHubAPI {
             } catch GitHubError.missing {
                 warnings.append("\(label) unavailable or private")
                 break
+            } catch let failure as GitHubError where partial && [.invalid, .denied, .offline].contains(failure) {
+                warnings.append("\(label) unavailable. \(failure.localizedDescription)")
+                break
             }
         }
         return list
     }
 
-    func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String?) async throws -> GitHubSnapshot {
-        guard let repository = GitHubRepository("\(pull.site.host)/\(pull.repo)") else {
-            throw GitHubError.configuration
-        }
+    private func verifyRepository(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String?) async throws {
+        let repository = GitHubRepository(pull: pull)
         let verified = try await verify(token, expected: account, repository: repository)
         guard verified == identity else { throw GitHubError.signIn }
+    }
+
+    /// Amortize the identity and installation checks over a small batch from
+    /// exactly one approved repository. A missing PR must not hide its peers.
+    func summaries(_ pulls: [GitHubPull], account: GitHubAccount, identity: Identity,
+                   token: String?) async throws -> [GitHubPull: Result<GitHubPullSummary, GitHubError>] {
+        guard let first = pulls.first, pulls.count <= Self.summaryLimit,
+              pulls.allSatisfy({ $0.site == first.site && $0.repo == first.repo }) else {
+            throw GitHubError.configuration
+        }
+        try await verifyRepository(first, account: account, identity: identity, token: token)
+        var results: [GitHubPull: Result<GitHubPullSummary, GitHubError>] = [:]
+        for pull in pulls {
+            do {
+                results[pull] = .success(try await metadata(pull, token).summary(pull))
+            } catch let issue as GitHubError where [.missing, .denied, .invalid].contains(issue) {
+                results[pull] = .failure(issue)
+            }
+        }
+        try await checkCLI(account, identity: identity)
+        return results
+    }
+
+    static let summaryLimit = 8
+
+    func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String?) async throws -> GitHubSnapshot {
+        try await details(pull, account: account, identity: identity, token: token, viewer: false).snapshot
+    }
+
+    func details(_ pull: GitHubPull, account: GitHubAccount, identity: Identity,
+                 token: String?, viewer: Bool = true) async throws -> GitHubPullDetails {
+        try await verifyRepository(pull, account: account, identity: identity, token: token)
         let first = try await metadata(pull, token)
         let sha = first.head.sha
         var warnings: [String] = []
         if first.head.repo == nil { warnings.append("Source repository unavailable") }
-        let checks: [String] = try await collect("Checks", warnings: &warnings) { page in
+        let checks: [String] = try await collect("Checks", warnings: &warnings, partial: viewer) { page in
             let (batch, more): (Checks, Bool) = try await get(.checks(pull, sha), token: token, page: page)
             guard batch.checkRuns.allSatisfy({ $0.headSha == sha }) else { throw GitHubError.moved }
             return (batch.checkRuns.map { "\($0.name) · \($0.conclusion ?? $0.status)" }, more)
         }
-        let statuses: [String] = try await collect("Commit statuses", warnings: &warnings) { page in
+        let statuses: [String] = try await collect("Commit statuses", warnings: &warnings, partial: viewer) { page in
             let (batch, more): (Statuses, Bool) = try await get(.statuses(pull, sha), token: token, page: page)
             guard batch.sha == sha else { throw GitHubError.moved }
             return (batch.statuses.map { "\($0.context) · \($0.state)" }, more)
         }
-        let reviews: [GitHubSnapshot.Review] = try await collect("Reviews", warnings: &warnings) { page in
+        let submitted: [Review] = try await collect("Reviews", warnings: &warnings, partial: viewer) { page in
             let (batch, more): ([Review], Bool) = try await get(.reviews(pull), token: token, page: page)
-            return (batch.filter { $0.state != "PENDING" }.map {
-                .init(name: $0.user?.login ?? "Unknown", state: $0.state, commit: $0.commitId)
-            }, more)
+            return (batch.filter { $0.state != "PENDING" }, more)
         }
+        let reviews = submitted.map {
+            GitHubSnapshot.Review(name: $0.user?.login ?? "Unknown", state: $0.state, commit: $0.commitId)
+        }
+        let comments = viewer ? try await discussion(pull, token: token, reviews: submitted, warnings: &warnings) : []
+        let files = viewer ? try await changedFiles(pull, token: token, warnings: &warnings) : []
         let last = try await metadata(pull, token)
-        guard last.head.sha == sha else { throw GitHubError.moved }
-        let state = last.merged ? "Merged" : last.state == "closed" ? "Closed" : last.draft ? "Draft" : "Open"
+        guard last.head.sha == sha, !viewer || last.base.sha == first.base.sha else { throw GitHubError.moved }
+        if viewer, let count = last.changedFiles, files.count < count {
+            warnings.append("Showing \(files.count) of \(count) changed files.")
+        }
         try await checkCLI(account, identity: identity)
-        return GitHubSnapshot(key: .init(account: account, pull: pull, sha: sha), title: last.title, state: state,
-                              source: last.head.ref, destination: last.base.ref, updated: last.updatedAt,
-                              checks: checks, statuses: statuses, reviews: reviews, warnings: warnings, observed: Date())
+        let summary = last.summary(pull)
+        let body = Self.preview(last.body ?? "", bytes: 128 * 1024)
+        if body.clipped { warnings.append("Description truncated") }
+        let snapshot = summary.snapshot(account: account, checks: checks, statuses: statuses,
+                                        reviews: reviews, warnings: warnings)
+        return GitHubPullDetails(summary: summary, snapshot: snapshot, body: body.text, files: files, comments: comments)
     }
 }
 

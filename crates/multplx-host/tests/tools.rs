@@ -898,3 +898,68 @@ fn library_operations_have_closed_schemas_for_every_role() {
         );
     }
 }
+
+#[test]
+fn all_roles_select_only_explicit_image_ids_or_relative_outputs() {
+    use multplx_host::tools::{ImageInput, ImageRequest};
+    let mut s = fixture();
+    let id = "a".repeat(64);
+    let show = json!({"action":"show","images":[{"id":id},{"path":"figures/overview.png"}]});
+    let legacy = |arguments: &Value| {
+        json!({
+            "request":json!({"action":"invoke","operation":"chat_images","arguments":arguments}).to_string()
+        })
+    };
+    for role in [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "reviewer",
+        "implementer",
+    ] {
+        let actor = usize::from(role != "orchestrator");
+        s.agents[actor].role = role.into();
+        assert_eq!(
+            call(&s, actor, "mx_images", json!({"action":"list","offset":32})).unwrap(),
+            Action::Images(ImageRequest::List { offset: 32 })
+        );
+        let expected = Action::Images(ImageRequest::Show(vec![
+            ImageInput::Id(id.clone()),
+            ImageInput::Path("figures/overview.png".into()),
+        ]));
+        assert_eq!(
+            call(&s, actor, "mx_images", show.clone()).unwrap(),
+            expected
+        );
+        assert!(call(&s, actor, "mx_application", legacy(&show)).is_err());
+    }
+
+    for invalid in [
+        json!({}),
+        json!({"action":"delete"}),
+        json!({"action":"list","images":[{"id":id}]}),
+        json!({"action":"show"}),
+        json!({"action":"show","images":[]}),
+        json!({"action":"show","images":[{}]}),
+        json!({"action":"show","images":[{"id":id,"path":"output.png"}]}),
+        json!({"action":"show","offset":1,"images":[{"id":id}]}),
+        json!({"action":"show","images":[{"id":id,"target":"main"}]}),
+        json!({"action":"show","images":[{"id":"raw-foreign-id"}]}),
+        json!({"action":"show","images":[{"id":"g".repeat(64)}]}),
+        json!({"action":"show","images":[{"url":"https://example.invalid"}]}),
+        json!({"action":"show","images":[{"path":"/outside/file.png"}]}),
+        json!({"action":"show","images":[{"path":"inside/../outside.png"}]}),
+        json!({"action":"show","images":[{"path":"bad\nfile.png"}]}),
+        json!({"action":"show","images":vec![json!({"id":id});17]}),
+    ] {
+        assert!(
+            call(&s, 0, "mx_images", invalid.clone()).is_err(),
+            "{invalid}"
+        );
+        assert!(
+            call(&s, 0, "mx_application", legacy(&invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+}

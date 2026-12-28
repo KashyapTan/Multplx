@@ -135,6 +135,7 @@ Refreshing tools can start configured servers or contact services.
 - If Cursor Agent reports that runtime markers failed verification, let active work finish before closing Cursor Agent and rechecking the installation.
   If package verification still fails, repair the installation through its original installer.
 - For a usage limit, check the provider's terms and refresh the affected account in **Settings → Usage** after the limit changes.
+  To keep a delegated task moving, [hand it off](#hand-off-an-assignment) to an available model on another connected provider.
 - For a model restriction, choose a model the account can use.
   If access is managed, ask your administrator about model availability.
 
@@ -228,6 +229,8 @@ The composer on Home addresses the orchestrator.
 Graph labels appear only when you hover over an agent or move keyboard focus to it.
 The center animates during the orchestrator’s turn, or shows a static cue with Reduce Motion.
 Hover over or focus the center to see the **Working** label during that turn.
+A soft light sweeps from left to right across each worker or sub-orchestrator while it works.
+The light stops when the agent waits for input or approval, or when Reduce Motion is on.
 VoiceOver can read each agent’s name and status even when the label is hidden.
 
 Select the orchestrator or press **⌘1** to open the full conversation.
@@ -256,12 +259,74 @@ Compacting keeps the same session, local history and drafts.
 Cursor does not support manual compaction in Multplx.
 
 Drag the graph to look around or choose **Recenter**.
-Use **Search agents** (**⌘F**) to find a name or task title in the current session.
-Select a result to open the agent’s chat, even for a hidden agent.
-Opening a chat leaves graph visibility unchanged.
 Once you or the parent accept a result and nothing is pending, the agent leaves the default graph.
 By default, a coordinator stays visible while a child still has work.
 An accepted follow-up brings a completed agent back to the active graph unless you hid it.
+
+### Find an agent, message or decision
+
+On Home, open **Search agents** (**⌘F**) and type a name or phrase.
+**Agents** (**⌥⌘1**) finds names and task titles in the current session, including hidden agents.
+Choose **Everything** (**⌥⌘2**) to search saved sessions for titles, agents, task descriptions, messages, questions, decisions and results.
+For example, enter a phrase from an earlier reply and switch to **Everything** without retyping it.
+
+Choose **Show more results** to continue through the list.
+Use the arrow keys and Return to open a result in its original session.
+If a message is outside the visible chat history, Multplx opens a read-only view of the match.
+Choose **Show chat** to return to that conversation.
+Drafts stay with their original conversations and hidden agents stay hidden on the graph.
+A message you’ve sent stays searchable while it’s queued or on hold.
+If you’re editing that message, search shows the saved text until you save the edit.
+Search runs locally and skips drafts, unsaved edits, attachment contents and private provider records.
+
+### Hand off an assignment
+
+To change course or continue after a [usage limit](#costs-and-limits), open a worker’s or sub-orchestrator’s chat on the graph.
+The main orchestrator’s own chat has no Handoff control.
+
+1. Choose **Handoff** (**⌃⌘H**) beside the close button.
+2. Pick a model from a connected account and set the reasoning effort if available.
+   Add a direction if useful, such as “Keep the edits and run the tests before changing anything else.”
+3. Confirm with **Handoff** (**⌘↩**) or choose **Cancel** to leave the current turn running.
+
+Multplx verifies that the previous turn stopped before starting a fresh provider session for the same assignment.
+The task, checkout, conversation and permissions stay in place.
+The new model receives the brief, your direction, answers awaiting a reply and selected excerpts from recent progress, guidance and decisions.
+Drafts, attachments and tool approvals stay out of the handoff.
+Multplx queues a notice for the main orchestrator and, if different, the agent’s direct parent.
+
+If Handoff is unavailable, wait for any active tools to finish and resolve pending approvals in **Inbox**.
+For an unconfirmed handoff, choose **Check status** and review the conversation before trying again.
+Review any paused messages before choosing **Resume queue**.
+
+### See a diagram in Chat
+
+Try asking an agent, “Show how a change moves from draft to review as a Mermaid flowchart.”
+When the reply is complete, the diagram appears alongside the explanation.
+Choose **Expand preview** to fill the window, **Show source** to inspect the markup or **Copy source** to reuse it.
+
+For a flowchart or sequence diagram, ask for a simple `mermaid` code block.
+For a custom chart, ask for static HTML or standalone SVG in an `html-preview` or `visualization` block.
+Ordinary `html` and `svg` blocks stay as code.
+If a diagram uses unsupported syntax, you can still read its source.
+For a saved report, [open its file link](#open-a-local-file).
+
+### View images in a reply
+
+Ask the agent to share a result, such as “Take a screenshot of the chart and show it here.”
+PNG, JPEG, WebP and GIF images the agent shares appear in its reply and stay with the saved conversation.
+If the images from one turn don’t all fit, scroll sideways or choose **Previous image** and **Next image**.
+To see an intermediate capture, expand the relevant tool in the agent’s activity.
+Unsaved intermediate captures can expire after seven days or sooner if storage fills up.
+
+Open an image and choose **Actual size** to see it at 100%.
+Zoom in and drag to pan, or choose **Fit to window**.
+Use **Copy image** to paste it elsewhere or **Download original** to save a new file.
+In a writable conversation, choose **Save as artifact** to keep it in the workspace.
+With Reduce Motion on, choose **Play animation** to start an animated GIF or WebP.
+If an animation is too large to play, the viewer shows its first frame.
+**Download original** keeps the full animation.
+Choose **Close image**, click outside the image or press Escape to return to Chat.
 
 ### Prompt suggestions
 
@@ -287,7 +352,7 @@ Settings, connected accounts and registered projects remain available across ses
 Open **Chat history** (**⇧⌘H**) and choose a session to return to its graph, tasks, Inbox and conversations.
 The selected session is marked **Current**.
 Switching sessions leaves drafts with their original conversations and does not resend messages.
-Within the selected session, use **Search agents** (**⌘F**) to reopen a conversation.
+Use [**Search agents**](#find-an-agent-message-or-decision) (**⌘F**) to reopen a conversation.
 To continue, the provider must recognize the saved session in its original workspace and account.
 Multplx also checks that the selected model and permissions still fit the assignment.
 
@@ -367,7 +432,7 @@ Choose **Load more** for older tasks.
 Select a task title to see the provider icon and reported model when available.
 **Model not reported** means the provider hasn’t confirmed which model handled the task.
 Choose **Open chat** (↗) to reach the same conversation and draft as on the graph.
-For files across tasks, choose **Browse artifacts** in the board toolbar.
+For files across tasks, choose [**Browse artifacts**](#open-a-local-file) in the board toolbar.
 
 In Chat, click the agent’s name for more options.
 
@@ -401,6 +466,19 @@ The provider receives the answer and can retain it.
 Decline requests for secrets and use the service's own login instead.
 Saving an answer, sending it and receiving acknowledgement happen separately.
 If delivery is uncertain, choose **Check delivery** before responding again.
+
+### Open a local file
+
+Click a local file link in Chat to read it in a viewer that fills the window.
+With the keyboard, focus the file’s **Open** button and press Return or Space.
+You can also select a file under **Files** in an agent’s conversation or choose **Browse artifacts** on the task board.
+The viewer opens HTML reports, formatted Markdown, text and code, images and PDFs.
+
+Choose **View source** to inspect the markup or **Preview** to return to the rendered document.
+If you follow another file link, choose **Go back** to return to the previous document.
+HTML previews in files and [inline replies](#see-a-diagram-in-chat) disable scripts, downloads and external resources.
+If a file moved or is too large to preview, ask the agent for an updated link or a smaller copy.
+Choose **Close preview** or press Escape to return to your previous view.
 
 ### Choose models for new tasks
 
@@ -842,13 +920,15 @@ Under **Full access**, an agent can call an authorized shared tool without an ex
 The host checks the service identity, tool list, schema and current assignment again before each shared call.
 A shared server’s default automatic mode follows the conversation grant.
 Explicit approval rules still apply, including rules that require checking whether a tool changes data.
-For a verified Codex registration, Multplx can approve an ordinary tool call under **Full access** when Codex identifies the exact operation and offers a reusable decision.
-Multplx checks each call separately without saving a wider grant.
-Check **Inbox → Approvals** for the reason, destination and requested operation.
+
+With **Full access**, Multplx checks each plugin call against the integration’s current registration and the conversation’s permissions.
+It can approve a covered operation without another prompt or a wider grant.
+If Multplx requests a decision, check the reason, destination and operation in **Inbox → Approvals**.
 If Codex offers **Allow for session** under **Full access**, it may reuse that decision for the same tool with different arguments during the current provider session.
 Choose **Allow once** to limit consent to the displayed request.
 A new provider process can ask again.
-Sign-in, provider and organization decisions and forms that require an answer remain separate.
+Your Mac, provider or organization can still require sign-in, consent or an answer to a form.
+If a Claude Code tool needs an interactive approval that Multplx can’t display, open Claude Code to review and retry that request.
 Choose **Decline** if you don't recognize the destination or the requested action.
 
 | Session permission | Library server access |
@@ -1030,10 +1110,29 @@ With the title focused, use the arrow keys to move, **Shift** and arrows to resi
 - **Review Groups** can alert you when all selected results are delivered.
   Enable alerts in **Settings → Preferences → Notifications**.
   The original results stay in Inbox.
-- **Git & Pull Requests** uses your selected checkout.
-  Connect [GitHub](#github) separately for pull requests.
+- **Git** shows [pull requests from this session](#read-pull-requests-on-home).
+  To inspect local edits, choose the branch icon (**Show Git**), select a checkout and open **Changes**.
 - **Notes** saves one page locally. **Copy Tray** saves only the text or images you paste into it. Neither sends content to agents.
 - **Calendar** needs Full Access from macOS to read events. Choose the calendars to show. Multplx doesn't edit them.
+
+### Read pull requests on Home
+
+Turn on **Git** in **Settings → Widgets**.
+Connect [GitHub](#github) and enable the repositories you want to check.
+The widget gathers pull requests created or linked in this session, including work by child agents.
+Each pull request appears once, even if several agents mention it.
+You can read these requests without selecting a checkout.
+
+Choose **Open**, **Merged** or **Closed** to filter the list.
+If a status is unavailable, the link stays under **Open** without increasing its count.
+Select a pull request to open a read-only view that fills most of the window.
+Start with **Summary**, read the discussion in **Timeline** or inspect a diff in **Files**.
+Open the pull request on GitHub for missing or shortened patches.
+Choose **Close viewer** or press Escape to return to the same filter and widget size.
+
+While the widget is active, Multplx refreshes open and recently changed pull requests about every 15 seconds for small lists.
+Older merged and closed requests refresh about every 90 seconds.
+Large lists and GitHub rate limits can slow updates.
 
 ### Use Stay Awake
 
@@ -1064,15 +1163,20 @@ Review the report before sharing.
 Resolve any access, storage or version warning before choosing **Retry**.
 Check the conversation, Inbox or affected setting before repeating an unconfirmed action.
 
+If a tool result is too large to display, check the tool’s status before asking the agent for a smaller preview.
+A missing preview doesn’t tell you whether the action succeeded.
+
 For a paused queue, check the local messages and the cause in the affected conversation.
 Correct the login, network, permissions or spending issue and verify the original account.
 Choose **Resume queue** after reviewing pending work.
 Avoid sending the same message again.
 
-If a turn or stop is unconfirmed, choose **Check delivery** when offered.
-Inspect changes already made before retrying any action.
-**Recover conversation… → Verify and recover** checks that the prior run ended before closing its session.
-Recovery leaves drafts saved and the queue paused without replaying requests.
+If a provider stops before confirming a result, inspect any changes before repeating the request.
+Multplx can reopen the conversation automatically once it verifies the run ended and no pending work needs review.
+If Home shows **Last result unknown · Review conversation**, select it to inspect the previous turn.
+If the conversation stays paused, choose **Check delivery** when offered.
+Choose **Recover Conversation… → Verify and recover** to check the previous run and leave queued messages paused for review.
+Both paths preserve local history and drafts without repeating requests or approving actions.
 If the provider cannot reopen the original session, choose **New provider session…** where offered.
 Confirm **Use new provider session** to start fresh with the same provider and account.
 The graph and local history stay in place without replaying messages.

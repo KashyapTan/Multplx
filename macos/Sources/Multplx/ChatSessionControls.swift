@@ -12,14 +12,18 @@ struct ChatSessionControls: View {
 
 extension NativeAgent {
     var verificationWarning: String? {
-        guard state == "uncertain", !isSettling else { return nil }
-        if turnVerification == "exited_unconfirmed" {
-            return "The provider exited without confirming Stop. Review possible changes before recovery."
+        switch recoveryStatus {
+        case .exited:
+            "The provider stopped. Review any changes, then recover without repeating the request."
+        case .exitedBeforeAcknowledgement:
+            "The provider stopped without confirming receipt. Check for changes. Recovery won’t repeat the request."
+        case .needsCheck:
+            "The last result is unknown. Recovery will check whether it’s safe to continue."
+        case .unavailable:
+            "The last request may still be running. Check delivery before trying again."
+        case nil:
+            nil
         }
-        if turnVerification == "unverified" {
-            return (reason ?? "The turn is unconfirmed.") + " Check delivery and review pending actions. Recovery needs a verified exit."
-        }
-        return (reason ?? "Delivery is unconfirmed.") + " Check the previous turn before sending again."
     }
 }
 
@@ -51,7 +55,16 @@ private struct SessionActions: View {
 
     private var warning: String? {
         if let problem = controller.problem { return problem }
-        if let warning = agent.verificationWarning { return warning }
+        if agent.handoffPending { return "Handing off after the current turn stops…" }
+        if let warning = agent.verificationWarning {
+            guard writable, controller.hasLiveSnapshot, !agent.archived else {
+                return "Read-only conversation. The last result is unknown."
+            }
+            if controller.hasPendingPermission(for: agent.target) {
+                return "A permission request is still pending. Check delivery before continuing."
+            }
+            return warning
+        }
         if (agent.state == "stopping" && !agent.continuingCursorConversation) || (agent.isSettling && agent.paused) {
             return "Waiting for confirmation that this turn stopped."
         }
@@ -70,7 +83,7 @@ private struct SessionActions: View {
             VStack(alignment: .leading, spacing: 3) {
                 if let warning {
                     Text(verbatim: warning).foregroundStyle(.orange)
-                        .lineLimit(agent.needsSessionRecovery == true ? nil : 3)
+                        .lineLimit(agent.needsSessionRecovery == true || agent.recoveryStatus != nil ? nil : 3)
                 }
                 if let operation {
                     Text(operation).accessibilityIdentifier("chat-operation-pending")
@@ -103,8 +116,11 @@ private struct SessionActions: View {
                     .help("Keep this conversation and its queue if the original provider session cannot be restored.")
                     .accessibilityIdentifier("chat-new-provider-session")
             }
-            if agent.offersRecovery && writable {
-                Button("Recover conversation…") { recovery = agent.target }
+            if agent.offersRecovery && writable && controller.hasLiveSnapshot &&
+                !controller.hasPendingPermission(for: agent.target) {
+                Button("Recover Conversation…") { recovery = agent.target }
+                    .fixedSize()
+                    .help("Check the previous run and keep queued messages paused. No request will be repeated.")
                     .disabled(!controller.canDisplayRecovery(agent.target))
                     .accessibilityIdentifier("chat-recover")
             } else if review == nil && agent.canResumeQueue {
@@ -151,7 +167,7 @@ private struct SessionActions: View {
                 .accessibilityIdentifier("chat-confirm-recovery")
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Multplx will check that the previous run of \(agent.name) has ended before closing its session. Earlier actions may have taken effect. Nothing will be approved or replayed. Drafts stay saved and the queue stays paused.")
+            Text("Multplx will check that \(agent.name) has stopped. Earlier actions may have taken effect. Recovery keeps your history and drafts, leaves queued messages paused and never approves or repeats a request.")
         }
     }
 }

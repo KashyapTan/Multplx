@@ -1,139 +1,147 @@
 import SwiftUI
 
+/// The host's graph is the sole source of session links. A selected checkout,
+/// a previously browsed repository and an active account cannot add a row.
+struct GitPullRequestScope: Hashable {
+    let home, owner, session: String
+
+    @MainActor init?(_ workspace: Workspace) {
+        guard workspace.host.hasLiveSnapshot, let snapshot = workspace.host.snapshot,
+              let root = snapshot.main, root.id == workspace.displayedSessionID,
+              snapshot.workspaceSessionID == nil || snapshot.workspaceSessionID == root.id else { return nil }
+        home = snapshot.homeID
+        owner = snapshot.ownerID
+        session = root.id
+    }
+
+    /// A detected CLI login alone does not establish that an arbitrary
+    /// Enterprise host is GitHub. Keep links to confirmed inactive hosts
+    /// discoverable while the reader still requires the matching account.
+    @MainActor static func confirmedSites(_ reader: CompanionGitHubReader) -> Set<GitHubSite> {
+        var sites = Set(reader.accounts.compactMap { reader.connectedAccount(for: $0)?.account.registration.site })
+        if let active = reader.connection { sites.insert(active.account.registration.site) }
+        return sites
+    }
+
+    static func isGitHub(_ site: GitHubSite, confirmed: Set<GitHubSite>) -> Bool {
+        site.kind != .server || confirmed.contains(site)
+    }
+
+    @MainActor func references(in workspace: Workspace) -> [SessionPullRequest] {
+        guard self == Self(workspace) else { return [] }
+        let sites = Self.confirmedSites(workspace.github)
+        return workspace.host.sessionPullRequests.filter { Self.isGitHub($0.pull.site, confirmed: sites) }
+    }
+
+    @MainActor func contains(_ pull: GitHubPull, in workspace: Workspace) -> Bool {
+        self == Self(workspace)
+            && Self.isGitHub(pull.site, confirmed: Self.confirmedSites(workspace.github))
+            && workspace.host.sessionPullRequests.contains { $0.pull == pull }
+    }
+}
+
+extension GitPullRequestRow {
+    @MainActor static func read(_ pull: GitHubPull, agent: String?, using reader: CompanionGitHubReader) -> Self {
+        let allowed = reader.canRead(pull)
+        let summary = allowed ? reader.sessionSummary(pull) : nil
+        let issue: String?
+        if allowed {
+            issue = reader.sessionIssue(pull)?.localizedDescription
+        } else if reader.connection?.account.registration.site == pull.site {
+            issue = "Select \(pull.repo) in GitHub settings to read this pull request."
+        } else {
+            issue = "Connect \(pull.site.host) in GitHub settings to read this pull request."
+        }
+        return Self(id: pull, agent: agent, summary: summary, stale: summary != nil && issue != nil,
+                    issue: issue, loading: allowed && reader.sessionLoading(pull))
+    }
+}
+
 @MainActor struct GitWidgetPulls: View {
-    let workspace: Workspace
-    let agent: NativeAgent
-    let origin: String?
-    @State private var expanded: GitHubPull?
-
-    private var reader: CompanionGitHubReader { workspace.github }
-    private var repository: GitHubRepository? { origin.flatMap(GitHubRepository.init) }
-    private var mentions: [GitHubPull] {
-        GitWidgetMentions.links(agent: agent, evidence: workspace.host.snapshot?.evidence ?? [],
-                                site: repository?.site ?? reader.connection?.account.registration.site ?? (try? GitHubSite("github.com")))
-    }
-
-    private var list: GitHubOpenPulls? {
-        guard let result = reader.discovery, result.account == reader.connection?.account,
-              result.repository == repository else { return nil }
-        return result
-    }
+    let context: WidgetContext
+    let showGit: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    private var workspace: Workspace { context.workspace }
 
     var body: some View {
-        let links = mentions
-        let otherLinks = GitWidgetMentions.outsideList(links, list: list)
-        VStack(alignment: .leading, spacing: 9) {
-            if let connection = reader.connection {
-                Button("@\(connection.identity.user.login) on \(connection.account.registration.site.host)") {
-                    workspace.showGitHubPanel()
-                }
-                .buttonStyle(.link).help("Open GitHub settings")
-                if let repository, connection.account.registration.site == repository.site {
-                    if connection.account.registration.usesCLI && !reader.allowed.contains(repository) {
-                        Button("Select \(repository.name) in GitHub settings…") { workspace.showGitHubPanel() }
-                            .buttonStyle(.link)
-                    } else {
-                        discovery(repository, mentions: links)
-                    }
-                } else {
-                    Text("Choose a checkout on this GitHub host to load open pull requests.").foregroundStyle(.secondary)
-                }
+        if !context.stale, let scope = GitPullRequestScope(workspace) {
+            let references = scope.references(in: workspace)
+            if context.collapsed {
+                let count = references.count
+                Text(count == 1 ? "1 PR" : "\(count) PRs").lineLimit(1)
+                    .accessibilityLabel("\(count) session pull requests")
             } else {
-                Button("Open GitHub reader…") { workspace.showGitHubPanel() }.buttonStyle(.link)
-                Text("Sign in to check pull requests. Links work without signing in.").foregroundStyle(.secondary)
+                list(scope, references: references).id(scope)
             }
-            if let issue = reader.issue { Text(issue.localizedDescription).foregroundStyle(.orange) }
-            if !otherLinks.isEmpty {
-                Divider()
-                Text("Mentioned in conversation").font(.astra(.headline))
-                    .help("Recent messages and verified summaries. A mention doesn’t establish a branch link.")
-                ForEach(otherLinks, id: \.self) { pull in
-                    card(pull, title: nil, mentioned: false)
-                }
-            }
-            if agent.historyTruncated { Text("Earlier history unavailable.").font(.astra(.caption)) }
+        } else {
+            Text(context.collapsed ? "Unavailable" : "Reconnect to see pull requests.").foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: reader.connection?.account) { _, _ in expanded = nil }
     }
 
-    @ViewBuilder private func discovery(_ repo: GitHubRepository, mentions: [GitHubPull]) -> some View {
-        let label = list == nil ? "Load open pull requests" : "Refresh open pull requests"
-        let reviewed = reader.connection
-        let session = workspace.displayedSessionID
-        Button {
-            guard workspace.displayedSessionID == session, reader.connection == reviewed else { return }
-            reader.discover(repo)
-        } label: {
+    private func list(_ scope: GitPullRequestScope, references: [SessionPullRequest]) -> some View {
+        let reader = workspace.github
+        let pulls = references.map(\.pull)
+        let names = Dictionary(uniqueKeysWithValues: (workspace.host.snapshot?.agents ?? []).map { ($0.id, $0.name) })
+        let rows = references.map { GitPullRequestRow.read($0.pull, agent: names[$0.conversationID], using: reader) }
+        let active = enabled && !workspace.demo && phase == .active && workspace.sheet == nil
+        let key = reader.liveKey(sessionID: scope.session, pulls: pulls, active: active)
+        return GitPullRequestList(rows: rows, partial: workspace.host.sessionPullRequestsTruncated, size: context.size,
+                                  canRefresh: !workspace.demo && pulls.contains(where: reader.canRead),
+                                  showGit: showGit, settings: workspace.showGitHubPanel, refresh: {
+            guard scope == GitPullRequestScope(workspace), key.account == reader.connection?.account else { return }
+            reader.refreshSession(scope.references(in: workspace).map(\.pull))
+        }, open: { pull in
+            guard scope.contains(pull, in: workspace) else { return }
+            context.showInspector(style: .reader) { close in
+                GitPullRequestInspector(workspace: workspace, scope: scope, pull: pull, close: close)
+            }
+        })
+        .task(id: key) {
+            guard scope == GitPullRequestScope(workspace), key.account == reader.connection?.account else { return }
+            await reader.observe(pulls: pulls, active: active)
+        }
+    }
+}
+
+@MainActor struct GitPullRequestInspector: View {
+    let workspace: Workspace
+    let scope: GitPullRequestScope
+    let pull: GitHubPull
+    let close: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        if scope.contains(pull, in: workspace) {
+            let reader = workspace.github
+            let active = !workspace.demo && phase == .active
+            let key = reader.liveKey(sessionID: scope.session, pulls: [pull], active: active)
+            let readable = !workspace.demo && reader.canRead(pull)
+            let row = GitPullRequestRow.read(pull, agent: nil, using: reader)
+            GitPullRequestViewer(row: row, details: readable ? reader.sessionDetails(pull) : nil,
+                                 canRead: readable, settings: {
+                guard scope.contains(pull, in: workspace) else { return }
+                close()
+                workspace.showGitHubPanel()
+            }, refresh: {
+                guard scope.contains(pull, in: workspace), key.account == reader.connection?.account else { return }
+                reader.refreshSession([pull], focused: true)
+            }, openExternal: {
+                if scope.contains(pull, in: workspace) { openURL(pull.url) }
+            }, close: close)
+            .id(key.generation)
+            .task(id: key) {
+                guard scope.contains(pull, in: workspace), key.account == reader.connection?.account else { return }
+                await reader.observe(pulls: [pull], active: active, focused: true)
+            }
+        } else {
             HStack {
-                WidgetSymbol(list == nil ? .pullRequest : .retry, label: label)
-                VStack(alignment: .leading, spacing: 3) {
-                    if list == nil { Text("Load open pull requests").font(.astra(.callout, weight: .medium)) }
-                    Text(repo.name).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            .frame(minHeight: 22).contentShape(Rectangle())
-        }
-        .disabled(reader.busy || workspace.demo)
-        .accessibilityLabel(label).accessibilityValue(repo.name).help("\(label) for \(repo.name)")
-        if let list {
-            TimelineView(.periodic(from: list.observed, by: 60)) { time in
-                let stale = time.date.timeIntervalSince(list.observed) > 180 || reader.issue != nil
-                Text("\(stale ? "Stale. Checked" : "Checked") \(list.observed.formatted())")
-                    .font(.astra(.caption)).foregroundStyle(stale ? Color.orange : Color.secondary)
-            }
-            if list.items.isEmpty { Text("No open pull requests.").foregroundStyle(.secondary) }
-            if list.more { Text("First \(list.items.count) shown.").foregroundStyle(.secondary) }
-            ForEach(list.items) { item in
-                card(item.id, title: item.title, mentioned: mentions.contains(item.id))
+                Text("This pull request is no longer available in this session.").foregroundStyle(.secondary)
+                Spacer()
+                AstraIconButton("Close viewer", icon: "x", action: close)
+                    .accessibilityIdentifier("pr-viewer-close")
             }
         }
-    }
-
-    private func card(_ pull: GitHubPull, title: String?, mentioned: Bool) -> some View {
-        let snapshot = reader.snapshot(pull)
-        let session = workspace.displayedSessionID
-        let isOpen = expanded == pull && snapshot != nil
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Link(destination: pull.url) {
-                    Text(verbatim: pull.label).font(.astra(.callout, weight: .medium)).foregroundStyle(.tint)
-                }.accessibilityLabel("Open \(pull.label) on GitHub")
-                    .help("Open this pull request on GitHub")
-                Spacer(minLength: 0)
-                if let connection = reader.connection, connection.account.registration.site == pull.site {
-                    Button {
-                        guard workspace.displayedSessionID == session, connection == reader.connection else { return }
-                        expanded = pull
-                        reader.refresh(pull)
-                    } label: {
-                        let busy = reader.refreshing == pull
-                        WidgetSymbol(busy ? .pending : .retry, label: busy ? "Refreshing" : "Refresh details")
-                            .frame(width: 22, height: 22).contentShape(Rectangle())
-                    }
-                    .disabled(reader.busy || workspace.demo)
-                    .help("Refresh pull request details, reviews and checks")
-                    .accessibilityLabel("Refresh pull request details")
-                    .accessibilityValue(pull.label)
-                }
-            }
-            if !isOpen, let title { Text(verbatim: title).lineLimit(3) }
-            if mentioned { Text("Mentioned in conversation").font(.astra(.caption)).foregroundStyle(.secondary) }
-            if let snapshot {
-                if !isOpen {
-                    Text("Checked \(snapshot.observed.formatted())").font(.astra(.caption)).foregroundStyle(.secondary)
-                }
-                DisclosureGroup(isOpen ? "Details" : snapshot.state, isExpanded: Binding(get: {
-                    expanded == pull
-                }, set: { expanded = $0 ? pull : nil })) {
-                    GitHubSnapshotDetails(reader: reader, pull: pull, result: snapshot)
-                }
-                .help(isOpen ? "Hide pull request details" : "Show pull request details")
-                .accessibilityLabel("Details for \(pull.label)")
-                .accessibilityValue(snapshot.state)
-            }
-        }
-        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 8))
     }
 }

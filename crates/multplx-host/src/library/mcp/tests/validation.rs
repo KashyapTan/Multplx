@@ -159,13 +159,24 @@ fn untrusted_rpc_and_tool_outputs_are_filtered() {
         assert_eq!(response(packet, 1).unwrap_err(), INVALID);
     }
     for result in [
-        json!({"content":[{"type":"image","data":"private"}]}),
+        json!({"content":[{"type":"text","text":1}]}),
         json!({"content":[],"structuredContent":["private"]}),
         json!({"content":[],"isError":"private"}),
     ] {
-        assert!(!tool_result(result, &[]).unwrap_err().contains("private"));
+        assert!(
+            !tool_result(result.into(), &[])
+                .unwrap_err()
+                .contains("private")
+        );
     }
-    let output=tool_result(json!({"content":[{"type":"text","text":"no match","_meta":{"token":"private"}}],"isError":true}),&[]).unwrap();
+    let invalid = tool_result(
+        json!({"content":[{"type":"image","data":"private"}]}).into(),
+        &[],
+    )
+    .unwrap();
+    assert!(invalid.images.is_empty() && invalid.omitted);
+    assert!(!invalid.value.to_string().contains("private"));
+    let output=tool_result(json!({"content":[{"type":"text","text":"no match","_meta":{"token":"private"}}],"isError":true}).into(),&[]).unwrap().value;
     assert_eq!(
         output,
         json!({"content":[{"type":"text","text":"no match"}],"isError":true})

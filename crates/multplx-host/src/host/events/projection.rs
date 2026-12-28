@@ -16,7 +16,7 @@ impl State {
                     .is_some_and(|suffix| suffix.starts_with(':'))
         })?;
         if row.status != "completed"
-            || row.text.trim().is_empty()
+            || (row.text.trim().is_empty() && row.images.is_empty())
             || messages.iter().filter(|m| m.id == row.id).nth(1).is_some()
         {
             return None;

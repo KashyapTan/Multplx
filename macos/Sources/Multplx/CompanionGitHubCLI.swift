@@ -84,10 +84,17 @@ struct GitHubCLI: GitHubTransport {
         guard fields.first == "repos", fields.count >= 4,
               GitHubRepository.valid(owner: fields[1], name: fields[2]) else { return false }
         switch fields[3] {
-        case "pulls":
-            if fields.count == 4 { return true }
-            return (fields.count == 5 || (fields.count == 6 && fields[5] == "reviews"))
-                && (Int(fields[4]) ?? 0) > 0
+        case "pulls", "issues":
+            let pulls = fields[3] == "pulls"
+            if fields.count == 4 { return pulls }
+            guard let number = Int(fields[4]), number > 0, String(number) == fields[4] else { return false }
+            if fields.count == 5 { return pulls }
+            guard fields.count == 6 else { return false }
+            if pulls && fields[5] == "reviews" { return true }
+            // Only the three paginated reader routes. No issue details, raw
+            // files, redirects supplied by content, or unbounded query options.
+            guard fields[5] == "comments" || (pulls && fields[5] == "files") else { return false }
+            return (1...3).contains { endpoint == "\(path)?per_page=100&page=\($0)" }
         case "commits":
             return fields.count == 6 && ["status", "check-runs"].contains(String(fields[5]))
                 && fields[4].range(of: #"^[a-f0-9]{40}\z"#, options: .regularExpression) != nil

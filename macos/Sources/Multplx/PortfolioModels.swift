@@ -152,6 +152,7 @@ struct PortfolioAttention: Identifiable, Sendable {
 
 struct PortfolioArtifact: Identifiable, Hashable, Sendable {
     var id: String {
+        if let chatImage { return "\(PortfolioTask.key(for: chatImage.target))#image:\(chatImage.id)" }
         if let nativeTarget, let evidenceID {
             return "\(PortfolioTask.key(for: nativeTarget))#\(evidenceID.utf8.count):\(evidenceID)"
         }
@@ -165,6 +166,7 @@ struct PortfolioArtifact: Identifiable, Hashable, Sendable {
     var evidenceTarget: NativeTarget?
     var evidenceID: String?
     var isHistorical = false
+    var chatImage: ChatImageItem?
 }
 
 struct PortfolioPrimary: Sendable {

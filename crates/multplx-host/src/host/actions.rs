@@ -1,6 +1,8 @@
 //! Provider-issued actions run under the assignment that owns the private
 //! execution. The model can choose an action, never its own authority.
+mod images;
 mod review;
+pub(super) use images::OutputDirectory;
 
 use super::*;
 use crate::{
@@ -54,6 +56,7 @@ impl Chat {
         for message in self.queue.take_unsent_routes(&self.routed) {
             self.agent.messages.push(Message {
                 timestamp_ms: Some(now()),
+                images: vec![],
                 actual_model: None,
                 id: message.id,
                 role: "system".into(),
@@ -366,7 +369,13 @@ impl State {
                 needs_session_recovery: false,
                 follow_up_message_id: None,
                 prompt_suggestion: None,
+                saved_images: vec![],
                 can_compact: false,
+                can_handoff: false,
+                handoff_pending: false,
+                handoff_unavailable: None,
+                handoff_account_changed: false,
+                handoff_id: None,
                 compact_unavailable: None,
                 compaction: None,
                 can_steer: false,
@@ -393,7 +402,11 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    pending_handoff: None,
+                    handoff: None,
+                    created_pulls: Default::default(),
                     usage_cache: None,
+                    image_tool_advertised: true,
                     session_defaults: None,
                     follow_up: None,
                     assigned_permission: Some(permission),
@@ -532,6 +545,7 @@ impl State {
                 evidence_id,
             } => return Ok(json!({"artifact": self.ledger.read(&target,&evidence_id)?})),
             Action::Inspect(value) => return Ok(value),
+            Action::Images(request) => return self.image_action(home, actor, request),
             Action::Application(_) => {
                 return Err("Application operations require a live host.".into());
             }
@@ -604,12 +618,19 @@ impl State {
                 self.ledger
                     .verify_completion(&self.tree, &self.projects, &target)?;
                 self.tree.deliver(actor, &target, id, &text)?;
-                if actor.is_main()
-                    && let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
+                if let Some(evidence) = self.tree.completion(&target)?.map(str::to_owned)
                     && !self.ledger.service_authored(&evidence)
                     && let Some(run) = &mut self.chat(actor)?.execution
                 {
-                    run.accepted.insert(evidence, target);
+                    run.accepted.insert(evidence, target.clone());
+                    if let Ok(images) = self.accepted_images(actor, &target)
+                        && !images.is_empty()
+                    {
+                        return Ok(json!({
+                            "status":"saved","image_count":images.len(),
+                            "message":"List this turn's images, then show only the selected images for your recipient."
+                        }));
+                    }
                 }
             }
             Action::Ask { text, choices } => {
@@ -764,7 +785,9 @@ impl Host {
         if name == "mx_application" {
             self.authorize_application(actor, &args)?;
         }
-        let id = tools::request_id(actor, call);
+        let chat = &self.store.state().chats[&actor.conversation_id];
+        let inventory = chat.tool_inventory();
+        let id = chat.tool_receipt(call);
         let key = format!("tool:{id}");
         // A provider call ID is unique in its session. Never let an unrelated
         // mutation claim the receipt while its inspection is still running.
@@ -780,6 +803,18 @@ impl Host {
         }
         let intent = (name, &args);
         if let Some(saved) = self.store.lookup(&key, &intent)? {
+            // Generic receipt IDs span a whole provider session. A retry must
+            // never return an earlier execution's image inventory or claim
+            // that an old selection was displayed in a different turn.
+            if let Some(origin) = saved.status.strip_prefix("images:") {
+                inventory.check_image_route(name)?;
+                self.store.state().image_run(actor)?;
+                if origin != tools::digest(actor) {
+                    return Err("That image request belongs to a previous turn."
+                        .to_owned()
+                        .into());
+                }
+            }
             if saved.status == "library" {
                 return Err(Fault(
                     "duplicate",
@@ -803,12 +838,14 @@ impl Host {
             call,
             name,
             args.clone(),
+            inventory,
             |binding, text| {
                 self.store
                     .state()
                     .resolve_review_repair(actor, &snapshot, binding, text)
             },
         )?;
+        invocation.id = id;
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
             return Err(Fault(
                 "busy",
@@ -860,14 +897,21 @@ impl Host {
             self.request_library(state, actor, call, &intent, action)?;
             return Ok(None);
         }
+        let image_status = matches!(&invocation.action, Action::Images(_))
+            .then(|| format!("images:{}", tools::digest(actor)));
         let value = if let Action::Application(request) = invocation.action {
             self.agent_application(&mut state, actor, &invocation.id, &request)?
         } else {
             state.perform(&self.home, actor, &invocation.id, invocation.action)?
         };
         state.check_space_for(&actor.conversation_id)?;
-        self.store
-            .accept(&key, &intent, state, "saved", &value.to_string())?;
+        self.store.accept(
+            &key,
+            &intent,
+            state,
+            image_status.as_deref().unwrap_or("saved"),
+            &value.to_string(),
+        )?;
         self.schedule = true;
         if let Some(child) = cancel {
             self.submit(&child, Control::Interrupt)?;

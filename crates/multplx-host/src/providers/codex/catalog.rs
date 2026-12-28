@@ -3,6 +3,7 @@
 //! notifications and replies to matching catalog RPCs get this exception.
 use super::*;
 mod managed;
+mod registration;
 use crate::protocol::MAX_FRAME_BYTES;
 use crate::providers::common::projection::{Rows, small};
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
@@ -46,7 +47,11 @@ impl Adapter {
             .any(|r| {
                 matches!(
                     r,
-                    Rpc::Plugins | Rpc::InstalledPlugins | Rpc::Servers | Rpc::Mcp
+                    Rpc::Plugins
+                        | Rpc::InstalledPlugins
+                        | Rpc::Servers
+                        | Rpc::Mcp
+                        | Rpc::NativeServer
                 )
             })
         {
@@ -71,6 +76,8 @@ impl Adapter {
                     | Rpc::NativeSkills
                     | Rpc::Skills
                     | Rpc::Mcp
+                    | Rpc::NativeServer
+                    | Rpc::NativeApps
             )
         })
     }
@@ -101,14 +108,23 @@ impl Adapter {
             && envelope.params.is_none()
             && envelope.error.is_some() != envelope.result.is_some()
         {
-            if self.discovery.expired.get(&id) == Some(&Rpc::Mcp) {
+            if matches!(
+                self.discovery.expired.get(&id),
+                Some(Rpc::Mcp | Rpc::NativeServer | Rpc::NativeApps)
+            ) {
                 return Ok(json!({"id":id,"result":null}));
             }
-            if self.waiting.get(&id) == Some(&Rpc::Mcp) {
+            if let Some(rpc @ (Rpc::Mcp | Rpc::NativeServer | Rpc::NativeApps)) =
+                self.waiting.get(&id)
+            {
                 if let Some(error) = envelope.error {
                     return Ok(json!({"id":id,"error":managed::error(error)}));
                 }
-                let result = envelope.result.and_then(managed::project);
+                let result = match rpc {
+                    Rpc::NativeServer => envelope.result.and_then(registration::server),
+                    Rpc::NativeApps => envelope.result.and_then(registration::apps),
+                    _ => envelope.result.and_then(managed::project),
+                };
                 return Ok(json!({"id":id,"result":result}));
             }
         }
@@ -149,8 +165,13 @@ impl Adapter {
                     if !params.get().starts_with('{') {
                         return Err(Error::Oversize);
                     }
-                    self.discovery.partial |= self.config.discovery;
-                    return Ok(json!({"method":"app/list/updated","params":{"data":[]}}));
+                    let data = if self.config.discovery {
+                        self.discovery.partial = true;
+                        Some(vec![])
+                    } else {
+                        registration::revocations(params)
+                    };
+                    return Ok(json!({"method":"app/list/updated","params":{"data":data}}));
                 }
                 let frame = serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
                 return self

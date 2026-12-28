@@ -108,12 +108,13 @@ struct WorkspaceSessionIntent: Encodable, Sendable {
 
     /// A session command selects a graph. No provider reset, warm-up, resume,
     /// answer or Send is part of this operation, including after a lost receipt.
-    func perform(_ intent: WorkspaceSessionIntent, host: NativeHostStore, chat: ChatController) async throws {
+    func perform(_ intent: WorkspaceSessionIntent, host: NativeHostStore, chat: ChatController,
+                 stillWanted: () -> Bool = { true }) async throws {
         guard !switching else { throw NativeHostError.unresolved }
         switching = true
         defer { switching = false }
         guard let before = await host.readySnapshot(for: intent.target),
-              chat.main?.target == intent.target, intent.matches(before)
+              stillWanted(), chat.main?.target == intent.target, intent.matches(before)
         else { throw NativeHostError.stale }
         guard !chat.hasChatWrites else {
             throw ChatFailure.unavailable("Wait for the current chat action to finish, then try again.")
@@ -166,7 +167,9 @@ extension Workspace {
         selected = nil
         filter = TaskFilter()
         history = false
-        findingAgent = false
+        // A search selection owns the transition through the receipt and
+        // a second, scoped read of the exact source in the arriving graph.
+        if current == nil || current != searchDestination?.session { findingAgent = false }
         navigationProblem = nil
         recenter()
         switch sheet {

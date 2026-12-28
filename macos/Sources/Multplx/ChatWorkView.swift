@@ -243,13 +243,13 @@ private struct WorkStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if entry.kind == .commentary, let detail = entry.detail {
-                ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
+                markdown(detail)
                     .padding(.vertical, 4)
-            } else if entry.detail != nil || entry.output != nil {
+            } else if entry.detail != nil || entry.output != nil || !entry.images.isEmpty {
                 WorkDisclosure(expanded: $expanded, identifier: "chat-work-\(entry.kind)") { title }
                 if expanded {
                     if entry.kind == .reasoning, let detail = entry.detail {
-                        ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette)
+                        markdown(detail)
                             .padding(.leading, 24)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
@@ -271,11 +271,26 @@ private struct WorkStep: View {
                         .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                         .padding(.leading, 24)
                     }
+                    if !entry.images.isEmpty {
+                        ChatMediaGallery(items: entry.images, style: .tool)
+                            .padding(.leading, 24)
+                    }
                 }
             } else {
                 title.foregroundStyle(palette?.text.color ?? Color.secondary)
             }
         }
+    }
+
+    private func markdown(_ detail: String) -> some View {
+        let blocks = ChatMarkdownBlock.parse(detail)
+        let links = ChatFileLinks.Reading(blocks: blocks).actions
+        return ChatMarkdown(source: detail, size: max(12, textSize - 2), palette: palette, preparedBlocks: blocks)
+            .overlay(alignment: .bottomLeading) {
+                if !links.isEmpty {
+                    FilePreviewLinkActions(actions: links, identifier: "chat-work-file-link")
+                }
+            }
     }
 
     private var stepLabel: String {
@@ -302,6 +317,11 @@ private struct WorkStep: View {
                     .font(.astra(size: max(12, textSize - 3)))
                     .lineLimit(1).truncationMode(.middle)
                     .layoutPriority(-1)
+            }
+            if !entry.images.isEmpty {
+                AstraIcon("image", size: 14)
+                Text(verbatim: String(entry.images.count))
+                    .accessibilityLabel(entry.images.count == 1 ? "1 image" : "\(entry.images.count) images")
             }
             switch entry.status {
             case .running: WorkProgress()

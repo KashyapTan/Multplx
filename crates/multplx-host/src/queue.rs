@@ -159,18 +159,39 @@ pub struct ActiveTurn {
 pub(crate) enum Isolation {
     PreviousOwner,
     ExitedInterrupt,
+    ExitedFailure,
+    ExitedBeforeAck,
 }
 
 impl ActiveTurn {
-    pub(crate) fn interrupted_without_outcome(&self) -> bool {
+    pub(crate) fn confirmed_stop(&self) -> bool {
         self.stopping
             && self.interrupt_issued
+            && !self.permission_denied
+            && self.uncontested_terminal(Outcome::Interrupted)
+    }
+
+    pub(crate) fn uncertain_without_outcome(&self) -> bool {
+        self.uncertain.is_some()
             && !self.owner_lost
             && !self.permission_denied
             && !self.conflict
-            && self.terminal.is_none()
             && self.blocked.is_none()
-            && self.uncertain.is_some()
+            && self.terminal.is_none()
+    }
+
+    pub(crate) fn interrupted_without_outcome(&self) -> bool {
+        self.stopping && self.interrupt_issued && self.uncertain_without_outcome()
+    }
+
+    pub(crate) fn failed_without_outcome(&self) -> bool {
+        !self.stopping && !self.interrupt_issued && self.uncertain_without_outcome()
+    }
+
+    pub(crate) fn unacknowledged_exit(&self) -> bool {
+        self.provider_turn_id.is_none()
+            && !self.interrupt_issued
+            && self.uncertain_without_outcome()
     }
 
     pub(crate) fn denied(&self) -> bool {
@@ -260,6 +281,31 @@ impl QueueState {
     }
     pub(crate) fn pending_route(&self, routed: &BTreeSet<String>) -> bool {
         self.pending.iter().any(|p| routed.contains(&p.message.id))
+    }
+
+    /// Return only intact, never-reserved host routes. The assignment owner
+    /// must additionally prove each one against its actual Inbox receipt.
+    pub(crate) fn pending_notices(
+        &self,
+        routed: &BTreeSet<String>,
+    ) -> Option<BTreeMap<&str, &Message>> {
+        let mut notices = BTreeMap::new();
+        for item in &self.pending {
+            let id = item.message.id.as_str();
+            if !routed.contains(id) && self.routed(id) == Some(true) {
+                return None;
+            }
+            if routed.contains(id)
+                && (item.revision != 1
+                    || !item.unsent_route(routed, &self.requests)
+                    || item.follow_up.is_some()
+                    || !self.message_ids.contains(id)
+                    || notices.insert(id, &item.message).is_some())
+            {
+                return None;
+            }
+        }
+        Some(notices)
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -357,6 +403,19 @@ impl QueueState {
             .map(|message| message.text.as_str())
     }
 
+    pub(crate) fn pending_messages(&self) -> impl Iterator<Item = &Message> {
+        self.pending.iter().map(|item| &item.message)
+    }
+
+    /// Retained direct sends visible in the projected chat. Do not expose
+    /// routed assignments, pending edits or the queue's request receipts.
+    pub(crate) fn direct_pending(&self) -> impl Iterator<Item = &Message> {
+        self.pending
+            .iter()
+            .map(|p| &p.message)
+            .filter(|m| self.accepted_send(&m.id))
+    }
+
     pub fn items(&self) -> Vec<QueueItem> {
         self.pending
             .iter()
@@ -410,6 +469,105 @@ impl QueueState {
             false,
             "Compaction unconfirmed. Check this conversation before resuming.",
         );
+    }
+
+    /// Only the host can prove a typed quota rejection and process absence.
+    /// Do not turn the submitted input back into a pending queue entry.
+    pub(crate) fn close_quota_turn(&mut self) -> Result<(), String> {
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(ActiveTurn::uncertain_without_outcome)
+        {
+            return Err("The quota failure no longer matches this turn.".into());
+        }
+        self.active = None;
+        Ok(())
+    }
+
+    /// Automatic isolation is narrower than an explicit recovery. It can
+    /// never unlock a paused queue, release pending work, or override Stop.
+    pub(crate) fn close_failed_exit(&mut self) -> Result<ActiveTurn, String> {
+        if self.paused()
+            || self.has_pending()
+            || !self
+                .active
+                .as_ref()
+                .is_some_and(ActiveTurn::failed_without_outcome)
+        {
+            return Err("Review the previous turn before continuing.".into());
+        }
+        Ok(self.active.take().expect("checked active turn"))
+    }
+
+    /// The provider mailbox refused the interrupt. Keep the queue paused
+    /// and the reservation intact until normal, verified settlement.
+    pub(crate) fn refuse_interrupt(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.stopping = false;
+            active.interrupt_issued = false;
+        }
+    }
+
+    pub(crate) fn saved_route(&self, id: &str) -> Option<&Message> {
+        self.pending
+            .iter()
+            .find(|p| p.message.id == id && self.routed(id) == Some(true))
+            .map(|p| &p.message)
+    }
+
+    /// Move exactly the consented, host-routed continuation to the front.
+    /// It subsumes an unsent brief (also supplied at launch) or an earlier
+    /// unsent continuation. Return superseded revisions and continuations
+    /// for the transcript. Keep every other entry and edit token.
+    pub(crate) fn prioritize_handoff(
+        &mut self,
+        input: &str,
+        previous: Option<&str>,
+        revised: Option<&str>,
+        routed: &BTreeSet<String>,
+        was_paused: bool,
+    ) -> Result<(bool, Vec<Message>), String> {
+        let Some(last) = self.pending.back() else {
+            return Err("Missing handoff message.".into());
+        };
+        if self.active.is_some()
+            || last.message.id != input
+            || !last.unsent_route(routed, &self.requests)
+        {
+            return Err("The queue changed before handoff.".into());
+        }
+        let next = self.pending.pop_back().expect("checked continuation");
+        let brief = format!("brief-{}", self.conversation_id);
+        let mut history = Vec::new();
+        self.pending.retain(|item| {
+            if !item.unsent_route(routed, &self.requests) {
+                return true;
+            }
+            let id = item.message.id.as_str();
+            if Some(id) == previous || Some(id) == revised {
+                history.push(item.message.clone());
+                return false;
+            }
+            id != brief
+        });
+        let hold_saved = (was_paused && !self.pending.is_empty())
+            || self
+                .pending
+                .iter()
+                .any(|item| !item.unsent_route(routed, &self.requests));
+        self.pending.push_front(next);
+        self.pause = None;
+        Ok((hold_saved, history))
+    }
+
+    pub(crate) fn hold_after_handoff(&mut self) {
+        if self.has_pending() && !self.paused() {
+            self.pause(
+                false,
+                "Review saved messages before resuming with the new model.",
+            );
+        }
     }
 
     fn pause(&mut self, failed: bool, reason: impl Into<String>) {
@@ -537,6 +695,8 @@ impl QueueState {
             .filter(|a| match isolation {
                 Isolation::PreviousOwner => a.owner_lost && a.uncertain.is_some(),
                 Isolation::ExitedInterrupt => submitted && a.interrupted_without_outcome(),
+                Isolation::ExitedFailure => submitted && a.failed_without_outcome(),
+                Isolation::ExitedBeforeAck => submitted && a.unacknowledged_exit(),
             })
             .ok_or("The active turn no longer matches the recovery evidence.")?;
         if cancelled && !active.stopping {
@@ -577,17 +737,15 @@ impl QueueState {
         let mut history = Vec::new();
         self.pending.retain_mut(|p| {
             p.replaces = None;
-            if submitted && routed.contains(&p.message.id) {
+            if submitted && isolation == Isolation::PreviousOwner && routed.contains(&p.message.id)
+            {
                 history.push(p.message.clone());
                 false
             } else {
                 true
             }
         });
-        self.pause(
-            false,
-            "Previous execution isolated. Review history and resume explicitly.",
-        );
+        self.pause(false, "Review any changes before resuming the queue.");
         Ok((self.active.take().expect("checked active turn"), history))
     }
 
@@ -897,11 +1055,7 @@ impl QueueState {
                 }
                 let stopping = a.stopping;
                 let denied = a.denied();
-                let confirmed = stopping
-                    && a.interrupt_issued
-                    && !a.permission_denied
-                    && outcome == Outcome::Interrupted
-                    && a.uncontested_terminal(Outcome::Interrupted);
+                let confirmed = outcome == Outcome::Interrupted && a.confirmed_stop();
                 self.active = None;
                 if outcome == Outcome::Failed {
                     self.pause(true, "Turn failed. Check the result before resuming");

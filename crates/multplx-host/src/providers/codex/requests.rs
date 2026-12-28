@@ -15,6 +15,7 @@ pub(crate) const INTERACTIVE_REFUSAL: &str = "Codex requested input that Multplx
 pub(super) struct Requests {
     seen: BTreeSet<String>,
     prompts: BTreeMap<String, interactive::Prompt>,
+    verifying: BTreeMap<u64, interactive::Verification>,
     calls: BTreeMap<String, Value>,
     permissions: BTreeMap<String, Pending>,
     files: BTreeMap<String, patch::Preview>,
@@ -293,6 +294,9 @@ impl Adapter {
             return Err(Error::Stale);
         }
         let id = rpc_key(&p["requestId"])?;
+        if self.resolve_verification(&p["requestId"]) {
+            return Ok(vec![]);
+        }
         if let Some(cancel) = self.requests.cancellations.get_mut(&id) {
             cancel.resolved = true;
         }
@@ -302,7 +306,9 @@ impl Adapter {
             .iter()
             .find_map(|(key, prompt)| (prompt.rpc == p["requestId"]).then(|| key.clone()))
         {
-            self.requests.prompts.remove(&key);
+            if let Some(prompt) = self.requests.prompts.remove(&key) {
+                self.declined_prompt(&prompt);
+            }
             return Ok(vec![event(Event::Resolved(key))]);
         }
         if self.requests.permissions.remove(&id).is_some() {
@@ -333,6 +339,7 @@ impl Adapter {
         self.requests.calls.is_empty()
             && self.requests.permissions.is_empty()
             && self.requests.prompts.is_empty()
+            && self.requests.verifying.is_empty()
             && self.tools.is_empty()
     }
 }

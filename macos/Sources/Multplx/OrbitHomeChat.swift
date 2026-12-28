@@ -3,9 +3,21 @@ import SwiftUI
 extension NativeAgent {
     var hasPausedMessages: Bool { paused && !queue.isEmpty }
 
+    // Home omits system notices from its compact transcript. Link to the
+    // latest recovery only until another message or execution supersedes it.
+    var hasRecoveryNotice: Bool {
+        guard state == "idle", !paused, target.turnID == nil, target.sessionID == nil,
+              let last = messages.last, last.role == "system", last.status == "uncertain" else { return false }
+        return last.id == "recovery:" + target.executionID
+    }
+
     var homeReviewLabel: String {
-        guard hasPausedMessages else { return portfolioLabel + " · Review conversation" }
+        if hasRecoveryNotice { return "Last result unknown · Review conversation" }
         let count = queue.count == 1 ? "1 message saved" : "\(queue.count) messages saved"
+        if offersRecovery {
+            return (hasPausedMessages ? count + " · " : "") + "Review and recover conversation…"
+        }
+        guard hasPausedMessages else { return portfolioLabel + " · Review conversation" }
         return portfolioLabel + " · " + count + " · Review queue"
     }
 }
@@ -42,11 +54,13 @@ struct OrbitHomeChat: View {
     var body: some View {
         Group {
             if let maximumHeight {
-                // Preserve one mounted editor and transcript as the window
-                // resizes. Scroll the entire dock only when extra controls
-                // and the minimum transcript cannot fit in the reserved area.
-                AstraScrollView {
+                // Keep one editor mounted when extra controls and the minimum
+                // transcript need to scroll together. Mirror the reserved track
+                // on the leading side to keep the composer centered.
+                let gutter = AstraScrollGutter.reserved
+                AstraScrollView(gutter: gutter) {
                     contents
+                        .padding(.leading, gutter.width)
                         .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
                             dockHeight = $0
                         }
@@ -54,11 +68,11 @@ struct OrbitHomeChat: View {
                 .defaultScrollAnchor(.bottom)
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: min(maximumHeight, dockHeight ?? maximumHeight))
+                .frame(maxWidth: ComposerMetrics.homeWidth + 2 * gutter.width)
             } else {
-                contents
+                contents.frame(maxWidth: ComposerMetrics.homeWidth)
             }
         }
-        .frame(maxWidth: ComposerMetrics.homeWidth)
         .id(controller.main?.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-home-chat")
@@ -78,6 +92,7 @@ struct OrbitHomeChat: View {
             if let main {
                 recent(main, writable: writable)
                     .chatAppearance(compact: true)
+                    .filePreviewLinks(for: main.target)
                 ChatInboxLink(workspace: workspace, target: main.target)
                 if let requests = controller.snapshot?.modelRequests, !requests.isEmpty {
                     if requests.count == 1, let request = requests.first {
@@ -101,7 +116,7 @@ struct OrbitHomeChat: View {
                     UsageDenialNotice(expiry: expiry, providerID: main.provider, connections: workspace.providerConnections,
                                       refresh: controller.refresh)
                 }
-                if !writable || main.needsReconciliation || main.paused ||
+                if !writable || main.needsReconciliation || main.paused || main.hasRecoveryNotice ||
                     (main.state == "stopping" && !main.continuingCursorConversation) {
                     Button {
                         if writable { controller.prepareQueueReview(main) }

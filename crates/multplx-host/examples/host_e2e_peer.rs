@@ -20,6 +20,9 @@ mod cli;
 #[path = "host_e2e/library.rs"]
 mod library;
 
+#[path = "host_e2e/native.rs"]
+mod native;
+
 use serde_json::{Value, json};
 use std::{
     env,
@@ -178,6 +181,7 @@ impl Peer {
                     }
                 }
                 self.cli_config(&mut response["config"]);
+                self.native_config(&mut response["config"]);
                 if self.controls.join("new-managed-hook").exists() {
                     response["config"]["features"]["hooks"] = json!(true);
                 }
@@ -420,6 +424,16 @@ impl Peer {
                     self.record("reviewed-server", Value::Null);
                 }
                 if method == "thread/start" {
+                    // The test links the still-locked source process lease here.
+                    // Observe custody before the new thread can receive any input.
+                    let source = self.controls.join("handoff-source");
+                    if source.exists() {
+                        let lease = File::open(source).unwrap();
+                        self.record(
+                            "handoff-checkout",
+                            json!({"released":lease.try_lock_shared().is_ok(),"cwd":self.cwd}),
+                        );
+                    }
                     library::check_tools(&p["dynamicTools"]);
                     if self.controls.join("assigned-apps").exists() {
                         let guidance = p["developerInstructions"].as_str().unwrap();
@@ -446,6 +460,11 @@ impl Peer {
                     serde_json::from_str::<String>(arg.strip_prefix("model=")?).ok()
                 });
                 if self.controls.join("trace-native-effort").exists() {
+                    if method == "thread/resume" {
+                        let mut fields = p.as_object().unwrap().keys().collect::<Vec<_>>();
+                        fields.sort_unstable();
+                        self.record("resume-fields", json!(fields));
+                    }
                     self.record(
                         "thread-effort",
                         json!([
@@ -474,7 +493,16 @@ impl Peer {
                         expected["approvalPolicy"] = self.approval();
                         expected["approvalsReviewer"] = json!("user");
                     }
-                    if self.controls.join("preferences").exists() || p.get("model").is_some() {
+                    // The two-model catalog also serves an automatic Main.
+                    // No model on argv means it must resume without a model
+                    // override or a fabricated default effort. Explicit saves
+                    // still have to send the complete reviewed parameters.
+                    let override_model = if self.controls.join("preferences").exists() {
+                        requested.is_some()
+                    } else {
+                        p.get("model").is_some()
+                    };
+                    if override_model {
                         let catalog = self.controls.join("catalog");
                         let rows: Value;
                         let (model, effort) = if catalog.exists() {
@@ -686,6 +714,10 @@ impl Peer {
         if self.text == "no-ack" {
             return;
         }
+        if self.text == "controlled lost ack" {
+            self.record("peer-loss", Value::Null);
+            process::exit(1);
+        }
         let turn = json!({"id":self.turn,"status":"inProgress"});
         reply(id, json!({"turn":turn}));
         notify("turn/started", json!({"threadId":self.session,"turn":turn}));
@@ -699,6 +731,16 @@ impl Peer {
                     "last":{"inputTokens":7,"outputTokens":1,"totalTokens":8},"modelContextWindow":32}}),
             );
         }
+        if matches!(
+            self.text.as_str(),
+            "controlled lost tool" | "controlled held tool"
+        ) {
+            return self.lost_tool();
+        }
+        if self.text == "controlled local output" {
+            return self.local_images();
+        }
+        self.native_results();
         let mut sequence = 0;
         if let Some(answer) = library::run(&self.text.clone(), |name, args| {
             sequence += 1;
@@ -830,6 +872,30 @@ impl Peer {
                     "command":"echo fixture","kind":"command","cwd":self.cwd,
                     "availableDecisions":["accept",negative]}})
                 );
+            }
+            "fixture-pr-created" => {
+                // Simulated provider frames only. Never run a command or call GitHub.
+                for (id, command, exit, number) in [
+                    ("read", "cat PRIVATE", 0, 41),
+                    ("failed", "gh pr create --body PRIVATE", 1, 42),
+                    ("success", "/bin/zsh -lc 'gh pr create --fill'", 0, 43),
+                ] {
+                    let mut item = json!({"id":id,"type":"commandExecution","status":"inProgress","command":command});
+                    notify(
+                        "item/started",
+                        json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+                    );
+                    item["status"] = json!(if exit == 0 { "completed" } else { "failed" });
+                    item["exitCode"] = json!(exit);
+                    item["aggregatedOutput"] =
+                        json!(format!("https://github.com/Team/Project/pull/{number}\n"));
+                    notify(
+                        "item/completed",
+                        json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+                    );
+                }
+                // Let the test inspect discovery before a final answer exists.
+                self.waiting = Some("finish-wait");
             }
             "suggestion fixture" | "Measure suggestions." => self.offer_sample(p),
             _ if self.controls.join("prompt-suggestions").exists() => self.offer_sample(p),
@@ -1058,6 +1124,9 @@ impl Peer {
         let args = if let Ok(commit) = fs::read_to_string(self.controls.join("deferred-commit")) {
             json!({"summary":"[no-change] This fixture only checks the existing commit","commit":commit,
                 "checks":["passed: git rev-parse HEAD"]})
+        } else if let Ok(links) = fs::read_to_string(self.controls.join("preview-artifact")) {
+            // Use the same verified receipt path as an ordinary researcher.
+            json!({"summary":"Release documents","artifact":links})
         } else {
             json!({"summary":"Research complete","artifact":"Verified leaf report"})
         };
@@ -1083,9 +1152,12 @@ impl Peer {
             }
             return;
         }
-        if self.text == "wait" && self.controls.join("drop-active").exists() {
-            // The test has observed our turn ID. Simulate transport loss
-            // without a terminal event or an interrupt acknowledgement.
+        if self.text == "controlled lost tool"
+            || (matches!(self.text.as_str(), "wait" | "controlled held tool")
+                && self.controls.join("drop-active").exists())
+        {
+            // Lose the transport without a terminal event or interrupt ack.
+            // Held cases let the client enqueue or edit first.
             self.record("peer-loss", Value::Null);
             process::exit(1);
         }
@@ -1122,6 +1194,11 @@ impl Peer {
     }
 
     fn answer(&self) -> Value {
+        if self.text == "controlled local output" {
+            let text = "![Shown](sample.png)\n![New](render.png)\n[Open](context.png)\n```md\n![Ignored](context.png)\n```";
+            return json!({"id":format!("reply-{}",self.turn),"type":"agentMessage",
+                "phase":"final_answer","text":text});
+        }
         json!({"id":format!("reply-{}",self.turn),"type":"agentMessage","text":format!("Received: {}", self.text)})
     }
 

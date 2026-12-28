@@ -4,13 +4,17 @@ import Testing
 
 actor NativePortfolioPeer: NativeHostTransport {
     let source: String
+    let path: String?
+    let summary: String
     let count: Int
     private(set) var calls: [String] = []
     private var error: NativeHostError?
 
-    init(count: Int = 1, source: String = "Example") {
+    init(count: Int = 1, source: String = "Example", path: String? = "reader.html", summary: String = "Document") {
         self.count = count
         self.source = source
+        self.path = path
+        self.summary = summary
     }
 
     func fail(_ error: NativeHostError?) { self.error = error }
@@ -42,7 +46,7 @@ actor NativePortfolioPeer: NativeHostTransport {
             let id: String
             let snapshot: NativeHostSnapshot
         }
-        let evidence = NativeEvidence(id: "artifact", summary: "Document", path: "reader.html",
+        let evidence = NativeEvidence(id: "artifact", summary: summary, path: path,
                                       verified: true, target: agents.last?.target)
         let snapshot = NativeHostSnapshot(ownerID: "live", homeID: "main", cursor: 2, service: "foreground",
                                           readOnly: false, observedAtMs: 1000, agents: agents, evidence: [evidence])

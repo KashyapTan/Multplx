@@ -3,6 +3,252 @@ import XCTest
 
 final class ChatUITests: WorkspaceUITestCase {
     @MainActor @objc
+    func testChatOpensLocalDocumentsAndExplainsMissingFilesWithoutSendingTheDraft() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        let request = "Show the release files."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 2)
+        selectWorker("Writer", in: app)
+        draft("Keep this comment", in: app, worker: true)
+        try await checkLocalDocuments(in: app, fromReceipt: false)
+        try openDocument("Missing.txt", in: app)
+        let failure = element("file-preview-error", app).staticTexts.matching(NSPredicate(
+            format: "value CONTAINS %@ OR label CONTAINS %@", "File not found", "File not found")).firstMatch
+        XCTAssertTrue(failure.existsOrWait(timeout: 5))
+        button("file-preview-retry", app).click()
+        XCTAssertTrue(failure.existsOrWait(timeout: 5))
+        let reader = try filePreview(in: app)
+        assertDetailsHidden(["Local reports/"], in: reader)
+        reader.buttons["file-preview-close"].click()
+        try requireSetup(reader.waitForNonExistence(timeout: 5), "Missing-file viewer stayed open")
+        transcript(app, recipient: "Writer")
+        expect(element("worker-composer", app), NSPredicate(format: "value == %@", "Keep this comment"))
+        let events = try await peer()
+        XCTAssertEqual(events.filter { $0.name == "input" }.count, 2)
+    }
+
+    @MainActor @objc
+    func testVerifiedArtifactOpensLocalDocumentsAndReturnsToTasks() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        let request = "Share the file receipt."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 2)
+        tasks(app)
+        let search = app.textFields["task-search"]
+        search.click()
+        search.typeText("Release documents")
+        button("Browse artifacts", app).click()
+        let entry = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "artifact-result-", "Release documents")).element
+        try requireSetup(entry.existsOrWait(timeout: 8) && entry.isHittable, "Missing verified release report")
+        entry.click()
+        let reader = try filePreview(in: app)
+        try checkReceiptPointer(in: app, reader: reader)
+        try await checkLocalDocuments(in: app, fromReceipt: true)
+        reader.buttons["file-preview-close"].click()
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+        expect(search, NSPredicate(format: "value == %@", "Release documents"))
+    }
+
+    @MainActor
+    private func checkReceiptPointer(in app: XCUIApplication, reader: XCUIElement) throws {
+        // The keyboard actions are separate buttons. Exercise the selectable
+        // receipt itself before Tab can reveal one of those buttons.
+        let text = reader.textViews["file-preview-receipt-text"]
+        let back = reader.buttons["file-preview-back"]
+        let lines = ["Release documents", "", "Dashboard · Status board.html · Plan.md", "", "Notes.txt · Missing.txt"]
+        let expected = lines.joined(separator: "\n")
+        // Receipt text has no inset and fits its lines. Both targets start at
+        // the leading edge. Measure again after selection changes focus.
+        func lineHeight() throws -> CGFloat {
+            try requireSetup(text.wait(for: \.isHittable, toEqual: true, timeout: 5) &&
+                             text.value as? String == expected && !back.exists, "Expected the five-line release receipt")
+            let frame = text.frame
+            let height = frame.height / CGFloat(lines.count)
+            try requireSetup(reader.frame.contains(frame) && (16...32).contains(height) && frame.width >= height * 18,
+                             "Clipped or wrapped receipt text \(frame)")
+            try requireSetup(ownsForeground(app), "Receipt lost foreground")
+            return height
+        }
+        let row = try lineHeight()
+        let origin = text.coordinate(withNormalizedOffset: .zero)
+        let dashboard = origin.withOffset(CGVector(dx: row, dy: row * 2.5))
+        let end = origin.withOffset(CGVector(dx: row * 3, dy: row * 2.5))
+        dashboard.click(forDuration: 0.15, thenDragTo: end)
+
+        func openNotesAndReturn(_ action: String) throws {
+            let height = try lineHeight()
+            let notes = reader.textViews["file-preview-text"]
+            let heading = reader.staticTexts["Notes.txt"]
+            try requireSetup(!notes.exists && !heading.exists, "Notes still present before " + action)
+            text.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: height, dy: height * 4.5)).click()
+
+            try requireSetup(notes.existsOrWait(timeout: 5) && heading.exists && !text.exists &&
+                             (notes.value as? String)?.trimmingCharacters(in: .newlines) == "Keep the old build available.",
+                             action + " did not open Notes.txt")
+            try requireSetup(ownsForeground(app) && back.isHittable, "Missing Back from Notes.txt")
+            back.click()
+            try requireSetup(back.waitForNonExistence(timeout: 5) && notes.waitForNonExistence(timeout: 5) &&
+                             !heading.exists && text.existsOrWait(timeout: 5) && text.value as? String == expected,
+                             "One Back should restore the original release receipt after " + action)
+        }
+
+        // These are separate physical interactions. The restored receipt has
+        // no selection and must open the document on its very first click.
+        try openNotesAndReturn("First click after selecting Dashboard")
+        try openNotesAndReturn("First click on the restored receipt")
+    }
+
+    @MainActor
+    private func openDocument(_ name: String, in app: XCUIApplication, click: Bool = false) throws {
+        let overlay = element("file-preview", app)
+        let inReader = overlay.exists
+        let container = inReader ? overlay : agentWindow(app)
+        let prefix = inReader ? "file-preview-link-" : "chat-file-link-"
+        let link = container.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH 'Open ' AND label CONTAINS %@", prefix, name)).element
+        try requireSetup(link.existsOrWait(timeout: 8) && link.isEnabled && ownsForeground(app),
+                         "Missing local file action for " + name)
+        XCTAssertEqual(container.links.count, 0, "Native URL actions could bypass the app's local reader")
+        // These buttons overlap. XCTest can report an inactive sibling as hittable
+        // or miss the visible one. Follow the keyboard indicator shown by the app.
+        if !inReader { element("worker-composer", app).click() }
+        for _ in 0..<18 {
+            try requireSetup(ownsForeground(app), "Lost focus while finding " + name)
+            // Shift-Tab leaves the composer without inserting indentation.
+            app.typeKey(XCUIKeyboardKey.tab.rawValue, modifierFlags: inReader ? [] : .shift)
+            if link.value as? String == "Keyboard focus" { break }
+        }
+        try requireSetup(link.value as? String == "Keyboard focus" && ownsForeground(app),
+                         "Tab did not reach " + name)
+        if click {
+            // Click the visible button, bypassing the overlapping AX hit test.
+            let frame = link.frame
+            let bounds = container.frame
+            try requireSetup(!frame.isEmpty && bounds.contains(frame), "Clipped file action for " + name)
+            container.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).click()
+        } else {
+            app.typeKey(" ", modifierFlags: [])
+        }
+        let reader = try filePreview(in: app)
+        let heading = reader.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR title == %@ OR value == %@", name, name, name)).firstMatch
+        try requireSetup(heading.existsOrWait(timeout: 5), "Wrong document after opening " + name)
+        XCTAssertFalse(element("chat-message-tray", app).exists)
+    }
+
+    @MainActor
+    private func checkLocalDocuments(in app: XCUIApplication, fromReceipt: Bool) async throws {
+        for name in ["Status board.html", "Plan.md", "Notes.txt"] {
+            try openDocument(name, in: app, click: name == "Notes.txt")
+            let source = element("file-preview-text", app)
+            let back = app.buttons["file-preview-back"]
+            if name == "Status board.html" {
+                // Match only rendered content, never the file title or its source.
+                let web = element("file-preview", app).webViews.firstMatch
+                try await requirePreviewText("Release dashboard", in: web, exact: true)
+                let toggle = button("file-preview-source", app)
+                XCTAssertEqual(toggle.label, "View source")
+                reviewWindow(app, named: "HTML report in the document viewer")
+                toggle.click()
+                expect(source, NSPredicate(format: "value CONTAINS %@", "<h1>Release dashboard</h1>"))
+            } else if name == "Plan.md" {
+                let markdown = element("file-preview-markdown", app)
+                XCTAssertTrue(markdown.existsOrWait(timeout: 5))
+                // The Notes link inside Plan.md is relative to the document, not the agent.
+                try openDocument("Notes.txt", in: app)
+                expect(source, NSPredicate(format: "value CONTAINS %@", "Keep the old build available."))
+                back.click()
+                XCTAssertTrue(markdown.existsOrWait(timeout: 5))
+            } else {
+                expect(source, NSPredicate(format: "value CONTAINS %@", "Keep the old build available."))
+            }
+            if fromReceipt {
+                back.click()
+                XCTAssertTrue(element("file-preview-receipt", app).existsOrWait(timeout: 5))
+            } else {
+                app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+                XCTAssertTrue(element("file-preview", app).waitForNonExistence(timeout: 5))
+                XCTAssertFalse(element("chat-message-tray", app).exists)
+            }
+        }
+    }
+
+    @MainActor @objc
+    func testInlineDiagramsAndHTMLExpandWithoutOpeningMessageActions() async throws {
+        let app = try await launch(connectedChat: true, profile: "previews")
+        prepareClipboard()
+        let request = "Prepare the release review."
+        send(request, in: app)
+        try received(request, in: app, timeout: 20)
+        try await waitForEvent("terminal", count: 3)
+        for (name, source, before, after) in [
+            ("Planner", "A[Build] --> B[Verify]", "Proposed rollout", "before deploying."),
+            ("Designer", "<h1>Ready for release</h1>", "Current status", "End of report.")
+        ] {
+            selectWorker(name, in: app)
+            let window = agentWindow(app)
+            let reply = window.groups["chat-message-assistant"]
+            let toggle = reply.buttons["inline-visualization-toggle"]
+            try requireSetup(toggle.existsOrWait(timeout: 8), "Missing inline preview in " + name + " reply")
+            // A paragraph with an app-owned link exposes its visible words as a
+            // single accessible label. Ordinary prose is still a static text value.
+            for phrase in [before, after] {
+                try await requirePreviewText(phrase, in: reply, timeout: .seconds(5))
+            }
+            // Designer also sent a regular HTML code example. Only the explicit preview gets a card.
+            if name == "Designer" {
+                if !toggle.isHittable { window.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: 1600) }
+                let sample = reply.staticTexts.matching(NSPredicate(
+                    format: "value CONTAINS %@", "<code>Example only</code>")).firstMatch
+                try requireSetup(sample.existsOrWait(timeout: 5), "The ordinary HTML sample should stay text")
+            }
+            try requireSetup(app.buttons.matching(identifier: "inline-visualization-toggle").count == 1,
+                             "Expected exactly one inline preview")
+            try requireSetup(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
+                             "Cannot interact with the inline preview")
+            let expand = button("inline-visualization-expand", app)
+            expect(expand, NSPredicate(format: "enabled == true"))
+            reviewWindow(app, named: name + " inline preview with surrounding prose")
+            toggle.click()
+            expect(toggle, NSPredicate(format: "value == %@", "Collapsed"))
+            toggle.click()
+            expect(toggle, NSPredicate(format: "value == %@", "Expanded"))
+            let switcher = button("inline-visualization-source", app)
+            switcher.click()
+            expect(switcher, NSPredicate(format: "label == %@", "Show preview"))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", source))
+                .firstMatch.existsOrWait(timeout: 5))
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            button("inline-visualization-copy", app).click()
+            XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.contains(source) == true)
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            switcher.click()
+            expand.click()
+            let reader = try filePreview(in: app)
+            reader.buttons["file-preview-source"].click()
+            expect(element("file-preview-text", app), NSPredicate(format: "value CONTAINS %@", source))
+            app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+            transcript(app, recipient: name)
+            XCTAssertFalse(element("chat-message-tray", app).exists)
+            if name == "Planner" {
+                try openDocument("Plan.md", in: app)
+                XCTAssertTrue(element("file-preview-markdown", app).existsOrWait(timeout: 5))
+                button("file-preview-close", app).click()
+                XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
+            }
+            closeSheet(app)
+        }
+        let events = try await peer()
+        XCTAssertEqual(events.filter { $0.name == "input" }.count, 3)
+    }
+
+    @MainActor @objc
     func testWorkspaceThemeAndMenuAttentionPersistWithDraft() async throws {
         let app = try await launch()
         draft("Keep my settings draft", in: app)
