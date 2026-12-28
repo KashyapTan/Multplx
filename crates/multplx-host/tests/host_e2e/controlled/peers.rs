@@ -369,6 +369,7 @@ fn a_valid_id_does_not_cross_workspace_sessions() {
 fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrator() {
     let lab = Lab::new();
     let mut host = lab.connected();
+    lab.mark("individual-inventory");
     let session = host.read("snapshot")["workspace_session_id"].clone();
     let [author, reader] = [
         "0d058130-efb7-4bb5-aef3-bef86bf78dc2",
@@ -398,6 +399,7 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     );
     let first = host.until(|s| idle(s, &author));
     assert_eq!(lab.inputs(), ["orchard first"]);
+    assert_eq!(agent(&first, &author)["name"], "orchard first");
 
     // The first prompt in a second thread can reference the first thread.
     let target = &agent(&first, &reader)["target"];
@@ -417,6 +419,27 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
         agent(&ready, &author)["target"]["session_id"],
         agent(&ready, &reader)["target"]["session_id"]
     );
+    let inventories = lab
+        .events()
+        .into_iter()
+        .filter(|e| e["event"] == "individual-inventory")
+        .collect::<Vec<_>>();
+    assert_eq!(inventories.len(), 2);
+    for event in inventories {
+        let tools = event["data"].as_array().unwrap();
+        for expected in ["mx_application", "mx_ask", "mx_reply"] {
+            assert!(tools.contains(&json!(expected)));
+        }
+        for denied in [
+            "mx_delegate",
+            "mx_report_status",
+            "mx_record_evidence",
+            "mx_deliver",
+        ] {
+            assert!(!tools.contains(&json!(denied)));
+        }
+    }
+    fs::remove_file(lab.controls.join("individual-inventory")).unwrap();
     let side = side_chat::question(&mut host, agent(&ready, &author));
     assert_eq!(
         agent(&side, &author)["messages"],
@@ -426,7 +449,8 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     for (sender, recipient) in [(&author, &reader), (&reader, &author)] {
         let source = agent(&ready, sender);
         let destination = agent(&ready, recipient);
-        let name = destination["name"].as_str().unwrap();
+        // Peer labels do not disclose the user’s first message.
+        let name = agent(&blank, recipient)["name"].as_str().unwrap();
         host.accept(json!({"op":"send","target":source["target"],"mode":"queue",
             "text":format!("peer fixture wake {name}")}));
         let delivered = host.until(|s| {
@@ -434,7 +458,7 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
         });
         let input = inputs(&lab, destination);
         let body = envelope(input.last().unwrap());
-        assert_eq!(body["name"], source["name"]);
+        assert_eq!(body["name"], agent(&blank, sender)["name"]);
         assert_eq!(body["text"], "New finding");
         assert!(main_target(&delivered)["session_id"].is_null());
         assert_eq!(agent(&delivered, "main")["messages"], json!([]));
@@ -443,7 +467,8 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
 
     // Peer IDs remain scoped to the original workspace session.
     let peers = directory(&mut host, &reader);
-    let peer = named(&peers, agent(&ready, &author)["name"].as_str().unwrap());
+    assert!(!peers.to_string().contains("orchard first"));
+    let peer = named(&peers, agent(&blank, &author)["name"].as_str().unwrap());
     assert_eq!(peer["role"], "worker");
     let old = host.read("snapshot");
     sessions::create(&mut host, &old);

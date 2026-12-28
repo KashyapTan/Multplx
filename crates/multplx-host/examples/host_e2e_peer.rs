@@ -438,6 +438,15 @@ impl Peer {
                         self.record("side-inventory", json!(self.cwd));
                         self.record("full_access", json!(self.full));
                     }
+                    if self.controls.join("individual-inventory").exists() {
+                        let names = p["dynamicTools"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|tool| &tool["name"])
+                            .collect::<Vec<_>>();
+                        self.record("individual-inventory", json!(names));
+                    }
                     if self.controls.join("assigned-apps").exists() {
                         let guidance = p["developerInstructions"].as_str().unwrap();
                         for app in ["Slack", "Google Drive"] {

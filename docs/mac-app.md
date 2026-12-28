@@ -280,7 +280,9 @@ Choose **+** beside the Multplx logo on Home or **New Thread** in the **Threads*
 The new chat opens in the current session with an empty history and its own draft.
 It uses the session’s project when one is selected, or a private workspace otherwise.
 Check the model and reasoning effort in the composer before sending your first message.
-Creating a thread starts no model turn.
+Creating a thread leaves the model idle.
+After you send a message, its opening words become the thread title.
+Other agents see a label such as **Thread 1** in their directory.
 
 An individual thread has no parent, so its node on Home has no connecting line.
 Select it there or in **Threads** to continue.
