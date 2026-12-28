@@ -47,12 +47,17 @@ struct AgentLifecycle: View {
                                                      readOnly: readOnly, pending: pending).isEnabled)
                 }
             } else if !agent.queue.isEmpty && agent.target.taskID != "main" && agent.allowsConversation {
-                Text("Review queued messages in Chat. Cancellation protects unsent drafts.")
+                Text(agent.isIndividual ? "Review queued messages in Chat." :
+                        "Review queued messages in Chat. Cancellation protects unsent drafts.")
             } else if actions.isEmpty && !agent.allowsConversation {
                 Text("Read-only entry.")
             }
-            if agent.target.taskID != "main", agent.state != "retired", !agent.archived,
-               agent.hasLifecycleProjection {
+            if agent.isIndividual {
+                if !agent.archived, let reason = agent.archiveBlocker {
+                    Text("Archive entry · \(reason)").textSelection(.enabled)
+                }
+            } else if agent.target.taskID != "main", agent.state != "retired", !agent.archived,
+                      agent.hasLifecycleProjection {
                 AstraDisclosure("Unavailable actions") {
                     if let snapshot = host.snapshot, let reason = AgentAction.archiveRestriction(agent, in: snapshot) {
                         Text("Archive entry · \(reason)").textSelection(.enabled)

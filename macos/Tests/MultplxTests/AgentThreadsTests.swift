@@ -2,6 +2,17 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+extension AgentFixture {
+    static func sidebarThread(_ number: Int, state: String = "idle", turn: String? = nil) -> NativeAgent {
+        let id = "thread-\(number)"
+        let target = NativeTarget(homeID: "home-\(id)", ownerID: "owner", epoch: 1, conversationID: id,
+                                  taskID: id, attemptID: "attempt-\(id)", generation: 1, revision: 1,
+                                  executionID: "execution-\(id)", sessionID: nil, turnID: turn)
+        return NativeAgent(target: target, name: "Thread \(number)", role: "worker", provider: "claude",
+                           state: state, projectID: "shop", requestedModel: "selected")
+    }
+}
+
 struct AgentThreadsTests {
     private func rows(_ state: NativeHostSnapshot) throws -> [AgentThreads.Row] {
         let snapshot = try PortfolioSnapshot(native: state, home: AgentFixture.home)
@@ -31,6 +42,62 @@ struct AgentThreadsTests {
         #expect(tree.filter(filter.matches).map(\.agent.id) == ["leaf"])
         filter.searching = false
         #expect(tree.filter(filter.matches).count == 4)
+    }
+
+    @Test func individualThreadsAreSearchablePeersWithNoTreeGuides() throws {
+        var state = AgentFixture.snapshot()
+        var hidden = AgentFixture.sidebarThread(1)
+        hidden.graphHidden = true
+        var earlier = AgentFixture.sidebarThread(2)
+        earlier.archived = true
+        state.agents.insert(hidden, at: 1)
+        state.agents.append(earlier)
+        let tree = try rows(state)
+        let direct = tree.filter { $0.agent.isIndividual }
+        #expect(tree.filter { !$0.agent.isIndividual }.map(\.depth) == [0, 1, 2, 1])
+        #expect(direct.count == 2)
+        #expect(direct.allSatisfy { $0.parent == nil && $0.depth == 0 && $0.continuing.isEmpty && !$0.node.isRoot })
+        #expect(direct.allSatisfy { $0.role == "Individual thread" && $0.provider == .claude })
+        let live = try #require(direct.first { $0.agent.target == hidden.target })
+        let history = try #require(direct.first { $0.agent.target == earlier.target })
+        #expect(live.node.graphHidden && live.node.task?.canMessage == true && live.status == .waiting)
+        #expect(history.node.task?.canMessage == false && history.status == .done)
+        var navigation = AgentThreadNavigation()
+        navigation.mode = .status
+        navigation.collapsed = [.waiting, .done]
+        #expect(!navigation.entries(tree).contains { $0.id == live.id })
+        navigation.searching = true
+        navigation.query = "individual thread"
+        #expect(tree.filter(navigation.matches).map(\.id) == direct.map(\.id))
+        navigation.query = "worker"
+        #expect(tree.filter(navigation.matches).map(\.id) == direct.map(\.id))
+        navigation.query = "Thread 1"
+        #expect(navigation.entries(tree.filter(navigation.matches)).map(\.id) == [live.id])
+        navigation.reveal(group: live.status)
+        #expect(navigation.entries(tree).filter { $0.id == live.id }.count == 1)
+        #expect(!navigation.entries(tree).contains { $0.id == history.id })
+    }
+
+    @Test func individualControlsUseOnlySessionAndArchiveCapabilities() {
+        var state = AgentFixture.snapshot()
+        func actions(_ agent: NativeAgent) -> [AgentAction] {
+            state.agents[3] = agent
+            return AgentAction.available(for: agent.target, in: state)
+        }
+        var thread = AgentFixture.sidebarThread(1)
+        #expect(actions(thread).isEmpty)
+        thread.canArchive = true
+        #expect(actions(thread) == [.archive])
+        thread.archiveBlocker = "Pending work"
+        #expect(actions(thread).isEmpty)
+        thread.archived = true
+        #expect(actions(thread) == [.open])
+        #expect(actions(AgentFixture.sidebarThread(1, state: "busy", turn: "turn")) == [.stop])
+        var paused = AgentFixture.sidebarThread(1, state: "interrupted")
+        paused.paused = true
+        #expect(actions(paused) == [.resume])
+        #expect(AgentHandoff(paused) == nil)
+        #expect(AgentTransfer.choices(for: paused.target, in: state).isEmpty)
     }
 
     @Test func openingATaskRevealsTheSelectedThreadAndKeepsOtherGroupsCollapsed() throws {

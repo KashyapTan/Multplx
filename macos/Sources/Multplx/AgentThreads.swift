@@ -57,6 +57,8 @@ struct AgentThreads {
             return parts.joined(separator: " · ")
         }
 
+        var roleDescription: String { agent.isIndividual ? role + " · Worker" : role }
+
         var role: String {
             if node.isRoot { return "Head orchestrator" }
             return node.role == "Coordinator" ? "Sub-orchestrator" : node.role

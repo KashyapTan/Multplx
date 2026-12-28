@@ -135,6 +135,12 @@ enum AgentAction: String, CaseIterable, Identifiable {
         let worker = target.taskID != "main"
         if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }
         let session = sessionActions(agent, in: snapshot)
+        // A direct chat has session controls and an explicit archive
+        // capability. It has no assignment to complete, cancel or retire.
+        if agent.isIndividual {
+            guard agent.canArchive == true, archiveRestriction(agent, in: snapshot) == nil else { return session }
+            return session + [.archive]
+        }
         guard worker, agent.hasLifecycleProjection, agent.state != "retired" else { return session }
         // Only the host can distinguish queued routes from unsent drafts,
         // verify reports, and account for outstanding effects and dependents.
@@ -176,7 +182,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
 
     private static func sessionActions(_ agent: NativeAgent, in snapshot: NativeHostSnapshot) -> [Self] {
         let target = agent.target
-        let worker = target.taskID != "main" && !agent.hasLifecycleProjection
+        let worker = target.taskID != "main" && !agent.isIndividual && !agent.hasLifecycleProjection
         guard agent.allowsConversation || agent.state == "cancelled" else { return [] }
         if target.turnID != nil || agent.state == "starting" {
             return ["starting", "busy", "blocked"].contains(agent.state) ? [.stop] : []

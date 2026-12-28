@@ -417,6 +417,70 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test(arguments: [760, 1240])
+    func individualThreadCanSwitchAndReferenceSessionPeers(width: Int) async throws {
+        let domain = "IndividualSidebar.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var state = AgentFixture.snapshot()
+        state.workspaceSessionID = "main"
+        state.workspaceSessions = [.init(id: "main", title: "Today", updatedAtMs: 3, activeCount: 0, pendingCount: 1)]
+        var direct = AgentFixture.sidebarThread(1)
+        direct.chatReference = ChatReference(id: "one", name: direct.name, role: direct.role, sessionTitle: "Today",
+                                             state: direct.state, updatedAtMs: 0, currentSession: true)
+        state.agents.append(direct)
+        state.agents[2].chatReference = ChatReference(id: "two", name: "Details", role: "reviewer", sessionTitle: "Today",
+                                                       state: "blocked", updatedAtMs: 0, currentSession: true)
+        let peer = state.agents[2]
+        let fixture = try await AgentWorkspaceFixture(state: state, defaults: defaults)
+        defer { ChatDrafts.flushPendingWrites(); fixture.close() }
+        let workspace = fixture.workspace
+        let main = try #require(state.main)
+        workspace.showPrimaryChat()
+        let size = CGSize(width: CGFloat(width), height: 680)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        func button(_ id: String) -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id && $0.isEnabled && $0.role == .button }
+        }
+        func press(_ id: String) async throws {
+            try await view.wait(for: id) { button(id) != nil }
+            try #require(button(id)).press()
+        }
+        let draft = workspace.chat.drafts.drafts(for: main.target)
+        draft.draft.text = "Keep this in main"
+        if width == 760 { try await press("agent-threads-open") }
+        let create = "agent-threads-new-thread"
+        try await view.wait(for: "New Thread") { button(create)?.label == "New Thread" }
+        let row = "agent-thread-" + PortfolioTask.key(for: direct.target)
+        try await press(row)
+        try await view.wait(for: "direct recipient") {
+            workspace.sheet?.agent?.node.hostAgent?.target == direct.target &&
+                (width == 760 ? button("agent-threads-open") != nil : button(row)?.isSelected == true)
+        }
+        let editor = workspace.chat.drafts.drafts(for: direct.target)
+        #expect(editor !== draft && editor.draft.text.isEmpty)
+        let reference = try #require(ChatReferenceDrop(id: "two").resolve(host: workspace.host, recipient: direct))
+        editor.draft.text = "@Det"
+        let token = try #require(ComposerToken(editor.draft.text, selection: NSRange(location: 4, length: 0)))
+        let search = try #require(ChatReferencePage.Search(host: workspace.host, agent: direct, token: token, anchors: []))
+        #expect(search.target == direct.target && search.session == "main")
+        try ComposerInvocation.chat(reference).apply(to: editor.draft, replacing: token)
+        #expect(ChatReferenceDrop(id: "one").resolve(host: workspace.host, recipient: peer) == direct.chatReference)
+        #expect(ChatReferenceDrop(id: "one").resolve(host: workspace.host, recipient: direct) == nil)
+        let selection = try #require(workspace.sheet?.agent)
+        #expect(workspace.openThread(main.target, from: selection, in: fixture.snapshot))
+        #expect(workspace.chat.drafts.drafts(for: main.target) === draft)
+        #expect(draft.draft.text == "Keep this in main" && draft.draft.chatReferences.isEmpty)
+        #expect(editor.draft.chatReferences == [reference])
+        #expect(await fixture.peer.writes.isEmpty)
+    }
+
     @Test func openingTheCurrentThreadReturnsToItsTranscriptWithoutReplacingTheEditor() async throws {
         let fixture = try await AgentWorkspaceFixture()
         defer { ChatDrafts.flushPendingWrites(); fixture.close() }

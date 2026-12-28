@@ -152,13 +152,22 @@ struct AgentThreadsShell<Conversation: View>: View {
             failed = true
             return
         }
-        let task = scope.model.byID[PortfolioTask.key(for: target)]
+        reveal(target)
+    }
+
+    private func reveal(_ target: NativeTarget) {
+        // Creation opens a new selection after a host refresh. Its row
+        // cannot be in the snapshot that initiated the command.
+        let key = PortfolioTask.key(for: target)
+        let selected = workspace.sheet?.agent?.node
+        let task = scope.model.byID[key] ?? (selected?.id == key ? selected : nil)
         navigation.reveal(group: task.map { AgentThreadStatus(node: $0, state: workspace.host.snapshot) })
         panels.drawer = nil
     }
 
     private func threads(width: CGFloat, covered: Bool = false) -> some View {
-        AgentThreadsSidebar(workspace: workspace, scope: scope, navigation: $navigation, select: select, covered: covered) {
+        AgentThreadsSidebar(workspace: workspace, scope: scope, source: selection, navigation: $navigation,
+                            select: select, onCreate: reveal, covered: covered) {
             if panels.drawer == .threads { panels.drawer = nil } else { panels.showThreads = false }
         }
         .frame(width: width)

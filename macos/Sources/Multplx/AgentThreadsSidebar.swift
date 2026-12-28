@@ -50,7 +50,7 @@ struct AgentThreadNavigation {
     var search: String { searching ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
 
     func matches(_ row: AgentThreads.Row) -> Bool {
-        search.isEmpty || [row.node.title, row.agent.name, row.agent.id, row.role, row.node.statusLabel,
+        search.isEmpty || [row.node.title, row.agent.name, row.agent.id, row.roleDescription, row.node.statusLabel,
                            row.node.task?.project.displayName ?? ""].contains { $0.localizedStandardContains(search) }
     }
 
@@ -86,8 +86,10 @@ struct AgentThreadNavigation {
 struct AgentThreadsSidebar: View {
     let workspace: Workspace
     let scope: AgentWorkspaceScope
+    let source: GraphAgentSelection
     @Binding var navigation: AgentThreadNavigation
     let select: (NativeTarget) -> Void
+    let onCreate: (NativeTarget) -> Void
     let covered: Bool
     let close: () -> Void
     @FocusState private var focusedSearch: Bool
@@ -100,6 +102,18 @@ struct AgentThreadsSidebar: View {
         let results = navigation.search.isEmpty ? threads.rows : threads.rows.filter(navigation.matches)
         VStack(spacing: 0) {
             heading
+            if !workspace.demo {
+                NewThreadButton(workspace: workspace, selection: source, onOpen: onCreate) {
+                    HStack(spacing: 8) {
+                        AstraIcon("plus", size: 14)
+                        Text("New Thread")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(AstraButtonStyle())
+                .padding(.horizontal, 17).padding(.bottom, 10)
+                .accessibilityIdentifier("agent-threads-new-thread")
+            }
             if navigation.searching { search(results) }
             modes
             list(results)
@@ -274,7 +288,7 @@ struct AgentThreadsSidebar: View {
         // must not open every archive or subscribe to the active keystrokes.
         let counts = active ? nil : workspace.chat.drafts.loadedCounts(ChatDraftKey(row.agent.target))
         let hasDraft = (counts?.count ?? 0) > 0 || counts?.heldID != nil
-        let detail = [row.role, row.status.rawValue, row.node.statusLabel, row.modelDescription,
+        let detail = [row.roleDescription, row.status.rawValue, row.node.statusLabel, row.modelDescription,
                       hasDraft ? "Draft" : nil].compactMap { $0 }.joined(separator: " · ")
         return Button { select(row.agent.target) } label: {
             HStack(spacing: 8) {
