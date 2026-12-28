@@ -136,7 +136,9 @@ struct AgentSettings: Identifiable, Sendable {
 
     var permission: AgentPermission? { preferences.flatMap { AgentPermission(rawValue: $0.permission) } }
 
-    var workerAccess: WorkerAccess? { agent.isIndividual ? nil : WorkerAccess(preferences) }
+    // Both fields are host-projected for conversations with a worker limit.
+    // A direct thread can set its own limit without changing the main chat.
+    var workerAccess: WorkerAccess? { WorkerAccess(preferences) }
 
     var availablePermissions: [AgentPermission] {
         AgentPermission.allCases.filter { preferences?.permissions.contains($0.rawValue) == true }

@@ -23,24 +23,30 @@ struct AgentTransfer: Encodable, Identifiable, Sendable {
               !prior.archived, prior.target.turnID == nil, prior.queue.isEmpty,
               !prior.isWorking, !pending.contains(prior.target) else { return [] }
 
-        func eligibleAncestor(_ candidate: NativeAgent) -> Bool {
+        // Peers share a session and can share a physical home. Follow the
+        // recorded parents instead, excluding this assignment's own subtree.
+        func root(of candidate: NativeAgent) -> String? {
             var node = candidate
             var seen = Set([target.conversationID])
             while seen.insert(node.id).inserted {
-                guard node.target.ownerID == target.ownerID, !node.archived else { return false }
-                if node.target.taskID == "main" { return node.parentID == nil }
-                guard let parentID = node.parentID, let next = agents[parentID] else { return false }
+                guard node.target.ownerID == target.ownerID, !node.archived else { return nil }
+                if node.target.taskID == "main" || node.isIndividual {
+                    return node.parentID == nil && node.target.homeID == snapshot.homeID ? node.id : nil
+                }
+                guard let parentID = node.parentID, let next = agents[parentID] else { return nil }
                 node = next
             }
-            return false
+            return nil
         }
+        guard let source = root(of: prior) else { return [] }
 
         return snapshot.agents.compactMap { candidate in
             let parent = candidate.target
             guard candidate.id != old, candidate.state == "idle", parent.turnID == nil,
                   !candidate.paused, candidate.queue.isEmpty, !pending.contains(parent),
-                  parent.taskID == "main" || ["coordinator", "sub-orchestrator"].contains(candidate.role),
-                  eligibleAncestor(candidate) else { return nil }
+                  parent.taskID == "main" || candidate.isIndividual ||
+                      ["coordinator", "sub-orchestrator"].contains(candidate.role),
+                  root(of: candidate) == source else { return nil }
             return Self(target: target, parent: parent, previousParent: prior.target, label: candidate.name)
         }
     }

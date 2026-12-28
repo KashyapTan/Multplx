@@ -9,6 +9,10 @@ extension NativeTarget {
 }
 
 extension NativeAgent {
+    // Direct threads share the workspace home on the wire, but their
+    // children report to the thread's own lease.
+    var assignmentHome: String { isIndividual ? id : target.homeID }
+
     var awaitingModel: Bool { provider == "pending" && state == "blocked" }
 
     var allowsConversation: Bool {
@@ -146,7 +150,7 @@ extension PortfolioSnapshot {
         // each thread under its conversation ID, separately from delegation.
         let liveHomes = native.agents.filter {
             !$0.archived && $0.target.ownerID == native.ownerID
-        }.map { $0.isIndividual ? $0.id : $0.target.homeID }
+        }.map(\.assignmentHome)
         guard Set(native.projects.map(\.id)).count == native.projects.count,
               native.projects.allSatisfy({ !$0.id.isEmpty }),
               Set(liveHomes).count == liveHomes.count else { throw PortfolioError.invalidSnapshot }
@@ -258,7 +262,7 @@ extension PortfolioSnapshot {
             let latest = agent.messages.last { $0.role == "assistant" || $0.role == "system" }
             tasks.append(PortfolioTask(key: key, taskID: target.taskID, title: agent.name, role: agent.role,
                 state: agent.state, statusLabel: target.ownerID == native.ownerID ? agent.portfolioLabel : "Historical owner", project: project, priority: 0,
-                ownerHome: target.homeID, parentID: parent?.target.taskID, parentHome: parent?.target.homeID,
+                ownerHome: agent.assignmentHome, parentID: parent?.target.taskID, parentHome: parent?.assignmentHome,
                 rootID: native.homeID, freshness: fresh, provider: agent.provider, decisions: decisionRows,
                 summary: agent.reason, artifacts: files, unavailableEvidence: unavailable, reviewURL: nil,
                 isHistory: history, isReconciliation: agent.needsReconciliation, briefRevision: revision,
