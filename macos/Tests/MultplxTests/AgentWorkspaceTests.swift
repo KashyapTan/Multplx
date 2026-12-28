@@ -767,6 +767,7 @@ struct AgentWorkspaceTests {
         workspace.zoom.set(zoom)
         let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
             .environment(\.accessibilityEnabled, true).defaultAppStorage(defaults)
+            .transaction { $0.disablesAnimations = true }
         let view = HostedView(shell, width: 1024, height: 642)
         defer { view.close() }
         view.window.simulatesKeyWindow = true
