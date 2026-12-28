@@ -96,6 +96,10 @@ impl State {
         source: &Integration,
         library: Option<LibraryUse>,
     ) {
+        // A side turn must not change Settings or evict workspace history.
+        if target.is_side_chat() {
+            return;
+        }
         let Some(chat) = self.chats.get(&target.conversation_id) else {
             return;
         };
