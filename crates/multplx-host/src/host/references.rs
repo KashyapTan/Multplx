@@ -190,7 +190,7 @@ impl State {
         };
         Some(ChatReference {
             id: self.reference_id(cid),
-            name: label(&agent.name).unwrap_or_else(|| "Agent".into()),
+            name: label(&chat.display_name()).unwrap_or_else(|| "Agent".into()),
             role: agent.role.clone(),
             session_title: label(&title).unwrap_or_else(|| "Session".into()),
             state: state.into(),
@@ -222,6 +222,9 @@ impl State {
     }
 
     pub(super) fn project_references(&self, chat: &Chat, agent: &mut Agent) {
+        if chat.agent.target.is_worker_thread() {
+            agent.name = chat.display_name().into_owned();
+        }
         agent.chat_reference = self.metadata(chat);
         if chat.references.is_empty() {
             return;

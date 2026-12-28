@@ -60,6 +60,18 @@ impl Chat {
             .unwrap_or_default()
     }
 
+    /// The first direct message is a title for the user only. Keep the
+    /// stable Thread N label in peer lists, shared handles and provider input.
+    pub(in crate::host) fn display_name(&self) -> std::borrow::Cow<'_, str> {
+        if self.agent.target.is_worker_thread() && events::search::public(self.session_preview()) {
+            let title = self.session_title();
+            if !title.is_empty() {
+                return title.into();
+            }
+        }
+        self.agent.name.as_str().into()
+    }
+
     pub(in crate::host) fn session_title(&self) -> String {
         self.session_preview()
             .trim()

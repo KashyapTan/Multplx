@@ -69,6 +69,13 @@ pub enum Command {
         target: Target,
         expected_workspace_session_id: String,
     },
+    /// Add an empty, user-directed worker to the current workspace session.
+    CreateWorkerThread {
+        target: Target,
+        expected_workspace_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+    },
     SelectWorkspaceSession {
         target: Target,
         expected_workspace_session_id: String,
@@ -801,6 +808,7 @@ impl Command {
         match self {
             Self::Hello | Self::Health | Self::Snapshot => None,
             Self::CreateWorkspaceSession { target, .. }
+            | Self::CreateWorkerThread { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
             | Self::SearchChatReferences { target, .. }
@@ -1695,6 +1703,11 @@ impl Request {
                 target,
                 expected_workspace_session_id,
             }
+            | Command::CreateWorkerThread {
+                target,
+                expected_workspace_session_id,
+                ..
+            }
             | Command::SelectWorkspaceSession {
                 target,
                 expected_workspace_session_id,
@@ -1703,6 +1716,20 @@ impl Request {
                 identifier(expected_workspace_session_id)?;
                 if !target.is_main() {
                     return Err("session navigation requires the main conversation".into());
+                }
+                if let Command::CreateWorkerThread { project_id, .. } = &self.command {
+                    // This ID also names the worker's lease and Git reservation.
+                    if self.id.len() > 64
+                        || !self
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err("Invalid thread identifier.".into());
+                    }
+                    if let Some(id) = project_id {
+                        identifier(id)?;
+                    }
                 }
                 if let Command::SelectWorkspaceSession {
                     workspace_session_id,

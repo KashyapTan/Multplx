@@ -104,7 +104,9 @@ impl Chat {
     }
 
     fn has_edit_assignment(&self) -> bool {
-        (self.agent.role == "implementer" || self.agent.target.is_side_chat())
+        (self.agent.role == "implementer"
+            || self.agent.target.is_side_chat()
+            || self.agent.target.is_worker_thread())
             && self.agent.project_id.is_some()
     }
 
@@ -117,8 +119,13 @@ impl Chat {
             // SelectProject changes delegation context. Main always starts
             // and recovers in its private scratch directory, never a lease.
             agent.role == "orchestrator" && agent.parent_id.is_none() && checkout.is_none()
-        } else if agent.target.is_side_chat() {
-            agent.role == "side_chat"
+        } else if agent.target.is_side_chat() || agent.target.is_worker_thread() {
+            agent.role
+                == if agent.target.is_worker_thread() {
+                    "worker"
+                } else {
+                    "side_chat"
+                }
                 && agent.parent_id.is_none()
                 && checkout.map(|c| &c.project_id) == agent.project_id.as_ref()
         } else {
@@ -422,7 +429,9 @@ impl State {
     fn accepts_binding(&self, agent: &Agent, p: &ProviderInfo) -> bool {
         let t = &agent.target;
         let chat = &self.chats[&t.conversation_id];
-        if !ROLES.contains(&agent.role.as_str()) {
+        if !ROLES.contains(&agent.role.as_str())
+            && !(t.is_worker_thread() && agent.role == "worker")
+        {
             return false;
         }
         if agent.provider == p.id {
@@ -437,8 +446,8 @@ impl State {
     fn can_choose_provider(&self, agent: &Agent) -> bool {
         let t = &agent.target;
         let chat = &self.chats[&t.conversation_id];
-        t.is_main()
-            && agent.role == "orchestrator"
+        ((t.is_main() && agent.role == "orchestrator")
+            || (t.is_worker_thread() && agent.role == "worker"))
             && t.session_id.is_none()
             && chat.account.is_none()
             && agent.preferences.is_none()
@@ -553,6 +562,7 @@ impl Host {
             if state.role_support(p) {
                 p.roles = ROLES.map(String::from).into();
                 p.roles.push("side_chat".into());
+                p.roles.push("worker".into());
             }
         }
         for agent in &mut snapshot.agents {
@@ -711,6 +721,7 @@ impl Host {
                 }
                 if *permission != ReadOnly
                     && chat.has_edit_assignment()
+                    && !(target.is_worker_thread() && state.projects.unallocated(target)?)
                     && !state
                         .projects
                         .checkout(target)?
