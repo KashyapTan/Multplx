@@ -17,8 +17,8 @@ import Observation
     // Advance the comparison point once per host-confirmed change. A later
     // provider change cannot reuse a handoff already seen by this selection.
     func adoptHandoff(_ current: GraphNode?) {
-        guard let current, current.id == node.id, let old = node.hostAgent,
-              current.hostAgent?.receivedHandoff(from: old) == true else { return }
+        guard let current, current.id == node.id, let old = node.hostAgent, let next = current.hostAgent,
+              next.receivedHandoff(from: old) || next.changedThreadProvider(from: old) else { return }
         node = current
     }
 
@@ -29,7 +29,7 @@ import Observation
             return expected.target.belongsToAssignment(actual.target)
                 && expected.target.ownerID == actual.target.ownerID
                 && expected.target.epoch == actual.target.epoch
-                && expected.provider == actual.provider
+                && (expected.provider == actual.provider || actual.changedThreadProvider(from: expected))
         }
         return current.hostAgent == nil && node.hostAgent == nil
             && node.task?.attemptID == current.task?.attemptID

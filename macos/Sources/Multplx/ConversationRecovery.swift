@@ -50,7 +50,7 @@ struct ConversationRecovery {
             if let parent = agent.parentID {
                 guard parent != agent.id, let previousParent = old[parent], let liveParent = current[parent],
                       unchanged(previousParent, liveParent) else { continue }
-            } else if agent.id != after.id { continue }
+            } else if agent.id != after.id && !agent.isIndividual { continue }
             var origins = priorLeases[agent.id] ?? []
             if rotated { origins.insert(Lease(prior.target)) }
             if !origins.isEmpty { retained[agent.id] = origins }

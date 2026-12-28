@@ -83,6 +83,9 @@ struct AgentModal: View {
             .onChange(of: scope.readOnly ? nil : agent.handoffID, initial: true) { _, marker in
                 if marker != nil { selection.adoptHandoff(current) }
             }
+            .onChange(of: scope.readOnly || !agent.isIndividual ? nil : agent.provider, initial: true) { _, provider in
+                if provider != nil { selection.adoptHandoff(current) }
+            }
         } else {
             standaloneInspector.id(selection.id)
         }
