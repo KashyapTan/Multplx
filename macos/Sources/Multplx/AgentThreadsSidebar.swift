@@ -107,7 +107,6 @@ struct AgentThreadsSidebar: View {
         .background(AstraStyle.rail)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-threads")
-        .onChange(of: workspace.threadSearchRequest) { focusedSearch = true }
         .onChange(of: navigation.searching) {
             if !navigation.searching {
                 highlighted = nil
@@ -149,7 +148,13 @@ struct AgentThreadsSidebar: View {
             TextField("Search threads", text: $navigation.query)
                 .textFieldStyle(.plain).focused($focusedSearch)
                 .accessibilityIdentifier("agent-threads-query")
-                .onAppear { focusedSearch = true }
+                // Wait for AppKit to attach the new field. Only a fresh
+                // Cmd-F should request focus again while it stays mounted.
+                .background {
+                    WorkspaceSearchFocus(overridesAutomaticFocus: true)
+                        .id(workspace.threadSearchRequest)
+                        .allowsHitTesting(false)
+                }
                 .onChange(of: navigation.query) { highlighted = results.first?.id }
                 .onKeyPress(.downArrow) { move(1, in: results) }
                 .onKeyPress(.upArrow) { move(-1, in: results) }

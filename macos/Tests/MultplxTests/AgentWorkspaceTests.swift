@@ -460,6 +460,91 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func threadSearchTakesTypingOnPresentationAndExplicitShortcutOnly() async throws {
+        let panel = try await PanelFixture()
+        defer { panel.close() }
+        let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var state = AgentFixture.snapshot()
+        let writer = AgentFixture.target("writer")
+        state.agents = [
+            state.agents[0],
+            NativeAgent(target: writer, name: "Writer", role: "implementer", provider: "codex", state: "idle", parentID: "main")
+        ]
+        state.questions = []
+        state.evidence = []
+        let peer = AgentEventPeer(state)
+        let host = NativeHostStore(home: home.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host, github: panel.reader, welcomeDefaults: panel.defaults,
+                                  noticeDelivery: .init(available: false, authorize: { false }, add: { _ in }, remove: { _ in }))
+        await host.refresh()
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(panel.defaults)
+            .environment(\.accessibilityEnabled, true)
+        let view = HostedView(shell, width: 1105, height: 730)
+        defer { view.close() }
+        try await view.wait(for: "Home composer focus") {
+            (view.window.firstResponder as? NSTextView)?.accessibilityIdentifier() == "chat-composer"
+        }
+        try #require(workspace.showAgent(writer))
+        func composer() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" }
+        }
+        func query() -> NSTextField? {
+            view.views(NSTextField.self).first { $0.placeholderString == "Search threads" }
+        }
+        func focusedQuery() async throws -> NSTextView {
+            try await view.wait(for: "thread search receives typing") {
+                query()?.currentEditor() != nil && query()?.currentEditor() === view.window.firstResponder
+            }
+            return try #require(query()?.currentEditor() as? NSTextView)
+        }
+        try await view.wait(for: "Writer composer focus") { composer() != nil && view.window.firstResponder === composer() }
+        let editor = try #require(composer())
+        editor.insertText("Retain this", replacementRange: editor.selectedRange())
+        defer { ChatDrafts.flushPendingWrites() }
+        let draft = workspace.chat.drafts.drafts(for: writer).draft
+        try await view.wait(for: "Writer draft") { draft.text == "Retain this" }
+        try await view.clickButton("Search threads")
+        let search = try await focusedQuery()
+        search.insertText("Writer", replacementRange: search.selectedRange())
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        view.window.sendEvent(escape)
+        try await view.wait(for: "Escape dismissed search") { query() == nil }
+        #expect(workspace.sheet?.agent?.node.title == "Writer")
+        try #require(view.window.makeFirstResponder(editor))
+        try await view.clickButton("Search threads")
+        let reopened = try await focusedQuery()
+        #expect(reopened.string.isEmpty)
+
+        // Cmd-F must refocus a mounted field. Ordinary composer edits must not.
+        try #require(view.window.makeFirstResponder(editor))
+        editor.insertText(" draft", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        try await view.wait(for: "updated Writer draft") { draft.text == "Retain this draft" }
+        #expect(view.window.firstResponder === editor)
+        workspace.threadSearchRequest &+= 1
+        let refocused = try await focusedQuery()
+        refocused.insertText("Orchestrator", replacementRange: refocused.selectedRange())
+        try await view.wait(for: "filtered Orchestrator") {
+            !view.widgetElements().contains { $0.id == "agent-thread-" + PortfolioTask.key(for: writer) }
+        }
+        refocused.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "Return opened Orchestrator") {
+            query() == nil && workspace.sheet?.agent?.node.title == "Orchestrator"
+        }
+        try await view.clickButton("Hide threads")
+        try await view.wait(for: "sidebar collapsed") {
+            !view.widgetElements().contains { $0.id == "agent-threads" }
+        }
+        workspace.threadSearchRequest &+= 1
+        let revealed = try await focusedQuery()
+        #expect(revealed.string.isEmpty)
+        #expect(draft.text == "Retain this draft")
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func statusRowsFollowTheLiveRecipientWithoutSwitchingModes() async throws {
         let domain = "ThreadSelection.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
@@ -522,11 +607,15 @@ struct AgentWorkspaceTests {
         let current = try #require(workspace.sheet?.agent)
         try #require(workspace.openThread(designer, from: current, in: fixture.snapshot))
         try await check(sibling, "Designer")
+        // Search immediately, while the new composer's automatic focus may still be pending.
         try await press("agent-threads-search")
-        try await view.wait(for: "thread search") { element("agent-threads-query") != nil }
-        let field = try #require(view.views(NSTextField.self).first { $0.isEditable })
-        try #require(view.window.makeFirstResponder(field))
-        let editor = try #require(field.currentEditor() as? NSTextView)
+        try await view.wait(for: "focused thread search") {
+            view.views(NSTextField.self).contains {
+                $0.placeholderString == "Search threads" && $0.currentEditor() != nil
+                    && $0.currentEditor() === view.window.firstResponder
+            }
+        }
+        let editor = try #require(view.window.firstResponder as? NSTextView)
         editor.insertText("Writer", replacementRange: NSRange(location: 0, length: 0))
         try await view.wait(for: "filtered Writer") { element(child) != nil && element(sibling) == nil }
         editor.insertNewline(nil)

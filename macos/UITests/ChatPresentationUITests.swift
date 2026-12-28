@@ -1057,11 +1057,18 @@ extension ChatUITests {
         working.click()
         try requireSetup(worker.existsOrWait(timeout: 5) && worker.isSelected, "Expanded group lost selection")
         let search = button("agent-threads-search", app)
-        search.click()
         let query = element("agent-threads-query", app)
-        try requireSetup(query.existsOrWait(timeout: 5) && query.isHittable && ownsForeground(app), "No thread search")
-        query.click()
-        query.typeText("leaf")
+        func filterThreads() throws {
+            try requireSetup(search.isHittable && ownsForeground(app), "Thread search unavailable")
+            search.click()
+            try requireSetup(ownsForeground(app), "The signed fixture lost focus before search")
+            // Typing through the application catches an unfocused search field.
+            // Clicking or typing through the field would give it focus.
+            app.typeText("leaf")
+            try requireSetup(query.existsOrWait(timeout: 5) && query.value as? String == "leaf",
+                             "Thread search did not receive the complete query on opening")
+        }
+        try filterThreads()
         try requireSetup(working.waitForNonExistence(timeout: 5) && worker.isSelected, "Search did not filter the group")
         XCTAssertTrue(timeline.isSelected)
         search.click()
@@ -1069,6 +1076,14 @@ extension ChatUITests {
         button("agent-threads-tree", app).click()
         button("agent-tab-chat", app).click()
         draft("Leaf notes", in: app, worker: true)
+        try filterThreads()
+        let workerDraft = element("worker-composer", app)
+        expect(workerDraft, NSPredicate(format: "value == %@", "Leaf notes"))
+        try requireSetup(ownsForeground(app), "The signed fixture lost focus before Escape")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        try requireSetup(query.waitForNonExistence(timeout: 5) && coordinator.existsOrWait(timeout: 5)
+                         && worker.isSelected, "Escape did not restore the selected worker in the tree")
+        expect(workerDraft, NSPredicate(format: "value == %@", "Leaf notes"))
 
         func switchTo(_ target: XCUIElement, _ name: String, expecting text: String) throws {
             try requireSetup(target.isHittable && ownsForeground(app), "Thread is unavailable")
