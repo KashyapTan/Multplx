@@ -813,10 +813,12 @@ extension MultplxUITests {
         openRail.click()
         let rail = element("agent-thread-rail", app)
         try requireSetup(rail.existsOrWait(timeout: 5), "Missing compact Tasks and Git")
-        // XCTest can report no hit point for a visible overlay button. Exercise
-        // its center directly, well inside the drawer and away from the backdrop.
+        // Check the accessibility hit, then click the center of the control
+        // well inside the drawer and away from the backdrop.
         let dismiss = rail.buttons["agent-rail-close"]
         try requireSetup(dismiss.existsOrWait(timeout: 5) && dismiss.isEnabled, "Missing enabled drawer dismissal")
+        try requireSetup(dismiss.wait(for: \.isHittable, toEqual: true, timeout: 5),
+                         "Cannot reach Close in the compact panel")
         let target = dismiss.frame
         try requireSetup(!target.isEmpty && rail.frame.insetBy(dx: 2, dy: 2).contains(target)
                          && window.frame.contains(target) && ownsForeground(app),

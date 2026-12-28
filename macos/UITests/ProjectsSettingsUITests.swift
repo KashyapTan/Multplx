@@ -266,12 +266,14 @@ extension MultplxUITests {
             if open.exists { open.click() }
             try requireSetup(rail.existsOrWait(timeout: 5), "Missing chat side panel")
         }
-        // XCTest can report no hit point for visible drawer controls. Check the
-        // accessible button and its bounds, then exercise the real pointer path.
+        // A mounted button can be visible while an overlapping accessibility
+        // group intercepts the hit. Check both hit routing and the physical click.
         @discardableResult
         func clickRail(_ control: XCUIElement, label: String, row: Bool) throws -> String {
             try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
                              "Missing or disabled " + label)
+            try requireSetup(control.wait(for: \.isHittable, toEqual: true, timeout: 8),
+                             "Cannot reach " + label + " in the chat side panel")
             try requireSetup(control.label == label, "Wrong accessible label for " + label)
             let id = control.identifier
             let frame = control.frame
