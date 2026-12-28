@@ -297,3 +297,130 @@ struct ChatReaderTests {
         #expect(targetVisible(), "Restored prompt no longer visible in \(scroll.contentView.bounds)")
     }
 }
+
+extension ChatReaderTests {
+    @Observable @MainActor fileprivate final class Panel {
+        var width: CGFloat
+        var drafts = ChatDrafts()
+        var messages: [ChatMessage]
+
+        init(width: CGFloat) {
+            self.width = width
+            let plots = (1...26).map {
+                "Plot \($0). Review the planting date and irrigation window before harvest."
+            }.joined(separator: "\n\n")
+            let text = """
+            Check the nursery schedule
+
+            \(plots)
+
+            Review https://github.com/tools/common/pull/1
+
+            ```html-preview
+            <h1>Harvest planner</h1><p>Review the orchard before planting.</p>
+            ```
+
+            End of report.
+            """
+            messages = [ChatMessage(id: "prompt", role: .user, text: text, status: "sent"),
+                        ChatMessage(id: "report", role: .assistant, text: text, status: "completed")]
+        }
+    }
+
+    private struct PanelReader: View {
+        let panel: Panel
+
+        var body: some View {
+            ChatTranscriptReader(visit: nil, messages: panel.messages, submissions: panel.drafts) {
+                VStack(alignment: .leading, spacing: 20) {
+                    ChatMessageRows(messages: panel.messages, lazyHistorySpacing: 20) { _ in EmptyView() }
+                }
+                .chatConversationColumn(gutter: .reserved).padding(.vertical, 30)
+            }
+            .chatMessageSurface()
+            .environment(\.askInSideChat, { _ in })
+            .frame(width: panel.width, height: 550)
+            .id(ObjectIdentifier(panel.drafts))
+        }
+    }
+
+    // At 1105 points Side Chat can replace Tasks/Git and the thread list,
+    // or just the list. Both wider and narrower reflows must be reversible.
+    @Test(arguments: [CGFloat(553), 841])
+    func resizingSideChatKeepsTheVisibleParagraphUntilTheReaderMoves(width: CGFloat) async throws {
+        let panel = Panel(width: width)
+        let view = HostedView(PanelReader(panel: panel), width: 1040, height: 800)
+        defer { view.close() }
+        func plot(_ index: Int) -> NSTextView? {
+            view.views(ChatSelectableText.TextView.self).first { $0.string.hasPrefix("Plot \(index).") }
+        }
+        try await view.wait(for: "long answer") { plot(15)?.enclosingScrollView != nil }
+        let scroll = try #require(plot(15)?.enclosingScrollView)
+        let clip = scroll.contentView
+        let document = try #require(scroll.documentView)
+        func tail() -> Bool { abs(document.frame.height - clip.bounds.maxY) < 1 }
+        func resize(_ next: CGFloat) async throws {
+            let before = clip.bounds.width
+            panel.width = next
+            try await view.wait(for: "reflow at \(next)") {
+                view.host.layoutSubtreeIfNeeded()
+                return clip.bounds.width != before
+            }
+            try await afterLayout(view)
+        }
+        func scrollTo(_ target: CGFloat) async throws {
+            // Send a real wheel delta only to this hidden scroll view.
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                             wheel1: Int32(clip.bounds.minY - target), wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+            try await view.wait(for: "wheel position") { abs(clip.bounds.minY - target) < 2 }
+            try await afterLayout(view)
+        }
+        func read(_ index: Int) async throws {
+            let row = try #require(plot(index))
+            try await scrollTo(row.convert(row.bounds, to: clip).midY)
+        }
+        func crossesTop(_ index: Int) -> Bool {
+            guard let row = plot(index) else { return false }
+            let rect = row.convert(row.bounds, to: clip)
+            return rect.minY <= clip.bounds.minY && rect.maxY >= clip.bounds.minY
+        }
+        try await view.wait(for: "opening at the end", until: tail)
+        try await resize(696)
+        #expect(tail())
+        // A temporary clamp near the end during a drag must not opt the
+        // reader back into following. A real scroll to the end should.
+        try await scrollTo(clip.bounds.minY - 9)
+        let nearEnd = clip.bounds.minY
+        for step: CGFloat in [620, 553, 696] { try await resize(step) }
+        #expect(abs(clip.bounds.minY - nearEnd) < 1)
+        try await scrollTo(document.frame.height - clip.bounds.height)
+        #expect(tail())
+        let height = document.frame.height
+        panel.messages.append(ChatMessage(id: "more", role: .assistant, text: "Another update.", status: "streaming"))
+        try await view.wait(for: "follow the new text") { document.frame.height > height && tail() }
+        try await resize(width)
+        #expect(tail())
+
+        try await read(15)
+        let origin = clip.bounds.minY
+        for _ in 0..<3 {
+            try await resize(696)
+            #expect(crossesTop(15))
+            try await resize(width)
+            #expect(abs(clip.bounds.minY - origin) < 1)
+        }
+        try await resize(696)
+        try await read(10)
+        try await resize(width)
+        #expect(crossesTop(10))
+
+        // A new selection owns its own reader and starts at its own tail.
+        panel.drafts = ChatDrafts()
+        try await view.wait(for: "different conversation") {
+            guard let next = plot(15)?.enclosingScrollView, next !== scroll,
+                  let content = next.documentView else { return false }
+            return abs(next.contentView.bounds.maxY - content.frame.height) < 1
+        }
+    }
+}
