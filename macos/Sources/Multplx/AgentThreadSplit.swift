@@ -58,12 +58,12 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
     @ViewBuilder let panel: Panel
 
     @Namespace private var space
-    @GestureState private var translation: CGFloat = 0
+    @GestureState private var translation: CGFloat? = nil
     @FocusState private var focused: Bool
     @State private var hovering = false
 
     var body: some View {
-        let width = layout.resized(by: translation)
+        let width = layout.resized(by: translation ?? 0)
         ZStack(alignment: .trailing) {
             content
                 .padding(.trailing, layout.rail ? width + 1 : 0)
@@ -87,7 +87,7 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
     }
 
     private func divider(_ width: CGFloat) -> some View {
-        let highlighted = focused || hovering || translation != 0
+        let highlighted = focused || hovering || translation != nil
         return Rectangle()
             .fill(highlighted ? AstraStyle.muted : AstraStyle.line)
             .frame(width: highlighted ? 2 : 1)
@@ -103,6 +103,14 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
             .focused($focused)
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
                 move(key.key == .leftArrow ? -16 : 16)
+                return .handled
+            }
+            .onKeyPress(.escape, phases: .down) { key in
+                // Leave live drag cancellation to the gesture. The drawer
+                // already handles Escape through its own backdrop.
+                guard focused, layout.sideChat, layout.rail, !layout.threadsDrawer,
+                      translation == nil, key.modifiers.isEmpty else { return .ignored }
+                dismiss()
                 return .handled
             }
             .accessibilityElement(children: .ignore)

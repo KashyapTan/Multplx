@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -88,5 +88,64 @@ struct AgentThreadSplitTests {
         #expect(panels.layout(width: 1240, parent: origin).rail)
         panels.closeTasks()
         #expect(!panels.layout(width: 1240, parent: origin).rail)
+    }
+}
+
+private struct DividerFixture: View {
+    let side: Bool
+    let dismiss: () -> Void
+    let resized: (Int) -> Void
+    @State private var width = 408
+
+    var body: some View {
+        let layout = AgentThreadLayout(width: 1105, showThreads: true, showRail: true,
+                                       sideChat: side, preferredWidth: CGFloat(width))
+        AgentThreadSplit(layout: layout, dismiss: dismiss, preferredWidth: $width) {
+            Color.clear
+        } panel: {
+            Color.gray
+        }
+        .onChange(of: width) { resized(width) }
+    }
+}
+
+extension AgentThreadSplitTests {
+    @MainActor @Test(arguments: [false, true], [false, true])
+    func focusedDividerHandlesEscapeOnlyForDockedSideChat(side: Bool, useArrows: Bool) async throws {
+        // Test without a header cancel shortcut. An empty Side Chat may
+        // receive focus on the divider before that shortcut is available.
+        var closes = 0
+        var widths = [Int]()
+        let split = DividerFixture(side: side, dismiss: { closes += 1 }, resized: { widths.append($0) })
+        let view = HostedView(split.environment(\.accessibilityEnabled, true), width: 1105, height: 730)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        func frame() -> CGRect? {
+            view.widgetElements().first { $0.id == "agent-rail-divider" }?.frame
+        }
+        func key(_ code: UInt16, _ text: String, modifiers: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            view.window.sendEvent(event)
+        }
+        try await view.wait(for: "divider mounted") { frame() != nil }
+        let screen = try #require(frame())
+        let rect = view.host.convert(view.window.convertFromScreen(screen), from: nil)
+        let start = CGPoint(x: rect.midX, y: rect.midY)
+        let initial = side ? 408 : 300
+        let change = side ? -60 : 24
+        try view.drag(from: start, to: CGPoint(x: start.x + CGFloat(change), y: start.y))
+        try await view.wait(for: "pointer width") { widths.last == initial - change }
+        if useArrows {
+            try key(123, "\u{f702}", modifiers: [.function, .numericPad])
+            try await view.wait(for: "left arrow width") { widths.last == initial - change + 16 }
+            try key(124, "\u{f703}", modifiers: [.function, .numericPad])
+            try await view.wait(for: "right arrow width") { widths.last == initial - change }
+        }
+        try key(53, "\u{1b}", modifiers: .option)
+        #expect(closes == 0)
+        try key(53, "\u{1b}")
+        #expect(closes == (side ? 1 : 0))
     }
 }
