@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3009" height="672" viewBox="0 0 1003 224" role="img" aria-labelledby="title">
+  <title id="title">Multplx Horizontal</title>
+  <g transform="translate(30 112)"><g transform="translate(85 0) scale(.85)"><g fill="none" stroke="#fff" stroke-width="12" stroke-linecap="butt">
+    <circle id="orbit" r="94"/>
+    <path id="line-1" d="M-56 -75.4983V75.4983 M56 -75.4983V75.4983"/>
+    <path id="line-2" d="M-56 -50L0 -8L56 -50"/>
+    <path id="line-3" d="M-56 -9Q0 27 0 61 M56 -9Q0 27 0 61 M0 61V94"/>
+  </g></g>
+<g transform="translate(224 -50)"><g fill="none" stroke-width="12" stroke="#fff">
+      <path transform="translate(6 0)" d="M0 100V6H2L45 47L88 6H90V100"/>
+      <path transform="translate(125 0)" d="M0 0V54C0 108 80 108 80 54V0"/>
+      <path transform="translate(234 0)" d="M0 0V39C0 75 20 94 61 94H76"/>
+      <path transform="translate(303 0)" d="M0 6H94M47 6V100"/>
+      <path transform="translate(422 0)" d="M0 100V6H46C90 6 90 60 46 60H0"/>
+      <path transform="translate(529 0)" d="M0 0V39C0 75 20 94 61 94H76"/>
+      <path transform="translate(627 0)" d="M0 100L84 6M42 6H84V47 M0 0C17 44 48 80 90 94"/>
+    </g></g></g>
+</svg>

@@ -183,26 +183,3 @@ private struct SidebarHighlight: ViewModifier {
             .astraRenderTrace(.selection)
     }
 }
-
-struct SidebarBrand: View {
-    let scope: String
-
-    var body: some View {
-        let mark = AppBrand.workspaceMark
-        let markHeight: CGFloat = 22
-        return HStack(spacing: 8) {
-            Image(nsImage: mark)
-                .renderingMode(.template)
-                .resizable()
-                .interpolation(.high)
-                .scaledToFit()
-                .foregroundStyle(.primary)
-                .frame(width: markHeight * mark.size.width / mark.size.height, height: markHeight)
-                .accessibilityLabel("Multplx Orbit")
-                .accessibilityIdentifier("\(scope)-brand-mark")
-            Text("Multplx")
-                .font(.astra(.title3, weight: .semibold))
-                .accessibilityIdentifier("\(scope)-brand-title")
-        }
-    }
-}

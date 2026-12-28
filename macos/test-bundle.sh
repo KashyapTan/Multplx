@@ -18,10 +18,17 @@ plutil -lint "$app/Contents/Info.plist"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/multplx-bundle-test.XXXXXXXX")
 scratch=$(realpath "$scratch")
 trap 'rm -rf "$scratch"' EXIT
-logo=multplx-orbit-white.svg
+logo=Multplx-White.svg
 resources="$app/Contents/Resources"
-cmp "$directory/Sources/Multplx/Resources/multplx-orbit.svg" "$resources/multplx-orbit.svg"
-cmp "$directory/Sources/Multplx/Resources/$logo" "$resources/$logo"
+for artwork in "$logo" Multplx-Horizontal-White.svg; do
+  cmp "$directory/Sources/Multplx/Resources/$artwork" "$resources/$artwork"
+done
+for legacy in "$resources"/multplx-orbit{,-white}.svg; do
+  if [[ -e $legacy ]]; then
+    echo "Unexpected legacy artwork in bundle: $legacy" >&2
+    exit 1
+  fi
+done
 diff -qr "$directory/Sources/Multplx/Resources/Fonts" "$resources/Fonts"
 diff -qr "$directory/Sources/Multplx/Resources/NativeKit" "$resources/NativeKit"
 diff -qr "$directory/Sources/Multplx/Resources/Reservoir" "$resources/Reservoir"

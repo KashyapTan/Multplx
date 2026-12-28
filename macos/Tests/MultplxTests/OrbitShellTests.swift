@@ -387,6 +387,9 @@ extension NativeSessionTests {
                 let core = ["workspace-new-session", "workspace-find-agent", "workspace-recenter",
                             "workspace-history", "workspace-setup"]
                 try await view.wait(for: "five core actions") { actions() == core }
+                let titles = view.widgetElements().filter { $0.id == "workspace-brand-title" }
+                #expect(titles.count == 1)
+                #expect(titles.first?.role == .image && titles.first?.label == "Multplx")
                 #expect(!view.widgetElements().contains { $0.id == "workspace-agent-menu" })
                 try view.click(CGPoint(x: width - 190, y: 30))
                 try await view.wait(for: "New session") { workspace.sheet?.id == WorkspaceSheet.newSession.id }

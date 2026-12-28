@@ -43,7 +43,7 @@ struct MacAppUpdateView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Image(nsImage: AppBrand.workspaceMark).renderingMode(.template).resizable()
-                    .scaledToFit().frame(width: 20, height: 16).foregroundStyle(AstraStyle.muted)
+                    .scaledToFit().frame(width: 20, height: 20).foregroundStyle(AstraStyle.muted)
                     .accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) { nameAndBuild }

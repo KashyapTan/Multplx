@@ -105,7 +105,7 @@ struct AgentGraphView: View {
         let messageNode = model.byID[selectedID ?? GraphModel.rootID]
         return HStack(alignment: .center, spacing: 12) {
             Image(nsImage: AppBrand.workspaceMark)
-                .renderingMode(.template).resizable().scaledToFit().frame(width: 30, height: 22)
+                .renderingMode(.template).resizable().scaledToFit().frame(width: 28, height: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Agent hierarchy")
