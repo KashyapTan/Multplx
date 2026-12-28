@@ -118,7 +118,7 @@ import HostBridge
         #if MULTPLX_UI_TESTS
         let temporary = manager.temporaryDirectory.resolvingSymlinksInPath()
         guard let path = ProcessInfo.processInfo.environment["MX_UI_TEST_HOME"] else {
-            return temporary.appending(path: "mx-ui-" + UUID().uuidString + "/Workspace")
+            return NativeUITestHome.unboundHome(in: temporary)
         }
         guard let home = NativeUITestHome.validate(path, temporary: temporary) else {
             preconditionFailure("Expected a private, disposable XCTest workspace")

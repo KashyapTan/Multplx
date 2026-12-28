@@ -58,6 +58,18 @@ struct VerifyNativeUITestHome {
         try manager.removeItem(at: alias)
         precondition(preferences(path + "/child") == nil)
 
+        let unbound = NativeUITestHome.unboundHome(in: lab).deletingLastPathComponent()
+        try manager.createDirectory(at: unbound, withIntermediateDirectories: false, attributes: privateMode)
+        guard let standalone = NativeUITestHome.preferences(for: nil, temporary: lab) else {
+            fatalError("Missing standalone test preferences")
+        }
+        standalone.set(100, forKey: "workspaceZoom")
+        precondition(standalone.synchronize())
+        precondition(manager.fileExists(atPath: unbound.appending(path: "ui-preferences.plist").path))
+        precondition(NativeUITestHome.preferences(for: "", temporary: lab) == nil)
+        precondition(NativeUITestHome.preferences(for: "invalid", temporary: lab) == nil)
+        precondition(preferences(otherPath)?.integer(forKey: "workspaceZoom") == 90)
+
         let profile = owner.appending(path: "user")
         func libraryProfile() -> String? {
             NativeUITestHome.libraryProfile(path, for: leaf.resolvingSymlinksInPath(), temporary: service)
