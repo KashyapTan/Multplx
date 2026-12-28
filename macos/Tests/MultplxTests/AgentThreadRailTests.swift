@@ -60,8 +60,10 @@ struct AgentThreadRailTests {
         var selection: NativeTarget?
         var closed = false
         let rail = RailFixture(workspace: workspace, scope: scope, select: { selection = $0 }, close: { closed = true })
-        let view = HostedView(rail.environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active),
-                              width: 780, height: 740)
+        // Mount the actual chat accessibility container and workspace scale around the rail.
+        let view = HostedView(rail.agentWindow(scale: 1)
+            .environment(\.accessibilityEnabled, true).environment(\.scenePhase, .active),
+            width: 1024, height: 740)
         defer { view.close() }
         let label = "View " + fixture.pull.label
         try await view.wait(for: "foreground PR resolves without opening Home") {
@@ -85,6 +87,7 @@ struct AgentThreadRailTests {
             let elements = view.widgetElements()
             return elements.contains { $0.id == "pr-viewer-close" } && !elements.contains { $0.id == "agent-rail-close" }
         }
+        try view.checkPullInspectorBounds()
         try await view.pressWidget("Close viewer")
         try await view.wait(for: "rail restored") { view.widgetElements().contains { $0.id == "agent-rail-close" } }
         #expect(workspace.sheet?.agent === origin)

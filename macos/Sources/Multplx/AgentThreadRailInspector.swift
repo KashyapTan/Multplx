@@ -9,7 +9,14 @@ extension View {
         return disabled(covered)
             .allowsHitTesting(!covered)
             .accessibilityHidden(covered)
-            .overlay { WidgetInspectorOverlay(selection: inspector) }
+            .overlay {
+                if covered {
+                    // Keep the full-window backdrop separate from the inset reader.
+                    // Otherwise the scaled chat lends its bounds to the only accessible child.
+                    WidgetInspectorOverlay(selection: inspector)
+                        .accessibilityElement(children: .contain)
+                }
+            }
             .onChange(of: workspace.sheet?.agent?.id) { inspector.wrappedValue = nil }
             .onChange(of: GitPullRequestScope(workspace)) { inspector.wrappedValue = nil }
             .onChange(of: workspace.filePreviews.isPresented) { _, open in
