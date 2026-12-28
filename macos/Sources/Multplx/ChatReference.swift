@@ -17,6 +17,10 @@ struct ChatReference: Codable, Equatable, Identifiable, Sendable {
         !id.isEmpty && !name.isEmpty && !sessionTitle.isEmpty && !role.isEmpty && !state.isEmpty
     }
 
+    func matches(_ query: String) -> Bool {
+        name.localizedCaseInsensitiveContains(query) || sessionTitle.localizedCaseInsensitiveContains(query)
+    }
+
     static func validate(_ references: [Self], for recipient: NativeAgent) throws {
         guard references.count <= limit, Set(references.map(\.id)).count == references.count,
               references.allSatisfy({ $0.valid && $0.id != recipient.chatReference?.id }) else {

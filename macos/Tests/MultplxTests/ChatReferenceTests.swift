@@ -12,6 +12,11 @@ private actor ReferencePeer: NativeHostTransport {
     static let other = ChatReference(id: "gamma", name: "Design", role: "orchestrator", sessionTitle: "Carry over",
                                      state: "completed", updatedAtMs: 1, currentSession: false)
 
+    static let releases = ["Release Plan", "Release Notes"].map { title in
+        ChatReference(id: "source-" + title, name: "Orchestrator", role: "orchestrator", sessionTitle: title,
+                      state: "completed", updatedAtMs: 2, currentSession: false)
+    }
+
     let peer: ChatPeer
     private(set) var queries = [String]()
 
@@ -47,6 +52,8 @@ private actor ReferencePeer: NativeHostTransport {
             let destination = try #require(state.agents.first { $0.target == request.target })
             let rows: [ChatReference]
             switch query {
+            case _ where query.lowercased().hasPrefix("release"):
+                rows = Self.releases.filter { $0.matches(query) }
             case "duplicate": rows = [Self.current, Self.current]
             case "self": rows = [Self.current]
             case "empty": rows = []
@@ -239,6 +246,87 @@ struct ChatReferenceTests {
             #expect(field.string == "Read ")
             #expect(view.window.firstResponder === field)
         }
+        #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func multiwordQueryOwnsOnlyTheActiveRange() throws {
+        let before = "🌍 例 — ", after = " ensuite 👩🏽‍💻"
+        let other = ChatReference(id: "other", name: "Résumé déploiement", role: "reviewer", sessionTitle: "日本語",
+                                  state: "idle", updatedAtMs: 0, currentSession: true)
+        func edit(_ new: String, _ old: String, _ active: ComposerToken?, caret: String? = nil) -> ComposerToken? {
+            let selection = NSRange(location: (before + (caret ?? new)).utf16.count, length: 0)
+            return ComposerToken.edited(before + new + after, from: before + old + after,
+                                        selection: selection, continuing: active)
+        }
+        let word = try #require(edit("@Résumé", "", nil))
+        let phrase = try #require(edit("@Résumé dép", "@Résumé", word))
+        let fixed = try #require(edit("@Résumé Dép", "@Résumé dép", phrase, caret: "@Résumé D"))
+        #expect(fixed.chatPhrase && fixed.query == "Résumé Dép")
+        #expect(edit("@Résumé Dép", "", nil) == fixed)
+        let draft = MessageDraft()
+        draft.text = before + "@Résumé Dép" + after
+        #expect(throws: NativeHostError.self) { try ComposerInvocation.chat(first).apply(to: draft, replacing: fixed) }
+        #expect(throws: NativeHostError.self) { try ComposerInvocation.request("@tool").apply(to: draft, replacing: fixed) }
+        try ComposerInvocation.chat(other).apply(to: draft, replacing: fixed)
+        #expect(draft.text == before + after && draft.chatReferences == [other])
+        #expect(!fixed.contains(.init(location: 1, length: 0)))
+        #expect(edit("@Résumé dép", "@Résumé", nil) == nil) // Escape
+        for entry in ["@ ", "@Résumé  ", "@Résumé, now", "@Résumé\nnext", "mail@Résumé dép", "#tag @ word"] {
+            #expect(edit(entry, "", nil) == nil)
+        }
+        #expect(edit("/use files", "/use", token("/use")) == nil)
+        #expect(edit("$use files", "$use", token("$use")) == nil)
+    }
+
+    @Test func multiwordMenuNarrowsSamePrefixAndPreservesFollowingProse() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ReferencePeer()
+        let host = NativeHostStore(home: home, transport: peer)
+        await host.refresh()
+        let main = try #require(host.snapshot?.main)
+        let draft = MessageDraft()
+        let prefix = "Check 👋 例 ", suffix = " before shipping."
+        draft.text = prefix + suffix
+        let content = MessageComposer(placeholder: "Message", editorID: "chat-composer",
+                                      retainedDraft: draft, recipient: main) { _, _ in
+            Issue.record("Search must not send")
+        }
+        let view = HostedView(VStack { Spacer(); content }.chatReferenceSurface()
+            .environment(host).environment(\.accessibilityEnabled, true), width: 430, height: 440)
+        defer { view.close() }
+        func visible(_ id: String) -> Bool {
+            view.widgetElements(scanVisibleContent: true).contains { $0.id == id }
+        }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        try #require(view.window.makeFirstResponder(field))
+        field.setSelectedRange(.init(location: prefix.utf16.count, length: 0))
+        field.insertText("@Release", replacementRange: field.selectedRange())
+        try await view.wait(for: "both release chats") {
+            visible("composer-chat-Release Plan") && visible("composer-chat-Release Notes")
+        }
+        field.insertText(" ", replacementRange: field.selectedRange())
+        field.insertText("No", replacementRange: field.selectedRange())
+        try await view.wait(for: "narrowed to notes") {
+            visible("composer-chat-Release Notes") && !visible("composer-chat-Release Plan")
+        }
+        field.setSelectedRange(.init(location: (prefix + "@Release ").utf16.count, length: 2))
+        field.insertText("Pl", replacementRange: field.selectedRange())
+        try await view.wait(for: "edited to plan") {
+            visible("composer-chat-Release Plan") && !visible("composer-chat-Release Notes")
+        }
+        field.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        try await view.wait(for: "only the selected invocation was removed") {
+            draft.chatReferences == [ReferencePeer.releases[0]] && field.string == prefix + suffix
+        }
+        #expect(field.selectedRange().location == prefix.utf16.count)
+        field.insertText("@Release please", replacementRange: field.selectedRange())
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await peer.queries.last != "Release please", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await peer.queries.last == "Release please")
+        try await view.wait(for: "unmatched prose dismissed") { !visible("composer-suggestions") }
+        #expect(field.string == prefix + "@Release please" + suffix)
         #expect(await peer.peer.writes.isEmpty)
     }
 

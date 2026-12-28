@@ -55,8 +55,8 @@ import SwiftUI
     var open: Bool { presented || token != nil }
 
     func show() {
-        openingToken = token
-        query = token?.query ?? ""
+        openingToken = token?.chatPhrase == true ? nil : token
+        query = openingToken?.query ?? ""
         token = nil
         refresh = nil
         lastRefresh = nil
@@ -68,6 +68,14 @@ import SwiftUI
 
     func update(_ next: ComposerToken?) {
         guard !presented, next != token else { return }
+        // A space following a complete tool/tag ends the invocation when
+        // we already know there are no longer matching chat names.
+        if let next, next.chatPhrase, next.query.hasSuffix(" "), let token,
+           next.query == token.query + " ", chatSearch?.token == token, !findingChats,
+           nextChats == nil, chatAnchors.isEmpty, !chatChoices.contains(where: { $0.chat?.matches(next.query) == true }) {
+            self.token = nil
+            return
+        }
         token = next
         highlight = 0
     }
@@ -227,6 +235,7 @@ import SwiftUI
         resetChats()
         filter()
         guard let search, let host, let agent else {
+            if token?.chatPhrase == true { update(nil); return }
             chatWarning = "Chat references are unavailable here."
             return
         }
@@ -240,12 +249,18 @@ import SwiftUI
             let page = try await ChatReferencePage.read(search, host: host, agent: agent)
             guard request == chatRequest, search.token == token else { return }
             let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : nil
-            chatChoices = page.rows.map { $0.choice }
+            let matches = search.token.chatPhrase ? page.rows.filter { $0.matches(search.token.query) } : page.rows
+            if search.token.chatPhrase && matches.isEmpty && page.before == nil && chatAnchors.isEmpty {
+                update(nil)
+                return
+            }
+            chatChoices = matches.map { $0.choice }
             nextChats = page.before
             filter()
             restoreSelection(selected)
         } catch {
             guard !Task.isCancelled, request == chatRequest else { return }
+            if token?.chatPhrase == true { update(nil); return }
             chatWarning = "Couldn’t load chats. Type @ again to retry."
         }
     }
@@ -272,7 +287,7 @@ import SwiftUI
     private func filter() {
         let term = token?.query ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
         let skills = token == nil && (tab == .skills || tab == .tools) ? tab == .skills : nil
-        matches = index?.matches(term, skills: skills) ?? []
+        matches = token?.chatPhrase == true ? [] : index?.matches(term, skills: skills) ?? []
         count = chatChoices.count + matches.count
         offset = 0
         highlight = 0

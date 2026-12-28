@@ -376,7 +376,13 @@ struct MessageComposer: View {
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
                           onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
-                          onToken: { if recipient != nil { tools.update($0) } },
+                          currentToken: { tools.token },
+                          onToken: { token in
+                              guard recipient != nil else { return }
+                              if token?.chatPhrase == true, host?.snapshot?.workspaceSessionID == nil {
+                                  tools.update(nil)
+                              } else { tools.update(token) }
+                          },
                           onCompletion: { tools.handle($0, select: select) },
                           suggestion: rendered, consume: {
                               guard let rendered, rendered == prompt else { return false }
@@ -491,7 +497,7 @@ struct MessageComposer: View {
             if let chat = choice.chat {
                 guard let search = chatSearch, tools.chatSearch == search, let editor = editorControl.view,
                       !editor.hasMarkedText(), editor.string == content.text,
-                      ComposerToken(editor.string, selection: editor.selectedRange()) == search.token
+                      search.token.contains(editor.selectedRange()), search.token.valid(in: editor.string)
                 else { throw NativeHostError.stale }
                 try ChatReference.validate([chat], for: recipient)
                 try action.apply(to: content, replacing: search.token)
@@ -774,6 +780,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onEscape: (() -> Void)?
     let onStop: (() -> Void)?
     let expands: Bool
+    let currentToken: () -> ComposerToken?
     let onToken: (ComposerToken?) -> Void
     let onCompletion: (Selector) -> Bool
     let suggestion: ComposerPromptSuggestion?
@@ -891,14 +898,16 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView else { return }
+            let next = editor.hasMarkedText() ? nil : ComposerToken.edited(
+                editor.string, from: parent.text, selection: editor.selectedRange(), continuing: parent.currentToken())
             parent.text = editor.string
-            parent.onToken(editor.hasMarkedText() ? nil : ComposerToken(editor.string, selection: editor.selectedRange()))
+            parent.onToken(next)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let editor = notification.object as? NSTextView, editor.string == parent.text,
                   editor.window?.firstResponder === editor else { return }
-            if ComposerToken(editor.string, selection: editor.selectedRange()) == nil { parent.onToken(nil) }
+            if let token = parent.currentToken(), !token.contains(editor.selectedRange()) { parent.onToken(nil) }
         }
 
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
