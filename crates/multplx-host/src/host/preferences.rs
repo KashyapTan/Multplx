@@ -120,12 +120,12 @@ impl Chat {
             // and recovers in its private scratch directory, never a lease.
             agent.role == "orchestrator" && agent.parent_id.is_none() && checkout.is_none()
         } else if agent.target.is_side_chat() || agent.target.is_worker_thread() {
-            agent.role
-                == if agent.target.is_worker_thread() {
-                    "worker"
-                } else {
-                    "side_chat"
-                }
+            let role = if agent.target.is_worker_thread() {
+                "worker"
+            } else {
+                "side_chat"
+            };
+            agent.role == role
                 && agent.parent_id.is_none()
                 && checkout.map(|c| &c.project_id) == agent.project_id.as_ref()
         } else {
@@ -429,8 +429,7 @@ impl State {
     fn accepts_binding(&self, agent: &Agent, p: &ProviderInfo) -> bool {
         let t = &agent.target;
         let chat = &self.chats[&t.conversation_id];
-        if !ROLES.contains(&agent.role.as_str())
-            && !(t.is_worker_thread() && agent.role == "worker")
+        if !(ROLES.contains(&agent.role.as_str()) || t.is_worker_thread() && agent.role == "worker")
         {
             return false;
         }

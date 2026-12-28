@@ -288,3 +288,28 @@ fn project_and_worker_defaults_are_frozen_before_any_checkout_or_launch() {
     state.chat(target).unwrap().agent.project_id = None;
     assert!(state.validate_sessions().is_err());
 }
+
+#[test]
+fn only_active_workers_consume_background_capacity() {
+    let (_tmp, mut host, main) = fixture();
+    let main = settle(&mut host, &main);
+    apply(&mut host, &thread("first", &main, None));
+    apply(&mut host, &thread("second", &main, None));
+    let snapshot = host.snapshot();
+    let first = &snapshot.agents[1].target;
+    let second = &snapshot.agents[2].target;
+    let mut tree = host.store.state().tree.clone();
+    tree.set_concurrency(1).unwrap();
+    assert_eq!(tree.active_background(), 0);
+    assert!(tree.admit(first, now()).unwrap());
+    assert_eq!(tree.active_background(), 1);
+    assert!(!tree.admit(second, now()).unwrap());
+    assert!(tree.admit(&main, now()).unwrap());
+    assert_eq!(tree.active_background(), 1);
+    tree.release(first).unwrap();
+    assert_eq!(
+        tree.next(&[first.clone(), second.clone()], now()).as_ref(),
+        Some(second)
+    );
+    assert!(tree.admit(second, now()).unwrap());
+}
