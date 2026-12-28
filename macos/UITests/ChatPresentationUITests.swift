@@ -45,10 +45,51 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(entry.existsOrWait(timeout: 8) && entry.isHittable, "Missing verified release report")
         entry.click()
         let reader = try filePreview(in: app)
+        try checkReceiptPointer(in: app, reader: reader)
         try await checkLocalDocuments(in: app, fromReceipt: true)
         reader.buttons["file-preview-close"].click()
         XCTAssertTrue(reader.waitForNonExistence(timeout: 5))
         expect(search, NSPredicate(format: "value == %@", "Release documents"))
+    }
+
+    @MainActor
+    private func checkReceiptPointer(in app: XCUIApplication, reader: XCUIElement) throws {
+        // The keyboard actions are separate buttons. Exercise the selectable
+        // receipt itself before Tab can reveal one of those buttons.
+        let text = reader.textViews["file-preview-receipt-text"]
+        let back = reader.buttons["file-preview-back"]
+        let lines = ["Release documents", "", "Dashboard · Status board.html · Plan.md", "", "Notes.txt · Missing.txt"]
+        let expected = lines.joined(separator: "\n")
+        // Receipt text has no inset and fits its lines. Both targets start at
+        // the leading edge. Measure again after selection changes focus.
+        func lineHeight() throws -> CGFloat {
+            try requireSetup(text.wait(for: \.isHittable, toEqual: true, timeout: 5) &&
+                             text.value as? String == expected && !back.exists, "Expected the five-line release receipt")
+            let frame = text.frame
+            let height = frame.height / CGFloat(lines.count)
+            try requireSetup(reader.frame.contains(frame) && (16...32).contains(height) && frame.width >= height * 18,
+                             "Clipped or wrapped receipt text \(frame)")
+            try requireSetup(ownsForeground(app), "Receipt lost foreground")
+            return height
+        }
+        let row = try lineHeight()
+        let origin = text.coordinate(withNormalizedOffset: .zero)
+        let dashboard = origin.withOffset(CGVector(dx: row, dy: row * 2.5))
+        let end = origin.withOffset(CGVector(dx: row * 3, dy: row * 2.5))
+        dashboard.click(forDuration: 0.15, thenDragTo: end)
+
+        // The very first click after the drag must open the other link once.
+        let after = try lineHeight()
+        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: after, dy: after * 4.5)).click()
+        let notes = reader.textViews["file-preview-text"]
+        try requireSetup(notes.existsOrWait(timeout: 5) && reader.staticTexts["Notes.txt"].exists &&
+                         (notes.value as? String)?.contains("Keep the old build available.") == true,
+                         "First click after selecting Dashboard did not open Notes.txt")
+        try requireSetup(ownsForeground(app) && back.isHittable, "Missing Back from Notes.txt")
+        back.click()
+        try requireSetup(back.waitForNonExistence(timeout: 5) && text.existsOrWait(timeout: 5) &&
+                         text.value as? String == expected,
+                         "One Back should restore the original release receipt")
     }
 
     @MainActor
