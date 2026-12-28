@@ -39,6 +39,7 @@ struct OrbitHomeChat: View {
     @Binding var hasDraft: Bool
     @ObservedObject private var controller: ChatController
     private let maximumHeight: CGFloat?
+    private static let spacing: CGFloat = 8
     @State private var recentHeight: CGFloat = 0
     @State private var inputHeight: CGFloat = 62
     @State private var dockHeight: CGFloat?
@@ -52,6 +53,10 @@ struct OrbitHomeChat: View {
     }
 
     var body: some View {
+        let messages = controller.main.map { ChatTranscript.recent(controller.transcript(for: $0)) } ?? []
+        let desired = recentHeight > 0 && !messages.isEmpty ? recentHeight : CGFloat(messages.count * 25)
+        let transcript = Self.transcriptHeight(desired, inputHeight: inputHeight, maximumHeight: maximumHeight)
+        let stack = contents(messages: messages, transcriptHeight: transcript)
         Group {
             if let maximumHeight {
                 // Keep one editor mounted when extra controls and the minimum
@@ -59,7 +64,7 @@ struct OrbitHomeChat: View {
                 // on the leading side to keep the composer centered.
                 let gutter = AstraScrollGutter.reserved
                 AstraScrollView(gutter: gutter) {
-                    contents
+                    stack
                         .padding(.leading, gutter.width)
                         .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) {
                             dockHeight = $0
@@ -67,10 +72,11 @@ struct OrbitHomeChat: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(maximumHeight, dockHeight ?? maximumHeight))
+                .frame(height: Self.viewportHeight(dockHeight, transcript: transcript, inputHeight: inputHeight,
+                                                   maximumHeight: maximumHeight))
                 .frame(maxWidth: ComposerMetrics.homeWidth + 2 * gutter.width)
             } else {
-                contents.frame(maxWidth: ComposerMetrics.homeWidth)
+                stack.frame(maxWidth: ComposerMetrics.homeWidth)
             }
         }
         .id(controller.main?.id)
@@ -83,15 +89,15 @@ struct OrbitHomeChat: View {
         .modelRequestSheet(decisions: controller.modelDecisions)
     }
 
-    @ViewBuilder private var contents: some View {
+    @ViewBuilder private func contents(messages: [ChatMessage], transcriptHeight: CGFloat) -> some View {
         let main = controller.main
         let writable = main.map {
             !workspace.demo && workspace.store.hasLiveProjection && snapshot.primary?.nativeTarget == $0.target
                 && controller.hasLiveSnapshot && !$0.archived
         } ?? false
-        VStack(spacing: 8) {
+        VStack(spacing: Self.spacing) {
             if let main {
-                recent(main, writable: writable)
+                recent(main, messages: messages, height: transcriptHeight, writable: writable)
                     .chatAppearance(compact: true)
                     .filePreviewLinks(for: main.target)
                 ChatInboxLink(workspace: workspace, target: main.target)
@@ -148,11 +154,19 @@ struct OrbitHomeChat: View {
     static func transcriptHeight(_ desired: CGFloat, inputHeight: CGFloat, maximumHeight: CGFloat?) -> CGFloat {
         guard let maximumHeight else { return desired }
         // Keep a one-row viewport accessible even with a multi-line draft.
-        return min(desired, max(44, maximumHeight - inputHeight - 8))
+        return min(desired, max(44, maximumHeight - inputHeight - spacing))
     }
 
-    @ViewBuilder private func recent(_ main: NativeAgent, writable: Bool) -> some View {
-        let messages = ChatTranscript.recent(controller.transcript(for: main))
+    static func viewportHeight(_ measured: CGFloat?, transcript: CGFloat, inputHeight: CGFloat,
+                               maximumHeight: CGFloat) -> CGFloat {
+        // The last stack measurement can predate a reply received behind Chat.
+        // Reserve the current rows first, retaining any additional notices.
+        let required = inputHeight + (transcript > 0 ? spacing + transcript : 0)
+        return min(maximumHeight, max(measured ?? maximumHeight, required))
+    }
+
+    @ViewBuilder private func recent(_ main: NativeAgent, messages: [ChatMessage], height: CGFloat,
+                                     writable: Bool) -> some View {
         let drafts = controller.drafts.drafts(for: main.target)
         if drafts.deliveries.contains(where: { item in
             (item.state == .failed || item.state == .uncertain) && !messages.contains { $0.id == item.id }
@@ -178,8 +192,7 @@ struct OrbitHomeChat: View {
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: Self.transcriptHeight(recentHeight > 0 ? recentHeight : CGFloat(messages.count * 25),
-                                                 inputHeight: inputHeight, maximumHeight: maximumHeight))
+            .frame(height: height)
             .padding(ChatLayout.compactGutter.insets(13))
             .transformAnchorPreference(key: ChatTrayAnchor.self, value: .bounds) { item, viewport in
                 item?.viewport = viewport

@@ -83,6 +83,21 @@ import Testing
         #expect(OrbitHomeChat.transcriptHeight(175, inputHeight: 62, maximumHeight: 300) == 175)
     }
 
+    @Test func homeFitsTheCurrentRowsWhenTheMeasuredDockPredatesAChatReply() {
+        let input: CGFloat = 62
+        let previous: CGFloat = 115
+        for limit: CGFloat in [144, 157, 288] {
+            let transcript = OrbitHomeChat.transcriptHeight(120, inputHeight: input, maximumHeight: limit)
+            let height = OrbitHomeChat.viewportHeight(previous, transcript: transcript, inputHeight: input,
+                                                     maximumHeight: limit)
+            #expect(height == min(limit, 120 + 8 + input))
+        }
+        // Keep the short form, extra notices and real overflow independent.
+        #expect(OrbitHomeChat.viewportHeight(115, transcript: 45, inputHeight: input, maximumHeight: 144) == 115)
+        #expect(OrbitHomeChat.viewportHeight(155, transcript: 45, inputHeight: input, maximumHeight: 260) == 155)
+        #expect(OrbitHomeChat.viewportHeight(115, transcript: 44, inputHeight: 150, maximumHeight: 144) == 144)
+    }
+
     @Test func boundedDockKeepsTheSameEditorForGrowingAndShrinkingDrafts() async throws {
         var main = ChatFixture.agent(state: "idle", turn: nil)
         main.messages = (1...4).map {
