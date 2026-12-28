@@ -31,17 +31,32 @@ private final class FilePreviewKeyWindow: NSWindow {
         try #require(focusedID == id, "Expected \(id), visited \(visited)")
     }
 
-    var focusedID: String? {
+    private var elements: [AnyObject] {
         var seen = Set<ObjectIdentifier>()
-        func find(_ nodes: [Any]) -> String? {
+        var result: [AnyObject] = []
+        func visit(_ nodes: [Any]) {
             for case let node as AnyObject in nodes where seen.insert(ObjectIdentifier(node)).inserted {
-                if node.isAccessibilityFocused?() == true,
-                   let id = node.accessibilityIdentifier?(), !id.isEmpty { return id }
-                if let match = find(node.accessibilityChildren?() ?? []) { return match }
+                result.append(node)
+                visit(node.accessibilityChildren?() ?? [])
             }
-            return nil
         }
-        return find(contentView?.accessibilityChildrenInNavigationOrder() ?? [])
+        visit(contentView?.accessibilityChildrenInNavigationOrder() ?? [])
+        return result
+    }
+
+    var focusedID: String? {
+        for node in elements where node.isAccessibilityFocused?() == true {
+            if let id = node.accessibilityIdentifier?(), !id.isEmpty { return id }
+        }
+        return nil
+    }
+
+    var markedLinks: [String] {
+        elements.compactMap { node in
+            let value = node.accessibilityValue?() as Any?
+            let text = (value as? NSAttributedString)?.string ?? value as? String
+            return text == "Keyboard focus" ? node.accessibilityIdentifier?() : nil
+        }
     }
 }
 
@@ -189,7 +204,9 @@ struct FilePreviewKeyboardTests {
         // both, in order, even if the second link had focus at entry.
         try await window.tab()
         try await window.focus("chat-file-link-0")
+        #expect(window.markedLinks == ["chat-file-link-0"])
         try await window.focus("chat-file-link-1")
+        #expect(window.markedLinks == ["chat-file-link-1"])
         window.sendEvent(try window.key("\r", code: 36))
         let deadline = ContinuousClock.now + .seconds(3)
         while previews.current == nil {
@@ -224,6 +241,7 @@ struct FilePreviewKeyboardTests {
         try await Task.sleep(for: .milliseconds(180))
         try #require(previews.current?.request.displayName == "Release plan.md")
         try await window.focus("file-preview-link-0")
+        #expect(window.markedLinks == ["file-preview-link-0"])
         window.sendEvent(try window.key("\r", code: 36))
         try await Task.sleep(for: .milliseconds(150))
         #expect(previews.current?.request.displayName == "Notes.txt")
@@ -233,10 +251,12 @@ struct FilePreviewKeyboardTests {
         try await Task.sleep(for: .milliseconds(160))
         #expect(previews.current?.request.displayName == "Release plan.md")
         try await window.focus("file-preview-close")
+        #expect(window.markedLinks.isEmpty)
         window.sendEvent(try window.key(" ", code: 49))
         try await Task.sleep(for: .milliseconds(150))
         #expect(!previews.isPresented)
         #expect(window.focusedID == "chat-file-link-0")
+        #expect(window.markedLinks == ["chat-file-link-0"])
     }
 
     @Test func tabReachesReceiptActionsAlongsideTheSelectableText() async throws {
@@ -254,6 +274,11 @@ struct FilePreviewKeyboardTests {
         defer { window.contentView = nil; window.close() }
         try #require(window.makeFirstResponder(window.contentView))
         try await window.focus("file-preview-link-0")
+        #expect(window.markedLinks == ["file-preview-link-0"])
+        try await window.focus("file-preview-close")
+        #expect(window.markedLinks.isEmpty)
+        try await window.focus("file-preview-link-0")
+        #expect(window.markedLinks == ["file-preview-link-0"])
         window.sendEvent(try window.key("\r", code: 36))
         let deadline = ContinuousClock.now + .seconds(3)
         while !previews.canGoBack {

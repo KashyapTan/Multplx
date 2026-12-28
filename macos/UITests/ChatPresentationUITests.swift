@@ -62,15 +62,27 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(link.existsOrWait(timeout: 8) && link.isEnabled && ownsForeground(app),
                          "Missing local file action for " + name)
         XCTAssertEqual(container.links.count, 0, "Native URL actions could bypass the app's local reader")
-        // Only the focused Open button accepts pointer input. Shift-Tab leaves the composer
-        // without inserting indentation. Inside the reader Tab must stay in the overlay.
+        // These buttons overlap. XCTest can report an inactive sibling as hittable
+        // or miss the visible one. Follow the keyboard indicator shown by the app.
         if !inReader { element("worker-composer", app).click() }
         for _ in 0..<18 {
+            try requireSetup(ownsForeground(app), "Lost focus while finding " + name)
+            // Shift-Tab leaves the composer without inserting indentation.
             app.typeKey(XCUIKeyboardKey.tab.rawValue, modifierFlags: inReader ? [] : .shift)
-            if link.isHittable { break }
+            if link.value as? String == "Keyboard focus" { break }
         }
-        try requireSetup(link.isHittable && ownsForeground(app), "Tab did not reach " + name)
-        if click { link.click() } else { app.typeKey(" ", modifierFlags: []) }
+        try requireSetup(link.value as? String == "Keyboard focus" && ownsForeground(app),
+                         "Tab did not reach " + name)
+        if click {
+            // Click the visible button, bypassing the overlapping AX hit test.
+            let frame = link.frame
+            let bounds = container.frame
+            try requireSetup(!frame.isEmpty && bounds.contains(frame), "Clipped file action for " + name)
+            container.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).click()
+        } else {
+            app.typeKey(" ", modifierFlags: [])
+        }
         let reader = try filePreview(in: app)
         let heading = reader.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR title == %@ OR value == %@", name, name, name)).firstMatch

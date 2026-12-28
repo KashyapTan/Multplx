@@ -37,6 +37,8 @@ struct FilePreviewLinkActions: View {
                 }
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityIdentifier("\(identifier)-\(index)")
+                // The buttons overlap. Only the focused action is visible.
+                .accessibilityValue(Text(verbatim: active && enabled ? "Keyboard focus" : ""))
                 .allowsHitTesting(active)
             }
         }
