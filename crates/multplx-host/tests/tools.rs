@@ -993,3 +993,68 @@ fn all_roles_select_only_explicit_image_ids_or_relative_outputs() {
         );
     }
 }
+
+#[test]
+fn individual_thread_is_scoped_to_self_and_cannot_delegate_or_report() {
+    let mut s = fixture();
+    let main = inspect(&s, 0);
+    let mut worker = agent("thread-one", None, "worker", Some("p"));
+    worker.target.home_id.clone_from(&s.home_id);
+    s.agents.push(worker.clone());
+    let mut other = agent("thread-two", None, "worker", None);
+    other.target.home_id.clone_from(&s.home_id);
+    s.agents.push(other);
+    assert_eq!(inspect(&s, 0), main);
+    let view = inspect(&s, 4);
+    assert_eq!(view["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(view["agents"][0]["task"], "thread-one");
+    assert!(view["agents"][0]["binding"].is_null());
+    assert_eq!(view["questions"], json!([]));
+    assert_eq!(view["recent_evidence"], json!([]));
+    assert_eq!(view["projects"], json!([{"id":"p","name":"Assigned"}]));
+    assert_eq!(inspect(&s, 5)["projects"], json!([]));
+    assert!(call(&s, 4, "mx_ask", json!({"text":"Choose a scope?"})).is_ok());
+    for (op, args) in [
+        (
+            "mx_delegate",
+            json!({"items":[{"id":"one","role":"researcher","name":"One","text":"Research"}]}),
+        ),
+        (
+            "mx_send",
+            json!({"binding":child(&s,0,"lead"),"text":"New task"}),
+        ),
+        ("mx_cancel", json!({"binding":child(&s,0,"lead")})),
+        (
+            "mx_record_evidence",
+            json!({"summary":"Report","artifact":"Work"}),
+        ),
+        (
+            "mx_report_status",
+            json!({"status":"progress","text":"Report"}),
+        ),
+        ("mx_wait", json!({"trigger":"other"})),
+    ] {
+        assert!(call(&s, 4, op, args).is_err(), "{op}");
+    }
+    assert!(
+        call(
+            &s,
+            0,
+            "mx_delegate",
+            json!({"items":[{"id":"one","role":"worker","name":"One","text":"Work"}]})
+        )
+        .is_err()
+    );
+    for invalid in 0..6 {
+        let mut bad = s.clone();
+        match invalid {
+            0 => bad.agents[4].parent_id = Some("main".into()),
+            1 => bad.agents[4].role = "orchestrator".into(),
+            2 => bad.agents[4].target.home_id = "other".into(),
+            3 => bad.agents[4].target.task_id = "main".into(),
+            4 => bad.workspace_session_id = Some("other".into()),
+            _ => bad.agents[0].role = "researcher".into(),
+        }
+        assert!(call(&bad, 4, "mx_inspect", json!({})).is_err(), "{invalid}");
+    }
+}

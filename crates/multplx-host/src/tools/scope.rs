@@ -53,10 +53,19 @@ impl<'a> Scope<'a> {
             if t.is_side_chat() || agent.role == "side_chat" {
                 continue;
             }
-            if t.owner_id == current.owner_id
-                && t.epoch == actor.epoch
-                && (!homes.insert(&t.home_id)
-                    || agents.insert(t.conversation_id.as_str(), agent).is_some())
+            if t.owner_id != current.owner_id || t.epoch != actor.epoch {
+                continue;
+            }
+            // A direct thread shares the session home but owns its own lease.
+            // Neither its role nor its address can create a delegation edge.
+            if t.is_worker_thread() != (agent.role == "worker")
+                || t.is_worker_thread()
+                    && (agent.parent_id.is_some() || t.home_id != current.home_id)
+            {
+                return Err("invalid worker thread".into());
+            }
+            if !homes.insert(t.lease_id())
+                || agents.insert(t.conversation_id.as_str(), agent).is_some()
             {
                 return Err("ambiguous assignment".into());
             }
@@ -66,7 +75,12 @@ impl<'a> Scope<'a> {
             .copied()
             .filter(|a| a.target == *actor && !a.archived && !a.paused)
             .ok_or("stale or inactive caller")?;
-        let mut cursor = caller;
+        let session = current.workspace_session_id.as_deref().unwrap_or("main");
+        let mut cursor = if actor.is_worker_thread() {
+            *agents.get(session).ok_or("missing session")?
+        } else {
+            caller
+        };
         let mut path = BTreeSet::new();
         while let Some(parent) = &cursor.parent_id {
             if !path.insert(&cursor.target.conversation_id)
@@ -82,8 +96,7 @@ impl<'a> Scope<'a> {
         if cursor.role != "orchestrator"
             || cursor.target.home_id != current.home_id
             || !cursor.target.is_main()
-            || cursor.target.conversation_id
-                != current.workspace_session_id.as_deref().unwrap_or("main")
+            || cursor.target.conversation_id != session
             || !super::schema::known_role(&caller.role)
         {
             return Err("unverified assignment role".into());
@@ -92,6 +105,13 @@ impl<'a> Scope<'a> {
         // A descendant is visible by a complete current chain. A dangling
         // parent, archived node or unrelated sibling cannot grant access.
         let mut visible = BTreeMap::from([(caller.target.conversation_id.as_str(), caller)]);
+        if actor.is_worker_thread() {
+            return Ok(Self {
+                current,
+                actor: caller,
+                visible,
+            });
+        }
         let mut children = BTreeMap::<&str, Vec<&Agent>>::new();
         for agent in agents.values() {
             if !agent.archived
@@ -295,7 +315,7 @@ pub(crate) fn launch_for_inventory(
     }
     let mut context = scope.inspect(inventory)?;
     if let Some(checkout) = checkout {
-        if scope.actor.parent_id.is_none()
+        if (scope.actor.parent_id.is_none() && !actor.is_worker_thread())
             || scope.actor.project_id.as_ref() != Some(&checkout.project_id)
         {
             return Err("Checkout does not match this assignment.".into());
@@ -308,6 +328,18 @@ pub(crate) fn launch_for_inventory(
         if context.to_string().len() > super::MAX_INSPECT_BYTES {
             return Err("scoped context exceeds limit".into());
         }
+    }
+    const CONTRACT: &str = include_str!("../../../../macos/Runtime/AGENTS.md");
+    if actor.is_worker_thread() {
+        let (shared, _) = CONTRACT
+            .split_once("## Delegated work and coordination")
+            .ok_or("Missing individual thread contract.")?;
+        return Ok(format!(
+            "Multplx startup v1. You are an individual worker in a direct conversation with the user. You have no parent. Do the requested work yourself and reply directly here. Never delegate, manage other agents or send status or completion reports. Peer messages are for sharing context only.\n{shared}\n\
+             Use mx_inspect to refresh your own context after reconnect or compaction. Ask the user about unresolved decisions with mx_ask, then end the turn. Acknowledge a delivered answer with mx_reply and its exact answer message ID. Ordinary messages need no acknowledgement. Stay in your starting directory and use only the granted access. Verify changes and explain limitations directly. Only humans merge. Never merge, automate merging or push a result to a remote target branch.\n\
+             Owner context and Inbox (JSON)\n{}",
+            json!({"context":context,"inbox":brief})
+        ));
     }
     let role = match scope.actor.role.as_str() {
         "orchestrator" => {
@@ -340,7 +372,6 @@ pub(crate) fn launch_for_inventory(
         }
         _ => "",
     };
-    const CONTRACT: &str = include_str!("../../../../macos/Runtime/AGENTS.md");
     let contract = match inventory {
         Inventory::Current => std::borrow::Cow::Borrowed(CONTRACT),
         Inventory::BeforeImages => std::borrow::Cow::Owned(CONTRACT.replace(

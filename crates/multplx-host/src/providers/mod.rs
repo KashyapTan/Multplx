@@ -316,6 +316,7 @@ impl Execution {
         if target.validate().is_err()
             || target.turn_id.is_some()
             || target.is_side_chat() != (config.role == "side_chat")
+            || target.is_worker_thread() && config.role != "worker"
             || target.session_id != config.resume
             || root_id.is_empty()
             || home_lease.is_empty()

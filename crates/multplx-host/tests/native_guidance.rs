@@ -252,3 +252,59 @@ fn recovery_requires_a_current_assignment_and_owner() {
     snapshot.read_only = true;
     assert!(tools::instructions(&snapshot, current, "revised scope").is_err());
 }
+
+#[test]
+fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
+    let mut snapshot = starting("worker");
+    let worker = snapshot.agents.last_mut().unwrap();
+    worker.parent_id = None;
+    worker.target.conversation_id = "thread-one".into();
+    worker
+        .target
+        .task_id
+        .clone_from(&worker.target.conversation_id);
+    worker.target.home_id.clone_from(&snapshot.home_id);
+    let mut actor = worker.target.clone();
+    for resume in [false, true] {
+        if resume {
+            actor.session_id = Some("private-session".into());
+            snapshot
+                .agents
+                .last_mut()
+                .unwrap()
+                .target
+                .clone_from(&actor);
+        }
+        let startup = tools::instructions(&snapshot, &actor, "Current Inbox").unwrap();
+        assert!(startup.contains("have no parent"));
+        assert!(startup.contains("Never delegate"));
+        assert!(startup.contains("Only humans merge"));
+        assert!(startup.contains("Current Inbox"));
+        assert!(startup.contains("list_peers") && startup.contains("send_peer"));
+        assert!(startup.contains("read_chat_reference"));
+        assert!(!startup.contains("private-session"));
+        assert!(!startup.contains("main orchestrator"));
+        let (directions, data) = startup.rsplit_once('\n').unwrap();
+        let expected = BTreeSet::from([
+            "mx_application",
+            "mx_inspect",
+            "mx_ask",
+            "mx_reply",
+            "mx_images",
+            "mx_list_capabilities",
+            "mx_read_skill",
+            "mx_list_mcp_tools",
+            "mx_call_mcp",
+        ]);
+        let inventory = tools::schemas("worker");
+        assert_eq!(
+            inventory
+                .iter()
+                .map(|v| v["name"].as_str().unwrap())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(tool_names(directions), expected);
+        assert_eq!(tool_names(data), expected);
+    }
+}

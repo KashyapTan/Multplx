@@ -30,7 +30,7 @@ fn tool(operation: Operation, description: &str, schema: Value) -> (Capability, 
 }
 
 pub(super) fn known_role(role: &str) -> bool {
-    role == "orchestrator" || CHILD_ROLES.contains(&role)
+    matches!(role, "orchestrator" | "worker") || CHILD_ROLES.contains(&role)
 }
 
 pub fn schemas(role: &str) -> Vec<Value> {

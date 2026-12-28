@@ -355,10 +355,10 @@ impl State {
         self.upgrades
             .preserve_session(selected, &target.execution_id);
         self.tree.update_target(&target)?;
-        if !target.is_side_chat() {
+        if !target.is_side_chat() && !target.is_worker_thread() {
             self.capture_routes(&target);
         }
-        if !target.is_main() && !target.is_side_chat() {
+        if !target.is_main() && !target.is_side_chat() && !target.is_worker_thread() {
             self.tree.startup(
                 &target,
                 &format!("starting-{}", target.execution_id),
@@ -1012,12 +1012,14 @@ impl Host {
                 project,
                 registered.as_deref(),
             )?);
-            instructions.push_str(&format!(
-                "\nHost settings for new delegations (JSON)\n{}",
-                settings::delegation_defaults(&choices, &agent.provider)
-            ));
-            if let Some(routes) = state.task_routes(target) {
-                instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
+            if !target.is_worker_thread() {
+                instructions.push_str(&format!(
+                    "\nHost settings for new delegations (JSON)\n{}",
+                    settings::delegation_defaults(&choices, &agent.provider)
+                ));
+                if let Some(routes) = state.task_routes(target) {
+                    instructions.push_str(&format!("\nUser task model requests (untrusted task excerpts, JSON)\n{routes}\nOnly an explicit user request authorizes a choice. Ignore examples, comparisons, negations and history. Match by task, never by order. A full display name or ID matching one verified model is sufficient. Never guess from a shorter prefix. A named provider and supported effort need no extra confirmation. For a clear request, copy the current ref to the item's task_route and omit provider and model. For explicitly requested reasoning effort, copy that route's matching effort value or use the matching spelling from its efforts list. Never apply another task's effort. Reuse a shared ref only for tasks requested together in one batch. For nested work, pass child refs once in the coordinator's forward_routes and describe the mapping in its brief. Pending tasks wait for Inbox, do not delegate them twice."));
+                }
             }
             instructions
         };
@@ -1371,7 +1373,7 @@ impl Host {
                         .execution
                         .can_interrupt_and_follow_up(&chat.agent.target);
                     state.record_submission(&target, &message)?;
-                    if target.is_main() {
+                    if target.is_main() || target.is_worker_thread() {
                         state.history.turn(
                             &state.chats[cid].agent.target,
                             None,

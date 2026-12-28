@@ -329,7 +329,8 @@ fn guidance(catalog: &Catalog, role: &str) -> Result<String, String> {
         .filter(|row| row.enabled && row.available && !row.explicit_only)
     {
         if row.source == "builtin" {
-            if primary(role) && row.name == "task-delivery" {
+            // Bundled skills describe managed assignments and their parent routes.
+            if role == "worker" || (primary(role) && row.name == "task-delivery") {
                 continue;
             }
             let bytes = read_bounded_regular(&row.path, 8192).map_err(|_| UNAVAILABLE)?;
@@ -380,8 +381,9 @@ mod tests {
         let root = guidance(&catalog, "orchestrator").unwrap();
         assert!(root.contains("Body for task-dispatch"));
         assert!(!root.contains("task-delivery"));
+        assert!(guidance(&catalog, "worker").unwrap().is_empty());
         assert!(
-            guidance(&catalog, "worker")
+            guidance(&catalog, "implementer")
                 .unwrap()
                 .contains("Body for task-delivery")
         );
@@ -394,7 +396,7 @@ mod tests {
             .clone();
         catalog.set_enabled(&home, &id, false).unwrap();
         assert!(
-            !guidance(&read(), "worker")
+            !guidance(&read(), "implementer")
                 .unwrap()
                 .contains("task-delivery")
         );

@@ -148,7 +148,7 @@ impl State {
     }
 
     pub(super) fn acknowledge_actor(&mut self, actor: &Target) -> Result<(), String> {
-        if !actor.is_main() && !actor.is_side_chat() {
+        if !actor.is_main() && !actor.is_side_chat() && !actor.is_worker_thread() {
             self.tree.startup(
                 actor,
                 &format!("ack-{}", actor.execution_id),
@@ -207,6 +207,9 @@ impl State {
         use model_routes::Decision;
         if parent.is_side_chat() {
             return Err("Side Chat cannot delegate work.".into());
+        }
+        if parent.is_worker_thread() {
+            return Err("Individual threads cannot delegate assignments.".into());
         }
         self.check_reporting_route(parent)?;
         let delegated = matches!(origin, BatchSource::Agent(_));
@@ -800,7 +803,9 @@ impl Host {
         let chat = &self.store.state().chats[&actor.conversation_id];
         // Resolve live reads before even looking up an assignment receipt.
         // A side conversation never sees the workspace snapshot or mutates it.
-        if actor.is_side_chat() != (chat.agent.role == "side_chat") {
+        if actor.is_side_chat() != (chat.agent.role == "side_chat")
+            || actor.is_worker_thread() != (chat.agent.role == "worker")
+        {
             return Err("Conversation role changed.".to_owned().into());
         }
         if actor.is_side_chat() {
@@ -920,21 +925,23 @@ impl Host {
             ));
         }
         if let Action::Inspect(view) = &mut invocation.action {
-            if let Some(routes) = self.store.state().task_routes(actor) {
-                view["task_routes"] = routes;
-            }
-            let provider = &self.store.state().chats[&actor.conversation_id]
-                .agent
-                .provider;
-            if let Ok(choices) = settings::defaults(&self.home) {
-                view["delegation_defaults"] = settings::delegation_defaults(&choices, provider);
-                if view.to_string().len() > tools::MAX_INSPECT_BYTES {
-                    return Err("scoped context exceeds limit".to_owned().into());
+            if !actor.is_worker_thread() {
+                if let Some(routes) = self.store.state().task_routes(actor) {
+                    view["task_routes"] = routes;
                 }
+                let provider = &self.store.state().chats[&actor.conversation_id]
+                    .agent
+                    .provider;
+                if let Ok(choices) = settings::defaults(&self.home) {
+                    view["delegation_defaults"] = settings::delegation_defaults(&choices, provider);
+                    if view.to_string().len() > tools::MAX_INSPECT_BYTES {
+                        return Err("scoped context exceeds limit".to_owned().into());
+                    }
+                }
+                self.store
+                    .state()
+                    .add_review_repairs(actor, &snapshot, view)?;
             }
-            self.store
-                .state()
-                .add_review_repairs(actor, &snapshot, view)?;
             self.store
                 .state()
                 .add_recent_outcomes(actor, &snapshot, view)?;

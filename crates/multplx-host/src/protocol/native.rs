@@ -82,13 +82,14 @@ pub struct NativeChoice {
 
 impl NativeChoice {
     pub(crate) fn validate(choices: &[Self]) -> Result<(), String> {
-        const ROLES: [&str; 6] = [
+        const ROLES: [&str; 7] = [
             "orchestrator",
             "coordinator",
             "sub-orchestrator",
             "researcher",
             "reviewer",
             "implementer",
+            "worker",
         ];
         let error = "Review native selections, roles and provider.";
         if choices.is_empty() || choices.len() > 2048 {

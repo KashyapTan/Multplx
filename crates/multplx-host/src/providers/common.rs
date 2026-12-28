@@ -115,7 +115,7 @@ impl Config {
     /// The host may pass the existing leased checkout through to a side
     /// turn. The role alone never enables a writable project.
     pub(super) fn writable_checkout(&self) -> bool {
-        self.writable && matches!(self.role.as_str(), "implementer" | "side_chat")
+        self.writable && matches!(self.role.as_str(), "implementer" | "worker" | "side_chat")
     }
 
     // Check only after the selected profile and its pin have been verified.

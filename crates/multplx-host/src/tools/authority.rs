@@ -9,6 +9,7 @@ use serde_json::Value;
 #[derive(Clone, Copy)]
 enum Roles {
     All,
+    Delegating,
     Child,
     Researcher,
 }
@@ -99,16 +100,16 @@ macro_rules! register {
 register! {
     Application: "mx_application", All, Current, Application, ApplicationAccess, Configure, Application;
     Inspect: "mx_inspect", All, Descendants, Workspace, Coordination, Read, None;
-    Delegate: "mx_delegate", All, Current, Workspace, Coordination, Coordinate, None;
-    Send: "mx_send", All, DirectChild, Inbox, Coordination, Coordinate, None;
-    Revise: "mx_revise", All, DirectChild, Assignment, Coordination, Coordinate, None;
-    Deliver: "mx_deliver", All, DirectChild, Assignment, Coordination, Coordinate, None;
-    Cancel: "mx_cancel", All, DirectChild, Assignment, Coordination, Coordinate, None;
-    ReadEvidence: "mx_read_evidence", All, DirectChild, Evidence, Coordination, Read, None;
-    Cleanup: "mx_cleanup", All, DirectChild, Workspace, Coordination, Read, None;
+    Delegate: "mx_delegate", Delegating, Current, Workspace, Coordination, Coordinate, None;
+    Send: "mx_send", Delegating, DirectChild, Inbox, Coordination, Coordinate, None;
+    Revise: "mx_revise", Delegating, DirectChild, Assignment, Coordination, Coordinate, None;
+    Deliver: "mx_deliver", Delegating, DirectChild, Assignment, Coordination, Coordinate, None;
+    Cancel: "mx_cancel", Delegating, DirectChild, Assignment, Coordination, Coordinate, None;
+    ReadEvidence: "mx_read_evidence", Delegating, DirectChild, Evidence, Coordination, Read, None;
+    Cleanup: "mx_cleanup", Delegating, DirectChild, Workspace, Coordination, Read, None;
     Ask: "mx_ask", All, Current, Inbox, Coordination, Coordinate, Question;
     Reply: "mx_reply", All, Current, Inbox, Coordination, Coordinate, None;
-    Wait: "mx_wait", All, Current, Inbox, Coordination, Coordinate, None;
+    Wait: "mx_wait", Delegating, Current, Inbox, Coordination, Coordinate, None;
     ListCapabilities: "mx_list_capabilities", All, Current, Library, AssignedLibrary, Read, Bridge;
     ReadSkill: "mx_read_skill", All, Current, Library, AssignedLibrary, Read, Bridge;
     ListMcpTools: "mx_list_mcp_tools", All, Current, Integration, EffectiveMcp, Connect, Bridge;
@@ -124,7 +125,8 @@ impl Capability {
         super::schema::known_role(role)
             && match self.roles {
                 Roles::All => true,
-                Roles::Child => role != "orchestrator",
+                Roles::Delegating => role != "worker",
+                Roles::Child => !matches!(role, "orchestrator" | "worker"),
                 Roles::Researcher => role == "researcher",
             }
     }

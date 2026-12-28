@@ -110,6 +110,9 @@ impl State {
     fn peer_open(&self, chat: &Chat) -> bool {
         let t = &chat.agent.target;
         !t.is_side_chat()
+            // Only a submitted human input can open a direct thread to peers.
+            // Drafts, queued inputs and reservations do not count.
+            && (!t.is_worker_thread() || chat.agent.messages.iter().any(|row| row.role == "user"))
             && !chat.agent.archived
             && self.check_reporting_route(t).is_ok()
             && matches!(self.tree.state(t), Ok("idle" | "blocked"))
@@ -203,6 +206,7 @@ impl State {
             // Never expose the main prompt, a human follow-up, dependency
             // context, project paths from the owner or the Inbox digest.
             let task = match self.tree.item(target)? {
+                None if target.is_worker_thread() => "Individual thread".to_owned(),
                 None => "Coordinate this session".to_owned(),
                 Some(item) if peer.reopening_input().is_none() => {
                     label(&item.text).unwrap_or_else(|| agent.role.clone())
