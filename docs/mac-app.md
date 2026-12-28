@@ -247,7 +247,8 @@ Hover over a thread’s provider icon to see the reported model.
 Switch between **Chat** for messages and **Timeline** for events.
 Timeline shows the newest events first.
 Check **Tasks** and **Git** on the right for the session’s work and pull requests.
-Drag the divider beside the right panel to change its width.
+Drag the divider beside the right panel or focus it and use the left and right arrow keys.
+The **Tasks** and **Git** panel and **Side Chat** each remember their own width.
 If a panel is hidden, choose **Show threads** or **Show Tasks and Git** in the header.
 Choose **Close conversation** (×) or press Escape to return to Home while work continues.
 

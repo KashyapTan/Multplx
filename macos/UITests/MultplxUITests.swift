@@ -856,7 +856,7 @@ class WorkspaceUITestCase: XCTestCase {
         XCTAssertEqual(left.frame.minX, modal.minX, accuracy: 2)
         XCTAssertGreaterThan(left.frame.width, 150 * scale)
         let trailing: CGFloat
-        if modal.width / scale >= 1074 {
+        if modal.width / scale >= 1075 {
             try requireSetup(right.existsOrWait(timeout: 5), "Missing Tasks and Git in wide chat")
             XCTAssertEqual(right.frame.maxX, modal.maxX, accuracy: 2)
             XCTAssertGreaterThan(right.frame.width, 160 * scale)

@@ -181,6 +181,9 @@ fn exercise(provider: &str, full: bool) {
         side(&restored)["target"]["session_id"],
         child["target"]["session_id"]
     );
+    let delivery = h.main(json!({"op":"inspect_send","request_id":START}));
+    assert_eq!(delivery["status"], "saved");
+    assert_eq!(delivery["submission_state"], "settled");
     let latest = follow_up(&mut h, "controlled reference later source", "Read later");
     assert_eq!(
         agent(&latest, "main")["messages"],
@@ -192,6 +195,16 @@ fn exercise(provider: &str, full: bool) {
         "No shared access",
     );
     assert_eq!(last["agents"].as_array().unwrap().len(), 1);
+    let fresh = sessions::create(&mut h, &last);
+    assert!(fresh["side_chats"].is_null());
+    assert_eq!(fresh["workspace_sessions"].as_array().unwrap().len(), 2);
+    let picker = h.ask(
+        json!({"op":"search_chat_references","target":main_target(&fresh),
+        "query":QUESTION,"limit":20}),
+    );
+    assert_eq!(picker["type"], "settings");
+    assert_eq!(picker["value"]["chat_references"], json!([]));
+    h.reject(json!({"op":"send","target":side(&last)["target"],"mode":"queue","text":"hidden"}));
     let events = lab.events();
     let sent = |session: &Value| {
         events
