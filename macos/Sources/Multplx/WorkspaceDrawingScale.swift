@@ -68,6 +68,7 @@ struct WorkspaceDrawingScale: ViewModifier {
         weak var front: Marker?
         var zoom: CGFloat = 1
         private var drawing: Drawing?
+        private var attachment: [NSKeyValueObservation] = []
         private var scheduled = false
 
         func schedule() {
@@ -78,6 +79,7 @@ struct WorkspaceDrawingScale: ViewModifier {
 
         private func updateScale() {
             scheduled = false
+            attachment.removeAll()
             guard let window = back?.window, front?.window === window else {
                 drawing = nil
                 return
@@ -87,6 +89,9 @@ struct WorkspaceDrawingScale: ViewModifier {
                 drawing?.reset(to: target)
                 drawing = nil
                 return
+            }
+            defer {
+                if drawing == nil { observeAttachment() }
             }
             guard let first = back?.layer, let last = front?.layer else {
                 drawing = nil
@@ -103,6 +108,24 @@ struct WorkspaceDrawingScale: ViewModifier {
                 }
             }
             drawing = nil
+        }
+
+        // When a panel opens at an existing zoom, AppKit can report its
+        // window before inserting the marker layers. Observe only the missing
+        // links and drop the temporary observations as soon as we can bind.
+        private func observeAttachment() {
+            for marker in [back, front] {
+                var child: NSView? = marker
+                while let view = child, let parent = view.superview {
+                    if let layer = parent.layer, view.layer?.superlayer == nil {
+                        attachment.append(layer.observe(\.sublayers) { [weak self] _, _ in
+                            DispatchQueue.main.async { [weak self] in self?.schedule() }
+                        })
+                        break
+                    }
+                    child = parent
+                }
+            }
         }
     }
 
