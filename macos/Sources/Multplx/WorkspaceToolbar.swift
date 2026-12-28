@@ -142,7 +142,16 @@ private struct ZoomedWorkspace: ViewModifier {
 
     func body(content: Content) -> some View {
         WorkspaceScale(scale: scale) {
-            content.environment(\.displayScale, displayScale * scale).scaleEffect(scale)
+            content
+                .environment(\.displayScale, displayScale * scale)
+                .background {
+                    WorkspaceDrawingScale(zoom: scale)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .geometryGroup()
+                .scaleEffect(scale)
         }
     }
 }
