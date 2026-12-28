@@ -260,34 +260,53 @@ extension MultplxUITests {
         try toggleWidgets(show: false)
         XCTAssertFalse(element("orbit.tasks", app).exists || element("orbit.gitPullRequests", app).exists)
         primary(app)
+        let rail = element("agent-thread-rail", app)
         func showRail() throws {
             let open = app.buttons["agent-rail-open"]
             if open.exists { open.click() }
-            try requireSetup(element("agent-thread-rail", app).existsOrWait(timeout: 5), "Missing chat side panel")
+            try requireSetup(rail.existsOrWait(timeout: 5), "Missing chat side panel")
+        }
+        // XCTest can report no hit point for visible drawer controls. Check the
+        // accessible button and its bounds, then exercise the real pointer path.
+        @discardableResult
+        func clickRail(_ control: XCUIElement, label: String, row: Bool) throws -> String {
+            try requireSetup(control.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+                             "Missing or disabled " + label)
+            try requireSetup(control.label == label, "Wrong accessible label for " + label)
+            let id = control.identifier
+            let frame = control.frame
+            if row {
+                let list = rail.scrollViews.containing(NSPredicate(format: "identifier == %@", id)).element
+                try requireSetup(list.exists && list.frame.contains(frame), "Clipped row for " + label)
+            }
+            try requireSetup(!frame.isEmpty && rail.frame.insetBy(dx: 2, dy: 2).contains(frame)
+                             && app.windows["Multplx"].frame.contains(frame) && ownsForeground(app),
+                             "Cannot click " + label + " inside the chat side panel")
+            clickWorkerControl(control, in: app)
+            return id
         }
         try showRail()
         expect(button("agent-rail-tasks-filter", app), NSPredicate(format: "value == %@", "All, 2"))
-        let task = app.buttons.matching(NSPredicate(
+        let task = rail.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label == %@", "agent-rail-task-", "Writer")).element
-        try requireSetup(task.wait(for: \.isHittable, toEqual: true, timeout: 8), "Missing Writer task")
-        let key = task.identifier.dropFirst("agent-rail-task-".count)
-        task.click()
+        let taskID = try clickRail(task, label: "Writer", row: true)
+        let key = taskID.dropFirst("agent-rail-task-".count)
         transcript(app, recipient: "Writer")
         let selected = app.buttons.matching(NSPredicate(format: "identifier == %@", "agent-thread-" + key)).element
         try requireSetup(selected.existsOrWait(timeout: 8) && selected.isSelected, "Rail opened the wrong thread")
         draft("Review later", in: app, worker: true)
         try showRail()
         expect(button("agent-rail-git-filter", app), NSPredicate(format: "value == %@", "All, 3"))
-        let open = app.buttons["widget-pr-github.com/tools/common#1"]
+        let open = rail.buttons["widget-pr-github.com/tools/common#1"]
         expect(open, NSPredicate(format: "value CONTAINS %@", "Update desktop layout"), timeout: 12)
-        try requireSetup(open.isHittable && ownsForeground(app), "Missing Git row in chat")
-        open.click()
+        try clickRail(open, label: "View github.com/tools/common#1", row: true)
         let inspector = try pullInspector("Update desktop layout", in: app)
         XCTAssertTrue(inspector.buttons["pr-viewer-files"].existsOrWait(timeout: 8))
         XCTAssertFalse(app.textViews["worker-composer"].exists)
         inspector.buttons["pr-viewer-close"].click()
         try requireSetup(inspector.waitForNonExistence(timeout: 5), "Pull request stayed open")
-        if app.buttons["agent-rail-close"].exists { button("agent-rail-close", app).click() }
+        try clickRail(rail.buttons["agent-rail-close"], label: "Close Tasks and Git", row: false)
+        try requireSetup(rail.waitForNonExistence(timeout: 5), "Chat side panel stayed open")
         transcript(app, recipient: "Writer")
         expect(element("worker-composer", app), NSPredicate(format: "value == %@", "Review later"))
         closeSheet(app)
