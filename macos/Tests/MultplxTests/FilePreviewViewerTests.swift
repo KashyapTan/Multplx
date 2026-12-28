@@ -216,7 +216,19 @@ struct FilePreviewViewerTests {
         }
     }
 
+    /// A native control can dequeue mouse-up while the window still dispatches mouse-down.
+    private final class ReceiptTracker: NSGestureRecognizer {
+        override func mouseDown(with event: NSEvent) {
+            super.mouseDown(with: event)
+            let release = event.window?.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                                  inMode: .eventTracking, dequeue: true)
+            // A tracker that takes the release must consume the original down too.
+            state = release == nil ? .failed : .ended
+        }
+    }
+
     @Test func receiptPointerUsesTheSelectedOccurrenceAndPreservesTextSelection() async throws {
+        weak var releasedText: NSTextView?
         try await PromptTrackingLoop().run {
             let previews = FilePreviewNavigation()
             let receipt = FilePreviewReceipt(text: """
@@ -289,8 +301,62 @@ struct FilePreviewViewerTests {
                 try view.clickMessage(position)
                 try await view.wait(for: "receipt file opened for \(label)") { previews.current != nil }
                 #expect(previews.current?.request.path == "/tmp/\(folder)/Notes.txt")
+                #expect(!previews.canGoBack)
                 previews.close()
             }
+
+            @MainActor func trackedClick(_ point: CGPoint, draggingTo drag: CGPoint? = nil,
+                                         releasingAt release: CGPoint? = nil, line: Int = #line) throws {
+                let tracker = ReceiptTracker(target: nil, action: nil)
+                text.addGestureRecognizer(tracker)
+                defer { text.removeGestureRecognizer(tracker) }
+                try view.clickMessage(point, draggingTo: drag, releasingAt: release)
+                // AppKit may track the release before the helper sees mouse-down.
+                let route = view.window.lastMessageRoute
+                try #require(route.contains("tracked-up") && route.contains("routed-up"),
+                             "Missing synchronous release at \(line) \(route)")
+            }
+            @MainActor func finishDispatch() async {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+            }
+
+            try trackedClick(end)
+            try await view.wait(for: "synchronously tracked receipt click") { previews.current != nil }
+            #expect(previews.current?.request.path == "/tmp/Second/Notes.txt")
+            #expect(!previews.canGoBack)
+            previews.close()
+
+            try trackedClick(left, releasingAt: right)
+            await finishDispatch()
+            #expect(!previews.isPresented)
+            try trackedClick(start, draggingTo: end)
+            await finishDispatch()
+            #expect(!previews.isPresented)
+
+            try trackedClick(end)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: view.window)
+            await finishDispatch()
+            #expect(!previews.isPresented)
+
+            try trackedClick(end)
+            try view.clickMessage(start)
+            try await view.wait(for: "superseding receipt click") { previews.current != nil }
+            #expect(previews.current?.request.path == "/tmp/First/Notes.txt")
+            #expect(!previews.canGoBack)
+            previews.close()
+
+            try trackedClick(end)
+            releasedText = text
+            view.window.contentView = nil
+            await finishDispatch()
+            #expect(!previews.isPresented)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while releasedText != nil {
+            try #require(ContinuousClock.now < deadline, "Discarded receipt text view was not released")
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 

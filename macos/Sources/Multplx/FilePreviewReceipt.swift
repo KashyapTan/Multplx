@@ -50,14 +50,12 @@ struct FilePreviewReceipt: NSViewRepresentable {
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
         view.setAccessibilityIdentifier("file-preview-receipt-text")
-        let click = ReceiptClick(target: nil, action: nil)
-        click.delaysPrimaryMouseButtonEvents = true
-        view.addGestureRecognizer(click)
+        view.installClickHandler()
         return view
     }
 
     func updateNSView(_ view: ReceiptText, context: Context) {
-        view.display(text, ranges: ranges)
+        view.display(text, ranges: ranges, enabled: enabled)
         view.activate = { [enabled, destinations, openURL] index in
             guard enabled, destinations.indices.contains(index) else { return }
             openURL(destinations[index])
@@ -72,48 +70,136 @@ struct FilePreviewReceipt: NSViewRepresentable {
         return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
     }
 
-    // Observe the actual press and release. NSTextView has its own click
-    // recognizers which can supersede an NSClickGestureRecognizer after a drag.
-    private final class ReceiptClick: NSGestureRecognizer {
-        private var pressed: Int?
+    // NSTextView may track mouse-up inside mouseDown. Arm a local observer only
+    // for the lifetime of an eligible press, before any recognizer starts tracking.
+    private final class ReceiptClick: NSGestureRecognizer, NSGestureRecognizerDelegate {
+        private var pressed: (index: Int, timestamp: TimeInterval, dragged: Bool)?
+        private var monitor: Any?
+        private var fallback: Task<Void, Never>?
 
         override func canBePrevented(by other: NSGestureRecognizer) -> Bool { false }
 
+        func gestureRecognizer(_ recognizer: NSGestureRecognizer,
+                               shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+            arm(event)
+        }
+
+        private func arm(_ event: NSEvent) -> Bool {
+            cancel()
+            guard event.type == .leftMouseDown, event.clickCount == 1,
+                  let text = view as? ReceiptText, let window = text.window,
+                  let index = text.link(at: event) else { return false }
+            pressed = (index, event.timestamp, false)
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowLost(_:)),
+                                                       name: name, object: window)
+            }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+                [weak self] event in
+                self?.observe(event)
+                return event
+            }
+            return true
+        }
+
+        private func matches(_ event: NSEvent) -> Bool {
+            guard let pressed, !pressed.dragged, event.type == .leftMouseUp, event.timestamp >= pressed.timestamp,
+                  let text = view as? ReceiptText else { return false }
+            return text.link(at: event) == pressed.index
+        }
+
+        private func observe(_ event: NSEvent) {
+            switch event.type {
+            case .leftMouseDragged:
+                pressed?.dragged = true
+            case .leftMouseUp:
+                guard fallback == nil else { return }
+                let follow = matches(event)
+                // Give the ordinary mouseUp path first chance to consume the release.
+                fallback = Task { @MainActor [weak self] in
+                    if !Task.isCancelled { self?.finish(follow: follow) }
+                }
+            default:
+                // Let the new press enter AppKit's normal hit-testing path.
+                cancel()
+            }
+        }
+
+        private func finish(follow: Bool) {
+            guard let pressed else { return }
+            cancel()
+            // A native tracker already took the release. Replaying its delayed
+            // down to NSTextView would start a second wait for that same release.
+            if state == .possible { state = .ended }
+            guard follow, !pressed.dragged, let text = view as? ReceiptText,
+                  text.window != nil, !text.isHiddenOrHasHiddenAncestor else { return }
+            text.activate?(pressed.index)
+        }
+
+        @objc private func windowLost(_ notification: Notification) { finish(follow: false) }
+
+        func cancel() {
+            guard pressed != nil else { return }
+            pressed = nil
+            fallback?.cancel()
+            fallback = nil
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            for name in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification] {
+                NotificationCenter.default.removeObserver(self, name: name, object: view?.window)
+            }
+        }
+
         override func mouseDown(with event: NSEvent) {
             super.mouseDown(with: event)
-            pressed = event.clickCount == 1 ? (view as? ReceiptText)?.link(at: event) : nil
-            if pressed == nil { state = .failed }
+            // A previous synchronous tracker may have kept the stream open.
+            if pressed?.timestamp != event.timestamp, !arm(event) { state = .failed }
         }
 
         override func mouseDragged(with event: NSEvent) {
             super.mouseDragged(with: event)
-            // Release the original events to native text selection.
-            pressed = nil
+            cancel()
             state = .failed
         }
 
         override func mouseUp(with event: NSEvent) {
             super.mouseUp(with: event)
-            guard let pressed, let text = view as? ReceiptText, text.link(at: event) == pressed else {
-                state = .failed
-                return
-            }
-            state = .ended
-            text.activate?(pressed)
+            finish(follow: matches(event))
+        }
+
+        @available(macOS 26.0, *)
+        override func mouseCancelled(with event: NSEvent) {
+            super.mouseCancelled(with: event)
+            cancel()
         }
 
         override func reset() {
             super.reset()
-            pressed = nil
+            if fallback == nil { cancel() }
         }
     }
 
     final class ReceiptText: NSTextView {
         var activate: ((Int) -> Void)?
         private var ranges = [NSRange]()
+        private let click = ReceiptClick(target: nil, action: nil)
 
-        func display(_ text: String, ranges: [NSRange]) {
+        func installClickHandler() {
+            click.delegate = click
+            click.delaysPrimaryMouseButtonEvents = true
+            addGestureRecognizer(click)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window { click.cancel() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func display(_ text: String, ranges: [NSRange], enabled: Bool) {
+            if !enabled { click.cancel() }
+            if click.isEnabled != enabled { click.isEnabled = enabled }
             guard string != text || self.ranges != ranges else { return }
+            click.cancel()
             self.ranges = ranges
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = 5
