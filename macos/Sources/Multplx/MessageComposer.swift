@@ -773,6 +773,7 @@ private enum DraftChipMetrics {
     static let target: CGFloat = 24
     static let gap: CGFloat = 3
     static let labelWidth = bezel.width - target
+    static let textWidth = labelWidth - icon - 3 - 2 // leading inset and icon spacing
 }
 
 private struct DraftChip<Label: View>: View {
@@ -815,7 +816,7 @@ private struct DraftChip<Label: View>: View {
 
 private struct DraftChipLabel<Icon: View>: View {
     let name: String
-    var preferSuffix = false
+    var truncation: Text.TruncationMode = .middle
     @ViewBuilder let icon: (CGFloat) -> Icon
 
     var body: some View {
@@ -823,8 +824,8 @@ private struct DraftChipLabel<Icon: View>: View {
             icon(DraftChipMetrics.icon)
             Text(verbatim: name)
                 .font(.astra(size: 9, weight: .medium))
-                .lineLimit(1).truncationMode(preferSuffix ? .head : .middle)
-                .minimumScaleFactor(preferSuffix ? 0.93 : 1)
+                .lineLimit(1).truncationMode(truncation)
+                .minimumScaleFactor(truncation == .head ? 0.93 : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 3)
@@ -977,12 +978,14 @@ struct AttachmentRow: View {
     }
 
     private func chips(reveal: ((Int) -> Void)? = nil) -> some View {
-        HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
+        let titles = ChatReference.chipTitles(chats, width: onRemoveChat == nil ? 150 : DraftChipMetrics.textWidth,
+                                              font: .astra(ofSize: onRemoveChat == nil ? 11 : 9, weight: .medium))
+        return HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
             ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
                 if let onRemoveChat {
                     DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
                               removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
-                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: $0) }
+                        DraftChipLabel(name: titles[index], truncation: .tail) { ChatReferenceAvatar(chat: chat, size: $0) }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
                             .accessibilityIdentifier("chat-reference")
@@ -990,7 +993,7 @@ struct AttachmentRow: View {
                     }
                     .modifier(DraftChipFocus(index: index, reveal: reveal))
                 } else {
-                    ChatReferenceChip(chat: chat)
+                    ChatReferenceChip(chat: chat, title: titles[index])
                 }
             }
             ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
@@ -1061,7 +1064,7 @@ private struct AttachmentChip: View {
                 DraftChip(removeLabel: "Remove \(chip.name)", removeID: "draft-file-remove",
                           remove: { onRemove(attachment) }) {
                     previewButton {
-                        DraftChipLabel(name: chip.name, preferSuffix: chip.preferSuffix) { size in
+                        DraftChipLabel(name: chip.name, truncation: chip.preferSuffix ? .head : .middle) { size in
                             if let preview {
                                 Image(decorative: preview, scale: 1).resizable().scaledToFill()
                                     .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 3))
