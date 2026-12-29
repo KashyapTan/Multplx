@@ -10,7 +10,7 @@ const stage = examples.find(s => s.operation === "widget_stage");
 const {html, manifest} = stage.arguments;
 const script = html.split("<script>")[1].split("</script>")[0];
 
-function counter({preview = false, saved = {revision: 0, value: null}} = {}) {
+function counter({preview = false, saved = {revision: 0, value: null}, respond = () => {}} = {}) {
     let click;
     const button = {disabled: true, addEventListener: (event, fn) => {
         assert.equal(event, "click");
@@ -20,11 +20,14 @@ function counter({preview = false, saved = {revision: 0, value: null}} = {}) {
     const writes = [];
     const f = fixture([plan("counter", preview)], ({request}) => {
         if (!request) return {ok: true, value: null};
+        const override = respond(request);
+        if (override) return override;
         if (request.method === "storage.read") return {ok: true, value: saved};
         assert.equal(request.method, "storage.write");
         const {expected_revision, value} = JSON.parse(request.args_json);
         writes.push({expected_revision, value});
-        if (expected_revision !== saved.revision) return {ok: false, error: "Stale revision"};
+        if (expected_revision !== saved.revision)
+            return {ok: false, error: "Stale revision", code: "storage_conflict"};
         Object.assign(saved, {revision: saved.revision + 1, value});
         return {ok: true, value: saved};
     });
@@ -80,4 +83,83 @@ test("signed counter rereads concurrent edits and rejects incompatible saved dat
     assert.equal(incompatible.messages.at(-1).type, "error");
     assert.deepEqual(incompatible.writes, []);
     incompatible.api.dispose();
+});
+
+test("signed counters reflect sibling saves without losing a change during a read", async () => {
+    const saved = {revision: 0, value: null};
+    let reads = 0, resolve;
+    const first = counter({saved}), second = counter({saved, respond(request) {
+        if (request.method === "storage.read" && ++reads === 2)
+            return new Promise(done => resolve = done);
+    }});
+    await first.advance(16);
+    await settle(); // Second has read revision 0 but is still initializing.
+    await first.click();
+    second.api.storageChanged("counter", saved.revision);
+    await second.advance(16);
+    const older = {...saved};
+    assert.equal(second.button.disabled, true);
+    await second.click();
+    for (let i = 0; i < 2; i++) {
+        await first.click();
+        second.api.storageChanged("counter", saved.revision);
+        await settle();
+    }
+    assert.equal(reads, 2);
+    resolve({ok: true, value: older});
+    await settle();
+    assert.equal(reads, 3);
+    assert.deepEqual(second.writes, []);
+    assert.match(second.button.textContent, /3$/);
+    assert.equal(second.button.disabled, false);
+    await second.click();
+    assert.deepEqual(second.writes, [{expected_revision: 3, value: 4}]);
+    first.api.storageChanged("counter", saved.revision);
+    await settle();
+    assert.match(first.button.textContent, /4$/);
+    first.api.dispose();
+    second.api.dispose();
+});
+
+test("signed counter locks on invalid sibling data and recovers without writing", async () => {
+    const f = counter({saved: {revision: 1, value: 8}});
+    await f.advance(16);
+    Object.assign(f.saved, {revision: 2, value: "not a counter"});
+    f.api.storageChanged("counter", 2);
+    await settle();
+    assert.equal(f.button.disabled, true);
+    assert.match(f.button.textContent, /8$/);
+    assert.match(f.status.textContent, /Reopen/);
+    await f.click();
+    Object.assign(f.saved, {revision: 3, value: 9});
+    f.api.storageChanged("counter", 3);
+    await settle();
+    assert.match(f.button.textContent, /9$/);
+    assert.equal(f.button.disabled, false);
+    assert.deepEqual(f.writes, []);
+    f.api.dispose();
+});
+
+test("a sibling save during an outstanding counter write never replays the attempted increment", async () => {
+    const saved = {revision: 1, value: 2};
+    let rejectSave;
+    const f = counter({saved, respond(request) {
+        if (request.method === "storage.write")
+            return new Promise(done => rejectSave = done);
+    }});
+    await f.advance(16);
+    const attempted = f.click();
+    await settle();
+    Object.assign(saved, {revision: 2, value: 8});
+    f.api.storageChanged("counter", 2);
+    await settle();
+    assert.equal(f.button.disabled, true);
+    rejectSave({ok: false, error: "Stale revision", code: "storage_conflict"});
+    await attempted;
+    assert.match(f.button.textContent, /8$/);
+    assert.match(f.status.textContent, /Check/);
+    assert.equal(f.button.disabled, false);
+    assert.deepEqual(f.messages.filter(m => m.request).map(m => m.request.method),
+        ["storage.read", "storage.write", "storage.read"]);
+    f.api.dispose();
 });

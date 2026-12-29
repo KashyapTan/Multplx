@@ -61,6 +61,8 @@ private actor ExtensionPeer: NativeHostTransport {
     var activeVersion = 1
     func stageOther() { otherRevision = (revision ?? 0) + 1 }
     var storageGeneration = 1
+    var documentRevision: UInt64?
+    func serveDocument() { documentRevision = 0 }
 
     func configure(enabled: Bool = true, startupError: String? = nil, brokenCatalog: Bool = false) {
         self.enabled = enabled
@@ -178,6 +180,14 @@ private actor ExtensionPeer: NativeHostTransport {
             value = ["revision": otherRevision ?? revision ?? 0, "items": items] as Object
         case "mount":
             let preview = try #require(input["preview"] as? Bool)
+            if documentRevision != nil, input["id"] as? String == "other", let otherRevision {
+                var other = manifest
+                other["id"] = "other"
+                value = ["token": liveToken, "id": "other", "version": 1, "revision": otherRevision,
+                         "generation": 1, "preview": false, "manifest": other,
+                         "html": "<p>Other</p>", "grants": grants] as Object
+                break
+            }
             #expect(input["id"] as? String == "clock")
             #expect(input["revision"] as? UInt64 == revision)
             #expect(["widget", "window"].contains(input["surface"] as? String ?? ""))
@@ -206,11 +216,20 @@ private actor ExtensionPeer: NativeHostTransport {
                     return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
                         "value": ["ok": false, "error": "Permission revoked"]])
                 }
+                if let documentRevision {
+                    let raw = try #require(JSONSerialization.jsonObject(with: Data(args.utf8)) as? Object)
+                    guard raw["expected_revision"] as? UInt64 == documentRevision else {
+                        if holdNext { holdNext = false; await withCheckedContinuation { held = $0 } }
+                        return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                            "value": ["ok": false, "error": "Widget changed. Refresh and try again."]])
+                    }
+                    self.documentRevision = documentRevision + 1
+                }
                 saved.append(args)
             }
             lastArgs = args
             #expect(input["token"] as? String == liveToken || input["method"] as? String == "storage.read")
-            value = ["result_json": args]
+            value = ["result_json": documentRevision.map { #"{"revision":\#($0),"value":null}"# } ?? args]
         case "manage":
             let change = try #require(input["request"] as? Object)
             if change["id"] as? String == "other", let revision = otherRevision {
@@ -1484,5 +1503,285 @@ struct WidgetExtensionClientTests {
         #expect(registry.error == nil)
         #expect(await peer.results.isEmpty)
         #expect(await peer.calls.filter { $0 == "mount" }.count == 1)
+    }
+}
+
+extension WidgetExtensionClientTests {
+    private func documentPeers(_ state: String = "active") async throws
+        -> (ExtensionPeer, NativeHostStore, WidgetExtensionRegistry, WidgetExtensionItem) {
+        let peer = ExtensionPeer()
+        await peer.update(1, state)
+        await peer.serveDocument()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        return (peer, host, registry, try #require(registry.items.first))
+    }
+
+    private func save(_ revision: UInt64) throws -> Data {
+        try rpc("storage.write", #"{"expected_revision":\#(revision),"value":null}"#)
+    }
+
+    @Test func onlyAnOutdatedLiveSiblingGetsTheNewestRevisionAtStartup() async throws {
+        let (peer, host, registry, item) = try await documentPeers("staging")
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.items.count == 2 }
+        let home = try await registry.mount(item, on: "widget")
+        let writer = try await registry.mount(item, on: "window")
+        let fresh = try await registry.mount(item, on: "window")
+        let preview = try await registry.mount(item, on: "widget", preview: true)
+        let other = try await registry.mount(try #require(registry.items.last), on: "widget")
+        defer { [home, writer, fresh, preview, other].forEach { $0.disposed() } }
+        var revisions: [UInt64] = []
+        home.observeStorage { revisions.append($0) }
+        for excluded in [writer, fresh, preview, other] {
+            excluded.observeStorage { _ in Issue.record("Unexpected storage event") }
+        }
+        try await writer.ready()
+        try await other.ready()
+        try await preview.ready()
+        await peer.delay()
+        let late = Task { try await home.request(rpc("storage.read")) }
+        try await eventually { await peer.held != nil }
+        _ = try await writer.request(save(0))
+        _ = try await writer.request(save(1))
+        _ = try await fresh.request(rpc("storage.read"))
+        try await fresh.ready()
+        await peer.resume()
+        #expect(try await late.value == Data(#"{"revision":0,"value":null}"#.utf8))
+        #expect(revisions.isEmpty && home.storage.notice == nil)
+        try await home.ready()
+        try await eventually { revisions == [2] }
+        #expect(home.storage.notice == .updated)
+        #expect([writer, fresh, preview, other].allSatisfy { $0.storage.notice == nil })
+        #expect(await peer.calls.filter { $0 == "call" }.count == 4)
+        _ = try await home.request(rpc("storage.read"))
+        #expect(home.storage.notice == nil)
+        #expect(await peer.documentRevision == 2)
+    }
+
+    @Test func staleSavePreservesTheEditorUntilAnExplicitReconciliation() async throws {
+        let (peer, _, registry, item) = try await documentPeers()
+        let editor = try await registry.mount(item, on: "widget")
+        let writer = try await registry.mount(item, on: "window")
+        defer { editor.disposed(); writer.disposed() }
+        try await editor.ready()
+        try await writer.ready()
+        _ = try await writer.request(save(0))
+        #expect(editor.storage.notice == .updated)
+        await peer.delay()
+        let read = Task { try await editor.request(rpc("storage.read")) }
+        try await eventually { await peer.held != nil }
+        await #expect(throws: WidgetStorageConflict.self) { try await editor.request(save(0)) }
+        await peer.resume()
+        _ = try await read.value
+        #expect(editor.current && editor.storage.notice == .conflict)
+        #expect(registry.error == nil && writer.storage.notice == nil)
+        #expect(await peer.saved.count == 1)
+        _ = try await editor.request(rpc("storage.read"))
+        #expect(editor.storage.notice == nil)
+        _ = try await editor.request(save(1))
+        #expect(writer.storage.notice == .updated)
+        #expect(await peer.documentRevision == 2)
+        #expect(await peer.saved.count == 2)
+    }
+
+    @Test(arguments: ["lost", "denied"])
+    func noStorageEventOrConflictForUnconfirmedOrDeniedWrites(_ failure: String) async throws {
+        let (peer, _, registry, item) = try await documentPeers()
+        let home = try await registry.mount(item, on: "widget")
+        let writer = try await registry.mount(item, on: "window")
+        defer { home.disposed(); writer.disposed() }
+        try await home.ready()
+        try await writer.ready()
+        home.observeStorage { _ in Issue.record("Unconfirmed save was published") }
+        await peer.interrupt("call", with: failure == "lost" ? .lostReceipt : .denied)
+        do {
+            _ = try await writer.request(save(0))
+            Issue.record("Expected save failure")
+        } catch { #expect(!(error is WidgetStorageConflict)) }
+        #expect(home.storage.notice == nil && writer.storage.notice == nil)
+        #expect(registry.error?.contains("save") == true)
+        #expect(await peer.saved.count == (failure == "lost" ? 1 : 0))
+        #expect(await peer.calls.filter { $0 == "call" }.count == 1)
+    }
+
+    @Test(arguments: ["close", "share", "revoke", "remove", "disable", "scope", "upgrade"])
+    func receiptAfterCloseStillRequiresCurrentStorageAuthority(_ change: String) async throws {
+        let (peer, host, registry, item) = try await documentPeers()
+        let home = try await registry.mount(item, on: "widget")
+        let writer = try await registry.mount(item, on: "window")
+        defer { home.disposed() }
+        try await home.ready()
+        try await writer.ready()
+        var revisions: [UInt64] = []
+        home.observeStorage { revisions.append($0) }
+        await peer.delay()
+        let write = Task { try await writer.request(save(0)) }
+        try await eventually { await peer.held != nil }
+        writer.disposed()
+        switch change {
+        case "share": #expect(await registry.perform(.share(true), on: item))
+        case "revoke": #expect(await registry.perform(.revoke, on: item))
+        case "remove": #expect(await registry.perform(.remove, on: item))
+        case "disable": #expect(await registry.perform(.disable, on: item))
+        case "scope":
+            await peer.update(2, generation: 2)
+            await host.refresh()
+        case "upgrade":
+            await peer.replaceActiveCode()
+            await host.refresh()
+            try await eventually { registry.items.first?.version == 2 }
+        default: break
+        }
+        await peer.resume()
+        await #expect(throws: NativeHostError.stale) { try await write.value }
+        try await eventually { await peer.calls.contains("release_widget_mount") }
+        #expect(await peer.saved.count == 1)
+        if change == "close" || change == "share" {
+            try await eventually { revisions == [1] }
+            #expect(home.current && home.storage.notice == .updated)
+        } else {
+            #expect(!home.current && home.storage.notice == nil)
+            #expect(revisions.isEmpty)
+        }
+    }
+
+    @Test func lateReceiptCannotReplaceNewerHintsOrNotifyAFreshRead() async throws {
+        let (peer, _, registry, item) = try await documentPeers()
+        let home = try await registry.mount(item, on: "widget")
+        let first = try await registry.mount(item, on: "window")
+        let second = try await registry.mount(item, on: "window")
+        defer { home.disposed(); first.disposed(); second.disposed() }
+        for session in [home, first, second] { try await session.ready() }
+        var received: [UInt64] = []
+        home.observeStorage { received.append($0) }
+        await peer.delay()
+        let late = Task { try await first.request(save(0)) }
+        try await eventually { await peer.held != nil }
+        _ = try await second.request(rpc("storage.read"))
+        _ = try await second.request(save(1))
+        try await eventually { received == [2] }
+        _ = try await home.request(rpc("storage.read"))
+        await peer.resume()
+        _ = try await late.value
+        #expect(home.storage.notice == nil && second.storage.notice == nil)
+        #expect(first.storage.notice == .updated)
+        #expect(received == [2])
+        #expect(await peer.documentRevision == 2)
+    }
+
+    @Test func removingAListenerOrSessionCancelsQueuedDelivery() async throws {
+        let (_, _, registry, item) = try await documentPeers()
+        let home = try await registry.mount(item, on: "widget")
+        let writer = try await registry.mount(item, on: "window")
+        var old: WidgetExtensionSession? = try await registry.mount(item, on: "window")
+        let released = { [weak old] in old == nil }
+        defer { home.disposed(); writer.disposed() }
+        try await home.ready()
+        try await writer.ready()
+        try await old?.ready()
+        var revisions: [UInt64] = []
+        home.observeStorage { _ in Issue.record("Detached listener") }
+        old?.observeStorage { _ in Issue.record("Disposed listener") }
+        registry.storageWritten(1, by: writer)
+        registry.storageWritten(2, by: writer)
+        home.observeStorage(nil)
+        old?.disposed()
+        old = nil
+        try await eventually { released() }
+        home.observeStorage { revisions.append($0) }
+        try await eventually { revisions == [2] }
+    }
+
+    @Test func reloadRequiresTheSameStaleSlotAndLeavesEveryOtherEditorMounted() async throws {
+        let (peer, host, registry, item) = try await documentPeers()
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.items.count == 2 }
+        let pool = WidgetExtensionPool()
+        defer { pool.stop() }
+        let slots = registry.items.map {
+            WidgetExtensionSlot(id: $0.id, frame: CGRect(x: 0, y: 0, width: 90, height: 60), placement: "widget")
+        }
+        let plan = WidgetExtensionPool.Plan(slots, in: registry)
+        pool.update(plan, in: registry)
+        try await eventually { pool.mounts(for: slots, plan: plan).count == 2 }
+        let home = try #require(pool.session(for: slots[0], plan: plan))
+        let other = try #require(pool.session(for: slots[1], plan: plan))
+        let writer = try await registry.mount(item, on: "window")
+        defer { writer.disposed() }
+        for session in [home, other, writer] { try await session.ready() }
+        _ = try await writer.request(save(0))
+        #expect(home.storage.notice == .updated && other.storage.notice == nil)
+        pool.update(plan, in: registry)
+        let stale = pool.mounts(for: slots, plan: plan)
+        #expect(stale.map(\.frame) == [slots[0].recoveryFrames.content, slots[1].frame])
+        #expect(stale.first?.session === home)
+        _ = try await home.request(rpc("storage.read"))
+        pool.reload(home, in: registry)
+        #expect(home.current)
+        #expect(pool.mounts(for: slots, plan: plan).map(\.frame) == slots.map(\.frame))
+        _ = try await writer.request(save(1))
+        await peer.delay()
+        let pending = Task { try await home.request(save(2)) }
+        try await eventually { await peer.held != nil }
+        pool.reload(home, in: registry)
+        #expect(home.current)
+        await peer.resume()
+        _ = try await pending.value
+        _ = try await writer.request(rpc("storage.read"))
+        _ = try await writer.request(save(3))
+        pool.reload(home, in: registry)
+        #expect(!home.current)
+        try await eventually { pool.session(for: slots[0], plan: plan) != nil }
+        let replacement = try #require(pool.session(for: slots[0], plan: plan))
+        #expect(try await replacement.request(rpc("storage.read")) == Data(#"{"revision":4,"value":null}"#.utf8))
+        try await replacement.ready()
+        _ = try await writer.request(save(4))
+        pool.reload(home, in: registry)
+        #expect(replacement.current && replacement.storage.notice == .updated)
+        #expect(pool.session(for: slots[1], plan: plan) === other)
+        #expect(await peer.calls.filter { $0 == "mount" }.count == 4)
+    }
+
+    @Test func staleControlReservesItsOwnHitRegionWithoutCoveringEditorContent() {
+        for (width, height) in [(320, 240), (284, 168), (90, 60), (80, 30), (24, 80), (48, 24), (14, 9)] {
+            let rect = CGRect(x: 15, y: 19, width: width, height: height)
+            let slot = WidgetExtensionSlot(id: "editor", frame: rect, placement: "widget")
+            let (control, content) = slot.recoveryFrames
+            #expect(rect.contains(control) && rect.contains(content))
+            #expect(!content.isEmpty && content.origin == rect.origin)
+            #expect(content.intersection(control).isEmpty)
+            #expect(!content.contains(CGPoint(x: control.midX, y: control.midY)))
+            #expect(content.union(control) == rect)
+            if min(width, height) >= 24 {
+                #expect(control.width >= 24 && control.height >= 24)
+            }
+            if height >= 72 { #expect(content.width == rect.width) }
+        }
+    }
+
+    @Test func closedWriterConflictNeverLabelsTheFreshEditorOrRepeatsTheSave() async throws {
+        let (peer, _, registry, item) = try await documentPeers()
+        let home = try await registry.mount(item, on: "widget")
+        let stale = try await registry.mount(item, on: "window")
+        defer { home.disposed() }
+        try await home.ready()
+        try await stale.ready()
+        _ = try await home.request(save(0))
+        await peer.delay()
+        let rejected = Task { try await stale.request(save(0)) }
+        try await eventually { await peer.held != nil }
+        stale.disposed()
+        await peer.resume()
+        await #expect(throws: NativeHostError.stale) { try await rejected.value }
+        #expect(registry.error?.contains("saved copy changed") == true)
+        #expect(home.current && home.storage.notice == nil)
+        #expect(await peer.documentRevision == 1)
+        #expect(await peer.calls.filter { $0 == "call" }.count == 2)
     }
 }

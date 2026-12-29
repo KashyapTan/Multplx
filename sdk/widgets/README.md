@@ -45,6 +45,8 @@ Exercise the actual WebKit rendering, appearance, persistence and permission pro
   Existing v1 sketches keep their saved coordinates and use the same sheet because the original format omitted canvas dimensions.
   Focus the canvas, move with the arrow keys and press Space to start or finish a stroke.
   Escape cancels the current keyboard stroke.
+  A clean board follows saves from other views and resets its redo history when it loads a new sketch.
+  If the refresh fails, **Reload board** tries reading the sketch again.
   After a failed save, **Check and retry** rereads the storage revision.
   If another window saved a newer board, your local marks stay visible in this window and automatic saves pause.
   Choose **Discard mine and reload** to replace the local sketch with the latest saved copy.
@@ -116,11 +118,30 @@ Declare `storage` for one revisioned JSON document shared by this widget's place
 `await multplx.storage.read()` returns `{revision,value}`, initially `{revision:0,value:null}`.
 Use `await multplx.storage.write(revision, nextValue)` and keep the returned revision for the next edit.
 Serialize writes and show an unsaved state on failure.
-If another window changed the document, reread and reconcile before retrying.
-A timeout can leave the outcome uncertain.
+A confirmed revision mismatch rejects the write with `error.code === "storage_conflict"`.
+A timeout can leave the outcome uncertain even if the host saved the edit.
+In either case, reread and reconcile before inviting the user to retry.
 Keep the JSON document within 96 KiB and the logical bridge request within 128 KiB of UTF-8.
 The native transport allows up to 257 KiB for the separately escaped envelope.
 The logical result limit remains 128 KiB.
+
+### Follow saves in other views
+
+Register `const stop = multplx.storage.onChange(revision => …)` during initialization or synchronously in the `ready` handler.
+Call `stop()` to unsubscribe.
+The SDK delivers a revision number when another live view of the same widget saves.
+It holds the highest pending revision until live startup completes or a suspended view resumes.
+Previews receive no notifications.
+Use the response from your own writes to update the current view.
+
+Treat the revision as a hint to reread with `multplx.storage.read()`.
+Keep the revision and value from each read together.
+Never combine a notified revision with an older value to overwrite a concurrent edit.
+Serialize reads with writes and track the highest notification while either is pending.
+Check for local edits both before the read and when it resolves.
+If the user started editing, keep the local work visible and offer explicit conflict resolution.
+The app can clear its [native notice](../../docs/mac-app.md#create-a-custom-widget) on a successful read, so show any unresolved edits in the widget itself.
+See the [whiteboard](examples/whiteboard/main.ts) for a complete implementation.
 
 ## Read approved data
 

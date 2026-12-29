@@ -21,6 +21,7 @@ import Observation
     private var verified = false
     var catalogLoaded: Bool { available && verified }
 
+    @ObservationIgnored private let storagePeers = NSHashTable<WidgetExtensionSession>.weakObjects()
     @ObservationIgnored private var gateway: WidgetExtensionHost?
     @ObservationIgnored private var loaded: UInt64 = 0
     @ObservationIgnored private var requested: UInt64 = 0
@@ -57,6 +58,7 @@ import Observation
 
     private func observe(_ scope: WidgetExtensionScope?, revision: UInt64, failure: String?) {
         if binding != scope {
+            storagePeers.removeAllObjects()
             loading?.cancel()
             loading = nil
             cancelPreview()
@@ -309,13 +311,38 @@ import Observation
             self.release(session, failed: false)
             throw NativeHostError.stale
         }
+        if !preview, item.grants.contains("storage"), release.manifest.permissions.contains("storage") {
+            storagePeers.add(session)
+        }
         return session
+    }
+
+    func detachStorage(_ session: WidgetExtensionSession) {
+        storagePeers.remove(session)
+    }
+
+    func storageWritten(_ revision: UInt64, by writer: WidgetExtensionSession) {
+        // An admitted save may finish after the writer closed. Authority
+        // still applies to that receipt and to every live recipient.
+        guard !writer.preview, writer.authorized, writer.binding == binding,
+              writer.item.grants.contains("storage"),
+              writer.item.active?.manifest.permissions.contains("storage") == true else { return }
+        for peer in storagePeers.allObjects where peer !== writer && peer.binding == writer.binding &&
+            peer.item.id == writer.item.id && peer.item.generation == writer.item.generation &&
+            peer.item.active == writer.item.active && peer.current {
+            peer.storage.receive(revision, in: peer)
+        }
     }
 
     func interruptedStartup(_ session: WidgetExtensionSession) {
         guard session.authorized else { return }
         notice = "Couldn’t confirm widget startup. Refresh to try again."
         scheduleRead()
+    }
+
+    func saveConflictAfterClose(in scope: WidgetExtensionScope) {
+        guard binding == scope else { return }
+        notice = "A closed widget couldn’t save its edits because the saved copy changed."
     }
 
     func unconfirmedSave(in scope: WidgetExtensionScope) {

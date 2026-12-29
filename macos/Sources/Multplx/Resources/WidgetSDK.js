@@ -8,6 +8,8 @@
     script.removeAttribute("data-challenge");
     const send = port.postMessage.bind(port);
     const listeners = new Map();
+    const storageListeners = new Set();
+    const conflicts = new WeakSet();
     const pending = new Map();
     const feeds = new Map();
     const sources = new Set(["nba.liveScores", "jira.assigned", "git.changes", "workspace.summary"]);
@@ -24,6 +26,13 @@
 
     function emit(name) {
         for (const fn of Array.from(listeners.get(name) ?? [])) fn(context);
+    }
+
+    function onChange(fn) {
+        if (destroyed || typeof fn !== "function") throw new Error("Invalid widget listener");
+        if (storageListeners.size >= 32) throw new Error("Too many subscriptions");
+        storageListeners.add(fn);
+        return () => storageListeners.delete(fn);
     }
 
     function stop() {
@@ -48,12 +57,20 @@
         cancelAnimationFrame(paint);
         stop();
         feeds.clear();
+        storageListeners.clear();
         port.close();
         window.removeEventListener("load", load);
         window.removeEventListener("error", fail);
-        window.removeEventListener("unhandledrejection", fail);
+        window.removeEventListener("unhandledrejection", unhandled);
         window.removeEventListener("pagehide", destroy);
         try { emit("destroy"); } finally { listeners.clear(); }
+    }
+
+    function unhandled(event) {
+        // Legacy handlers may omit catch. Keep their work visible alongside
+        // the native reload action only for a confirmed stale document.
+        // Multiple promise branches can reject with the same object.
+        if (!conflicts.has(event?.reason)) fail();
     }
 
     function fail() {
@@ -80,7 +97,7 @@
                 pending.delete(id);
                 reject(new Error("Host request timed out"));
             }, timeout);
-            pending.set(id, {resolve, reject, timer});
+            pending.set(id, {method, resolve, reject, timer});
             send(raw);
         });
     }
@@ -247,6 +264,11 @@
             ready = true;
             emit("ready");
             for (const feed of feeds.values()) void refresh(feed);
+        } else if (message.event === "storage") {
+            if (!ready || suspended || context.preview) return;
+            for (const fn of [...storageListeners]) {
+                if (storageListeners.has(fn)) fn(message.revision);
+            }
         } else if (message.context) {
             context = Object.freeze(message.context);
             document.documentElement.dataset.theme = context.theme;
@@ -266,8 +288,13 @@
             if (!task) return;
             pending.delete(message.id);
             clearTimeout(task.timer);
-            if (message.error) task.reject(new Error(message.error));
-            else task.resolve(message.value);
+            if (!message.error) return task.resolve(message.value);
+            const error = new Error(message.error);
+            if (task.method === "storage.write" && message.code === "storage_conflict") {
+                error.code = "storage_conflict";
+                conflicts.add(error);
+            }
+            task.reject(error);
         }
     }
 
@@ -282,6 +309,7 @@
         },
         on,
         storage: Object.freeze({
+            onChange,
             read: () => request("storage.read"),
             write: (expected_revision, value) => request("storage.write", {expected_revision, value})
         }),
@@ -297,7 +325,7 @@
     Object.defineProperty(globalThis, "multplx", {value: sdk});
     window.addEventListener("load", load);
     window.addEventListener("error", fail);
-    window.addEventListener("unhandledrejection", fail);
+    window.addEventListener("unhandledrejection", unhandled);
     window.addEventListener("pagehide", destroy);
     port.onmessage = receive;
     port.onmessageerror = fail;

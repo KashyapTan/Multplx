@@ -45,7 +45,10 @@ export interface WidgetSDK {
     /** Use "ready" for live operations after native acceptance. Always check context.preview first. */
     on(event: Lifecycle, listener: (context: Context) => void): Unsubscribe;
     readonly storage: {
+        /** A live sibling saved. Reread when clean. The revision alone cannot be used to rebase edits. */
+        onChange(listener: (revision: number) => void): Unsubscribe;
         read(): Promise<Stored>;
+        /** A confirmed revision mismatch rejects with error.code === "storage_conflict". */
         write(expectedRevision: number, value: JSONValue): Promise<Stored>;
     };
     readonly data: {

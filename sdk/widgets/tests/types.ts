@@ -10,6 +10,12 @@ void manifest;
 multplx.initialize(async context => {
     const state: Stored = await multplx.storage.read();
     if (context.preview) return;
+    const unwatch = multplx.storage.onChange(revision => {
+        void (revision > state.revision);
+        // @ts-expect-error A storage notification never carries the document.
+        void revision.value;
+    });
+    multplx.on("destroy", unwatch);
     await multplx.storage.write(state.revision, {status: "saved"});
     const stop = multplx.data.subscribe("jira.assigned", snapshot => {
         snapshot.data?.issues.map(issue => issue.key);

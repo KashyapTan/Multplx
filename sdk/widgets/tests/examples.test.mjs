@@ -190,6 +190,112 @@ function mark(view, x) {
     view.canvas.dispatch("pointerup", {pointerId: 1, clientX: x, clientY: 80});
 }
 
+test("clean boards follow sibling saves and coalesce changes without echoing edits", async () => {
+    const shared = {revision: 0, value: null};
+    let reads = 0, resolve;
+    const first = sketch(shared);
+    const second = sketch(shared, false, request => {
+        if (request.method === "storage.read" && ++reads === 2)
+            return new Promise(done => resolve = done);
+    });
+    await first.advance(16);
+    await second.advance(16);
+    mark(first, 30);
+    await settle();
+    second.api.storageChanged("sketch", shared.revision);
+    await settle();
+    const older = {...shared};
+    for (const x of [90, 150]) {
+        mark(first, x);
+        await settle();
+        second.api.storageChanged("sketch", shared.revision);
+        await settle();
+    }
+    assert.equal(reads, 2);
+    resolve({ok: true, value: older});
+    await second.advance(16);
+    assert.equal(reads, 3);
+    assert.deepEqual(second.segments.map(([x]) => x), [30, 30, 90, 90, 150, 150]);
+    assert.equal(second.writes.length, 0);
+    mark(second, 210);
+    await settle();
+    assert.equal(shared.revision, 4);
+    first.api.storageChanged("sketch", shared.revision);
+    await first.advance(16);
+    assert.deepEqual(first.segments.map(([x]) => x), [30, 30, 90, 90, 150, 150, 210, 210]);
+    assert.equal(first.writes.length, 3);
+    first.api.dispose();
+    second.api.dispose();
+});
+
+test("strokes in progress and edits during sibling reads require deliberate discard", async () => {
+    for (const when of ["before", "during"]) {
+        const shared = {revision: 0, value: null};
+        let reads = 0, resolve;
+        const view = sketch(shared, false, request => {
+            if (request.method === "storage.read" && ++reads === 2 && when === "during")
+                return new Promise(done => resolve = done);
+        });
+        await view.advance(16);
+        const peer = {format: 1, strokes: [{pen: 1, points: [[1000, 5000], [1000, 6000]]}]};
+        Object.assign(shared, {revision: 1, value: peer});
+        if (when === "before") view.key(" ");
+        view.api.storageChanged("sketch", shared.revision);
+        await settle();
+        if (when === "before") {
+            assert.equal(reads, 1);
+            view.key("ArrowRight");
+            view.key(" ");
+        } else {
+            mark(view, 150);
+            resolve({ok: true, value: shared});
+        }
+        await view.advance(16);
+        const action = view.elements.get("#save");
+        assert.equal(action.textContent, "Discard mine and reload");
+        assert.match(view.elements.get("#status").textContent, /Unsaved/);
+        assert.equal(view.segments[0][0], 150);
+        assert.equal(view.messages.some(m => m.request?.method === "storage.write"), false);
+        action.dispatch("click");
+        await view.advance(16);
+        assert.deepEqual(view.segments.map(([x]) => x), [30, 30]);
+        assert.equal(action.hidden, true);
+        assert.equal(shared.revision, 1);
+        view.api.dispose();
+    }
+});
+
+test("a suspended or incompatible refresh keeps the last valid board until a successful read", async () => {
+    const shared = {revision: 0, value: null};
+    let reads = 0, resolve;
+    const view = sketch(shared, false, request => {
+        if (request.method === "storage.read" && ++reads === 2)
+            return new Promise(done => resolve = done);
+    });
+    await view.advance(16);
+    mark(view, 120);
+    await view.advance(16);
+    view.api.storageChanged("sketch", 2);
+    await settle();
+    view.api.event("sketch", "suspend");
+    await settle();
+    resolve({ok: true, value: {revision: 2, value: null}});
+    Object.assign(shared, {revision: 3, value: {format: 2}});
+    view.api.storageChanged("sketch", 3);
+    view.api.event("sketch", "resume");
+    await view.advance(16);
+    assert.deepEqual(view.segments.map(([x]) => x), [120, 120]);
+    const retry = view.elements.get("#save");
+    assert.equal(retry.textContent, "Reload board");
+    Object.assign(shared, {revision: 4, value: null});
+    retry.dispatch("click");
+    await view.advance(16);
+    assert.deepEqual(view.segments, []);
+    assert.equal(retry.hidden, true);
+    assert.equal(view.writes.length, 1);
+    view.api.dispose();
+});
+
 test("two live boards preserve local marks until explicit discard and resume at the latest revision", async () => {
     const shared = {revision: 0, value: null};
     const first = sketch(shared), second = sketch(shared);

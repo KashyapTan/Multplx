@@ -142,6 +142,8 @@ struct WidgetExtensionSurfaceTests {
         var title = "Sample"
         let placement = "widget"
         var preview = false
+        var current = true
+        var storageObserver: (@MainActor (UInt64) -> Void)?
         var html = "<main>Sample</main>"
         var calls = [Data]()
         var events = [String]()
@@ -150,6 +152,11 @@ struct WidgetExtensionSurfaceTests {
         var acknowledge: (() async throws -> Void)?
         var perform: ((Data) async throws -> Void)?
         var result = Data(#"{"revision":0,"value":42}"#.utf8)
+
+        func observeStorage(_ changed: (@MainActor (UInt64) -> Void)?) {
+            #expect(!preview)
+            storageObserver = changed
+        }
 
         func ready() async throws {
             try await acknowledge?()
@@ -316,6 +323,89 @@ struct WidgetExtensionSurfaceTests {
         renderer.update(viewport, mounts: [], dark: false)
         #expect(replacement.events == ["ready", "disposed"])
         #expect(viewport.subviews.isEmpty)
+    }
+
+    @Test func storageEventsFollowTheCurrentReadyMountAndCoalesce() async throws {
+        let viewport = WidgetViewport(frame: .init(x: 0, y: 0, width: 600, height: 300))
+        let renderer = WidgetRenderer()
+        defer { renderer.stop() }
+        let session = Session()
+        let sibling = Session()
+        session.html = """
+        <script>
+        let ready = false;
+        const revisions = [7, 10, 11];
+        multplx.on("ready", () => { ready = true });
+        multplx.storage.onChange((...args) => {
+            if (!ready || args.length !== 1) throw Error();
+            // The whole burst can coalesce if the first delivery is still in flight.
+            if (args[0] === 8 && revisions[0] === 10) return;
+            if (args[0] !== revisions.shift()) throw Error();
+            void multplx.storage.read();
+        });
+        </script>
+        """
+        sibling.html = session.html
+        let first = WidgetExtensionMount(frame: .init(x: 0, y: 0, width: 250, height: 180), session: session)
+        let second = WidgetExtensionMount(frame: .init(x: 300, y: 0, width: 250, height: 180), session: sibling)
+        renderer.update(viewport, mounts: [first, second], dark: false)
+        let changed = try #require(session.storageObserver)
+        for revision: UInt64 in [0, 4, 7, 6, .max] { changed(revision) }
+        try await wait { session.calls.count == 1 && sibling.events == ["ready"] }
+        for revision: UInt64 in [7, 8, 9, 10] { changed(revision) }
+        try await wait { session.calls.count == 2 }
+        session.current = false
+        changed(12)
+        session.current = true
+        changed(11)
+        try await wait { session.calls.count == 3 }
+        #expect(session.events == ["ready"])
+        #expect(sibling.calls.isEmpty)
+
+        renderer.update(viewport, mounts: [second], dark: false)
+        #expect(session.storageObserver == nil)
+        changed(13)
+        sibling.storageObserver?(7)
+        try await wait { sibling.calls.count == 1 }
+        #expect(session.events == ["ready", "disposed"])
+        #expect(sibling.events == ["ready"])
+        renderer.stop()
+        #expect(sibling.storageObserver == nil)
+    }
+
+    @Test func onlyAConfirmedCurrentSaveConflictPreservesTheEditor() async throws {
+        let viewport = WidgetViewport(frame: .init(x: 0, y: 0, width: 320, height: 180))
+        let renderer = WidgetRenderer()
+        defer { renderer.stop() }
+        for mode in ["conflict", "revoked", "read", "unconfirmed"] {
+            let session = Session()
+            session.perform = { [weak session] data in
+                let rpc = try JSONDecoder().decode([String: String].self, from: data)
+                if mode == "unconfirmed" { throw WidgetRenderer.Failure() }
+                if mode == "revoked" { session?.current = false }
+                if mode == "read" || rpc["method"] == "storage.write" { throw WidgetStorageConflict() }
+            }
+            session.html = """
+            <script>
+            window.addEventListener("unhandledrejection", event => {
+                if (event.reason.code === "storage_conflict") void multplx.storage.read();
+            });
+            multplx.on("ready", () => { void multplx.storage.\(mode == "read" ? "read()" : "write(2, 42)") });
+            </script>
+            """
+            renderer.update(viewport, mounts: [.init(frame: viewport.bounds, session: session)], dark: false)
+            if mode == "conflict" {
+                try await wait { session.calls.count == 2 }
+                #expect(session.events == ["ready"])
+                let rpc = try JSONDecoder().decode([String: String].self, from: session.calls[1])
+                #expect(rpc["method"] == "storage.read")
+            } else {
+                try await wait { session.events == ["ready", "failed", "disposed"] }
+                #expect(session.calls.count == 1)
+                #expect(session.storageObserver == nil)
+            }
+            renderer.stop()
+        }
     }
 
     @Test func hostReceiptPrecedesEscapedWriteAndRoundTrip() async throws {

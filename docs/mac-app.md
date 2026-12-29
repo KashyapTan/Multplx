@@ -1234,6 +1234,11 @@ Side Chat cannot create or edit widgets.
 Multplx keeps code, permissions and saved data in the local workspace across restarts and app updates.
 You can install up to 128 custom widgets.
 Each widget shares one saved document of up to 96 KiB across its views.
+When you save in one view, other views can refresh automatically.
+**Updated elsewhere** means another view saved a newer copy.
+**Save conflict** means the widget tried to save over a newer copy and that edit was rejected.
+To keep local edits, resolve them in the widget before closing it.
+To replace them with the saved copy, click the notice and confirm **Discard and Reload**.
 Visible widgets reload when the workspace reconnects, even after the agent finishes.
 Hidden views stop refreshing and can lose unsaved edits.
 
