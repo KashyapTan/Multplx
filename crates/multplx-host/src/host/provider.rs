@@ -51,6 +51,10 @@ pub(super) struct Dispatch {
     pub(super) prelaunch: bool,
     pub(super) proof: Option<ProcessProof>,
     pub(super) submitted: bool,
+    // Only this live host can attest that Stop prevented Start. A restart
+    // must use the usual recovery path even if the queue was stopping.
+    #[serde(skip)]
+    pub(super) stopped_before_submission: bool,
     #[serde(skip)]
     pub(super) new_session: bool,
     #[serde(skip)]
@@ -518,9 +522,12 @@ impl State {
         if let Some(exit) = exit {
             chat.exits.insert(target.execution_id.clone(), exit);
         }
+        let stopped = state.stopped_before_submission && state.failure.is_none();
         let failed = state.failure.unwrap_or_default();
         let mut denied = false;
-        if !state.submitted {
+        if !state.submitted && stopped {
+            chat.observe(TurnEvent::StoppedBeforeSubmission)?;
+        } else if !state.submitted {
             chat.observe(TurnEvent::NotSubmitted {
                 reason: if failed.is_empty() {
                     "Stopped before sending.".into()
@@ -951,6 +958,13 @@ impl Host {
             Some(c) => c.path.clone(),
             None => self.scratch(workspace)?,
         };
+        if !self.quitting && next.chats[&target.conversation_id].queue.state() == "stopping" {
+            next.chat(target)?.record()?.stopped_before_submission = true;
+            next.finish(target, None)?;
+            self.store.commit(next)?;
+            self.schedule = true;
+            return Ok(());
+        }
         let image_output =
             actions::OutputDirectory::pin(&cwd, &next.chats[&target.conversation_id]);
         let dispatch = next.chat(target)?.record()?;
@@ -963,7 +977,7 @@ impl Host {
         self.store.commit(next)?;
         let state = self.store.state();
         let chat = &state.chats[&target.conversation_id];
-        if self.quitting || chat.queue.state() == "stopping" {
+        if self.quitting {
             return Err("Stopped before launch".to_owned().into());
         }
         let agent = &chat.agent;
@@ -1262,31 +1276,30 @@ impl Host {
                             .map(|_| "The CLI returned another session. Recover the original conversation before resuming.".into()))
                         .or_else(|| chat.agent.requested_model.as_ref().filter(|m| *m != &model)
                             .map(|_| "The CLI returned a different model. Review the selection before resuming.".into()));
-                    if self.quitting
-                        || (compact && !state.in_selected_session(cid))
-                        || workspace.is_err()
-                        || !servers_verified
-                        || attachments.is_err()
-                        || chat.queue.state() == "stopping"
-                        || admission.is_some()
-                    {
-                        // Stop the rejected handshake through the newly observed pipe
-                        // without ever binding that session into the durable assignment.
+                    let rejection = attachments.as_ref().err().cloned()
+                        .or_else(|| workspace.err())
+                        .or(admission)
+                        .or_else(|| (!servers_verified).then(|| {
+                            "Review changed or unverified MCP server settings before resuming.".into()
+                        }))
+                        .or_else(|| (self.quitting || (compact && !state.in_selected_session(cid)))
+                            .then(|| "Provider continuity or admission changed before submission.".into()));
+                    if rejection.is_some() || chat.queue.state() == "stopping" {
+                        // Shut down the observed pipe without binding it. Only a
+                        // clean Stop may settle as interrupted after verified exit.
                         let transport_target = Target {
                             session_id: Some(session),
                             ..target.clone()
                         };
-                        let _ = run.execution.send(&transport_target, Control::Shutdown);
-                        state.chat(&target)?.record()?.failure =
-                            Some(attachments.err().or_else(|| workspace.err()).or(admission).unwrap_or_else(|| {
-                                if !servers_verified {
-                                    "Review changed or unverified MCP server settings before resuming."
-                                        .into()
-                                } else {
-                                    "Provider continuity or admission changed before submission."
-                                        .into()
-                                }
-                            }));
+                        let shutdown = run.execution.send(&transport_target, Control::Shutdown);
+                        let dispatch = state.chat(&target)?.record()?;
+                        if let Some(reason) =
+                            rejection.or_else(|| shutdown.err().map(|e| e.to_string()))
+                        {
+                            dispatch.failure = Some(reason);
+                        } else {
+                            dispatch.stopped_before_submission = true;
+                        }
                     } else if compact {
                         let dispatch = state.chat(&target)?.record()?;
                         dispatch.submitted = true;

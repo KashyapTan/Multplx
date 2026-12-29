@@ -100,6 +100,8 @@ pub enum TurnEvent {
         provider_turn_id: String,
         outcome: Outcome,
     },
+    /// A requested Stop prevented submission, with no launch or a verified exit.
+    StoppedBeforeSubmission,
     /// Authoritative proof the provider never received this submission.
     NotSubmitted {
         reason: String,
@@ -1102,7 +1104,15 @@ impl QueueState {
                     );
                 }
             }
-            NotSubmitted { reason } => {
+            StoppedBeforeSubmission | NotSubmitted { .. } => {
+                if matches!(event, StoppedBeforeSubmission)
+                    && (!a.stopping
+                        || a.owner_lost
+                        || a.uncertain.is_some()
+                        || self.pause.is_none())
+                {
+                    return Err("No matching stop before submission".into());
+                }
                 if a.provider_turn_id.is_some() || a.terminal.is_some() || a.blocked.is_some() {
                     return Err("Cannot discard evidence of an existing turn".into());
                 }
@@ -1124,7 +1134,14 @@ impl QueueState {
                         replaces: None,
                     },
                 );
-                self.pause(true, reason);
+                if let NotSubmitted { reason } = event {
+                    self.pause(true, reason);
+                } else {
+                    self.pause(
+                        false,
+                        "Stopped before sending. Review the queue before resuming.",
+                    );
+                }
             }
         }
         Ok(None)
