@@ -1018,7 +1018,14 @@ impl Host {
         let value = if let Action::Application(request) = invocation.action {
             self.agent_application(&mut state, actor, &invocation.id, &request)?
         } else {
-            state.perform(&self.home, actor, &invocation.id, invocation.action)?
+            let result = state.perform(&self.home, actor, &invocation.id, invocation.action);
+            if image_status.is_some()
+                && let Err(reason) = &result
+                && reason == images::INVALID_FORMAT
+            {
+                self.note_invalid_image(actor)?;
+            }
+            result?
         };
         state.check_space_for(&actor.conversation_id)?;
         self.store.accept(

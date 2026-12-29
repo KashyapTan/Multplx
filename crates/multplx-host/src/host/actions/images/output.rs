@@ -66,7 +66,21 @@ impl OutputDirectory {
             .is_ok_and(|now| now.dev() == pinned.dev() && now.ino() == pinned.ino())
     }
 
-    pub(super) fn read(&self, path: &Path, remaining: &mut usize) -> Option<ImagePayload> {
+    pub(super) fn read(
+        &self,
+        path: &Path,
+        remaining: &mut usize,
+    ) -> Result<ImagePayload, &'static str> {
+        let (data, mime) = self.read_file(path, remaining).ok_or(UNREADABLE)?;
+        // Only diagnose the format after the entire authorized read succeeds.
+        if crate::attachments::mime(&data) != mime || (mime == "image/png" && !complete_png(&data))
+        {
+            return Err(INVALID_FORMAT);
+        }
+        ImagePayload::from_bytes(data, Some(mime)).ok_or(UNREADABLE)
+    }
+
+    fn read_file(&self, path: &Path, remaining: &mut usize) -> Option<(Vec<u8>, &'static str)> {
         let relative = path.strip_prefix(&self.path).unwrap_or(path);
         let relative = relative.strip_prefix(".").unwrap_or(relative);
         let mime = output_type(relative)?;
@@ -102,8 +116,47 @@ impl OutputDirectory {
         {
             return None;
         }
-        ImagePayload::from_bytes(data, Some(mime))
+        Some((data, mime))
     }
+}
+
+// Check the framing of a signature-matched PNG before issuing a shown receipt.
+// Leave pixel decoding to ImageIO. Walk the bounded file once, without
+// allocating from chunk lengths or inflating potentially large pixel data.
+fn complete_png(data: &[u8]) -> bool {
+    let Some((_, mut bytes)) = data.split_first_chunk::<8>() else {
+        return false;
+    };
+    let mut header = false;
+    let mut pixels = false;
+    while let Some((length, chunk)) = bytes.split_first_chunk::<4>() {
+        let len = u32::from_be_bytes(*length) as usize;
+        let Some((kind, rest)) = chunk.split_first_chunk::<4>() else {
+            return false;
+        };
+        let Some((body, rest)) = rest.split_at_checked(len) else {
+            return false;
+        };
+        let Some((expected, next)) = rest.split_first_chunk::<4>() else {
+            return false;
+        };
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(body);
+        if crc.sum() != u32::from_be_bytes(*expected) {
+            return false;
+        }
+        match kind {
+            b"IHDR" if !header && len == 13 => header = true,
+            b"IHDR" => return false,
+            _ if !header => return false,
+            b"IDAT" => pixels |= len > 0,
+            b"IEND" => return pixels && len == 0 && next.is_empty(),
+            _ => {}
+        }
+        bytes = next;
+    }
+    false
 }
 
 fn unchanged(before: &Metadata, after: &Metadata) -> bool {
