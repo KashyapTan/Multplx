@@ -9,13 +9,16 @@ struct WidgetWorkspaceLayer: ViewModifier {
         content
             .disabled(route != nil)
             .allowsHitTesting(route == nil)
-            .accessibilityHidden(route != nil)
+            // Keep the window free of a shared accessibility group. Even
+            // when visible, it can intercept hits on nested Settings rows.
+            // Home, Chat and Settings each hide their existing group below.
             .overlay {
                 if let route, let item = workspace.widgetItem(at: route) {
                     panel(item, route: route)
                         .workspaceScale(workspace.zoom.scale)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("widget-" + route.placement.rawValue + "-" + item.id)
+                        .accessibilitySortPriority(1)
                 }
             }
             .onChange(of: route) { previous, current in

@@ -674,8 +674,9 @@ struct WorkspaceView: View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
         let covered = workspace.sheet != nil || widgetInspector != nil || workspace.findingAgent ||
             workspace.providerReviewTarget != nil
-        let homeCovered = covered || workspace.filePreviews.isPresented || workspace.widgetOverlay != nil
-        home(covered: covered, homeCovered: homeCovered)
+        let widgetPresented = workspace.widgetOverlay != nil
+        let homeCovered = covered || workspace.filePreviews.isPresented || widgetPresented
+        home(covered: covered || widgetPresented, homeCovered: homeCovered)
         .workspaceScale(workspace.zoom.scale)
         .frame(minWidth: minimum.width, minHeight: minimum.height)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -1015,7 +1016,7 @@ struct OrbitSheet: View {
         ZStack {
             if let selection = workspace.mountedAgent ?? (inWindow ? workspace.sessionOrigin : nil) {
                 let covered = workspace.sheet?.isSettings == true || workspace.sessionOrigin != nil ||
-                    workspace.filePreviews.isPresented
+                    workspace.filePreviews.isPresented || workspace.widgetOverlay != nil
                 agentLayer(selection, covered: covered)
                     .disabled(covered)
                     .allowsHitTesting(!covered)

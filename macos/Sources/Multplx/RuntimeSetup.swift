@@ -104,6 +104,7 @@ struct RuntimeSetup: View {
     var body: some View {
         let size = Self.size(on: displayLimit, scale: workspace.zoom.scale)
         let margin = SettingsLayout.margin(for: size.width)
+        let covered = workspace.widgetOverlay != nil
         HStack(alignment: .top, spacing: 0) {
             SettingsSidebar(section: section, registry: registry,
                             width: SettingsLayout.sidebarWidth(for: size.width), height: size.height,
@@ -119,8 +120,10 @@ struct RuntimeSetup: View {
         .frame(width: size.width, height: size.height)
         .astraPanel()
         .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings-window")
+        .accessibilityElement(children: covered ? .ignore : .contain)
+        .accessibilityIdentifier(covered ? "" : "settings-window")
+        .accessibilityHidden(covered)
+        .accessibilitySortPriority(covered ? 0 : 1)
         .workspaceScale(workspace.zoom.scale)
         .disabled(workspace.widgets.quitting)
         .interactiveDismissDisabled(locked || instructions.hasUnsavedChanges)
