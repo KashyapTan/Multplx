@@ -848,7 +848,12 @@ extension NativeHostStore {
         guard connected, failure.operationOnly else { invalidate(failure); return }
         // A slow snapshot is not a broken transport. Preserve ownership and
         // the cursor floor. Only known stale or unverified data blocks writes.
-        if revalidating || (snapshot?.cursor ?? 0) < expectedCursor { problem = failure }
+        if revalidating || (snapshot?.cursor ?? 0) < expectedCursor {
+            problem = failure
+            // End pending readiness checks now. A later recovery must not
+            // authorize an action that waited on this failed snapshot.
+            signalEventFeeds()
+        }
         scheduleRecovery()
     }
 

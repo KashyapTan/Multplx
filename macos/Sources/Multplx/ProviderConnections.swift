@@ -173,12 +173,15 @@ import Combine
     }
 
     private func discoveryIsCurrent(_ provider: ChatHarness, original: NativeProviderInfo, target: NativeTarget) async -> Bool {
-        guard let host else { return false }
-        // A cursor notification can arrive while discovery is queued or the
-        // registry is scanning. Join that refresh before validating the exact
-        // inputs. Never retry adoption or an account request.
-        if host.hasLiveSnapshot && !host.isReady { await host.refresh() }
-        return host.isReady && host.snapshot?.main?.target == target && info(provider) == original
+        guard let host, host.hasLiveSnapshot else { return false }
+        if !host.isReady { await host.refresh() }
+        guard host.snapshot?.main?.target == target, info(provider) == original else { return false }
+        if host.isReady { return true }
+        // Another notification can overtake that refresh while discovery is
+        // queued or scanning. Join the scheduled snapshot and recheck both
+        // inputs before proceeding. Never repeat adoption or an account check.
+        guard let current = await host.readySnapshot(for: target) else { return false }
+        return current.main?.target == target && current.providers.first(where: { $0.id == provider.rawValue }) == original
     }
 
     func preview(_ provider: ChatHarness) {
