@@ -258,6 +258,9 @@ extension View {
                             let bottom = row.minY - 8
                             let height = max(0, above + bottom)
                             item.menu
+                                // Home's dock precedes the shared browser and graph.
+                                // Only the visible picker should precede the dock.
+                                .accessibilitySortPriority(item.menu.compact ? 2 : 0)
                                 .padding(6)
                                 .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 15))
                                 .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(AstraStyle.line))

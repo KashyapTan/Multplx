@@ -18,12 +18,15 @@ private actor ReferencePeer: NativeHostTransport {
     }
 
     let peer: ChatPeer
+    private let needsDiscovery: Bool
     private let initialRows: [ChatReference]?
     private(set) var queries = [String]()
 
-    init(initialRows: [ChatReference]? = nil) {
+    init(initialRows: [ChatReference]? = nil, messages: [NativeMessage] = [], needsDiscovery: Bool = false) {
+        self.needsDiscovery = needsDiscovery
         self.initialRows = initialRows
-        let main = ChatFixture.agent(state: "idle", turn: nil)
+        var main = ChatFixture.agent(state: "idle", turn: nil)
+        main.messages = messages
         var worker = ChatFixture.agent("Writer")
         worker.chatReference = Self.current
         var snapshot = ChatFixture.projection([main, worker])
@@ -50,8 +53,8 @@ private actor ReferencePeer: NativeHostTransport {
             let events = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page))
             return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "events", "page": events])
         case "settings":
-            value = ["items": [], "skills": [], "warnings": [], "notice": "",
-                     "native_observed_at": ["codex": 111]]
+            value = ["items": [], "skills": [], "warnings": [], "notice": ""]
+            if !needsDiscovery { value["native_observed_at"] = ["codex": 111] }
         case "search_chat_references":
             let query = try #require(request.query)
             queries.append(query)
@@ -385,6 +388,58 @@ struct ChatReferenceTests {
             #expect(field.string == original && field.selectedRange() == selection && draft.text == original)
         }
         #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func homeDiscoveryLinkReceivesHitsAboveRecentReplies() async throws {
+        let name = "HomeDiscovery." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let peer = ReferencePeer(initialRows: [], messages: [
+            .init(id: "u1", role: "user", text: "First reply", status: "sent"),
+            .init(id: "a1", role: "assistant", text: "Received: First reply", status: "sent"),
+            .init(id: "u2", role: "user", text: "Resume here", status: "sent"),
+            .init(id: "a2", role: "assistant", text: "Received: Resume here", status: "sent")
+        ], needsDiscovery: true)
+        let host = NativeHostStore(home: home, transport: peer)
+        let delivery = Notices.Delivery(available: false, authorize: { false }, add: { _ in }, remove: { _ in })
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults, noticeDelivery: delivery,
+                                  updates: HomebrewUpdateStore(tap: nil))
+        await host.refresh()
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(defaults)
+            .environment(\.accessibilityEnabled, true)
+            .transaction { $0.disablesAnimations = true }
+        let view = HostedView(shell, width: 860, height: 674)
+        view.window.simulatesKeyWindow = true
+        defer { view.close() }
+        func editor() -> NSTextView? {
+            view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "chat-composer" }
+        }
+        try await view.wait(for: "Home composer") { editor()?.isEditable == true }
+        let field = try #require(editor())
+        field.insertText("Keep @oncall", replacementRange: field.selectedRange())
+        let id = "composer-tool-discover"
+        func link() -> HostedWidgetElement? {
+            view.widgetElements().first { $0.id == id && $0.role == .link && $0.isEnabled }
+        }
+        // Require actual overlap without depending on font metrics to
+        // put the link center on a particular side of the reply's edge.
+        try await view.wait(for: "provider discovery above recent replies") {
+            guard let frame = link()?.frame, view.widgetElements().contains(where: { $0.id == "composer-chats-empty" })
+            else { return false }
+            let bounds = view.window.convertFromScreen(frame)
+            return view.views(ChatMessageHitArea.Area.self).contains {
+                $0.messageID == "a1" && $0.bounds.intersection($0.visibleRect).intersects($0.convert(bounds, from: nil))
+            }
+        }
+        let frame = try #require(link()?.frame)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        let hit = view.host.accessibilityHitTest(center) as AnyObject?
+        #expect(hit?.accessibilityIdentifier?() == id)
+        #expect(field.string == "Keep @oncall")
     }
 
     @Test func openingReferenceSearchTakesFocusFromTheWorkspaceAndThreadList() async throws {
