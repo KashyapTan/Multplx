@@ -71,8 +71,9 @@ struct WidgetFrame<Content: View>: View {
         let available = metrics.available
         let shape = RoundedRectangle(cornerRadius: narrow ? 12 : 17, style: .continuous)
         let panel = WidgetFrameMetrics.background(expanded: expanded, reduceTransparency: opaque, contrast: contrast)
-        ZStack(alignment: .topLeading) {
-            header
+        let webBody = kind.registration != nil && !collapsed
+        let card = ZStack(alignment: .topLeading) {
+            accessible(header, when: webBody)
             content(available)
                 .scrollContentBackground(.hidden)
                 .onPreferenceChange(WidgetCountPreference.self) { count = $0 }
@@ -101,17 +102,26 @@ struct WidgetFrame<Content: View>: View {
         .onDisappear { clearPreview() }
         .contextMenu { actions }
         .overlay { resizeHandles }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("orbit." + kind.rawValue)
-        // AppKit otherwise hits the native graph behind an overlapping card.
-        // Prioritize only this frame so exposed graph nodes remain reachable.
-        .accessibilitySortPriority(1)
-        .transformAnchorPreference(key: WidgetBoardAnchors.self, value: .bounds) { anchors, bounds in
-            // Preserve the content anchor published inside the native frame.
-            if preview != nil { anchors.append(.preview(slot.id, bounds)) }
+
+        accessible(card, when: !webBody)
+            .transformAnchorPreference(key: WidgetBoardAnchors.self, value: .bounds) { anchors, bounds in
+                // Preserve the content anchor published inside the native frame.
+                if preview != nil { anchors.append(.preview(slot.id, bounds)) }
+            }
+            .position(x: rect.midX, y: rect.midY)
+            .zIndex(expanded ? 3 : preview == nil ? 0 : 1)
+    }
+
+    // Prioritize native controls over the graph. Live HTML belongs to
+    // the shared browser, so only its card header joins this group.
+    @ViewBuilder private func accessible<V: View>(_ view: V, when enabled: Bool) -> some View {
+        if enabled {
+            view.accessibilityElement(children: .contain)
+                .accessibilityIdentifier("orbit." + kind.rawValue)
+                .accessibilitySortPriority(1)
+        } else {
+            view
         }
-        .position(x: rect.midX, y: rect.midY)
-        .zIndex(expanded ? 3 : preview == nil ? 0 : 1)
     }
 
     @ViewBuilder private var resizeHandles: some View {

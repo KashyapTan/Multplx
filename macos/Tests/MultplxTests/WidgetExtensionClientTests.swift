@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import HostBridge
 import Testing
 @testable import Multplx
@@ -314,6 +315,75 @@ struct WidgetExtensionClientTests {
 
     private func rpc(_ method: String, _ args: String = "{}") throws -> Data {
         try JSONSerialization.data(withJSONObject: ["method": method, "args_json": args])
+    }
+
+    @Test func liveBoardKeepsComposerAndHTMLAccessible() async throws {
+        // Model a visible canvas for mounting without activating a real window.
+        final class BoardWindow: NSWindow {
+            override var occlusionState: NSWindow.OcclusionState { .visible }
+            override var canBecomeKey: Bool { false }
+        }
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let name = "WidgetComposer." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appending(path: name)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let delivery = Notices.Delivery(available: false, authorize: { false }, add: { _ in }, remove: { _ in })
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults, noticeDelivery: delivery,
+                                  updates: HomebrewUpdateStore(tap: nil))
+        await host.refresh()
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(defaults)
+            .environment(\.accessibilityEnabled, true)
+            .environment(\.scenePhase, .active)
+            .transaction { $0.disablesAnimations = true }
+        _ = NSApplication.shared
+        let bounds = NSRect(x: 0, y: 0, width: 1024, height: 624)
+        let window = BoardWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        let view = NSHostingView(rootView: shell)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.contentView = view
+        view.frame = bounds
+        window.orderBack(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        func find<T: NSView>(_ type: T.Type, in parent: NSView, matching: (T) -> Bool) -> T? {
+            if let node = parent as? T, matching(node) { return node }
+            for child in parent.subviews {
+                if let node = find(type, in: child, matching: matching) { return node }
+            }
+            return nil
+        }
+        try await eventually {
+            view.layoutSubtreeIfNeeded()
+            return find(WidgetViewport.self, in: view) { !$0.regions.isEmpty } != nil
+        }
+        try await eventually { await peer.calls.contains("live_ready") }
+        let viewport = try #require(find(WidgetViewport.self, in: view) { !$0.regions.isEmpty })
+        let editor = try #require(find(NSTextView.self, in: view) { $0.accessibilityIdentifier() == "chat-composer" })
+        let rect = editor.accessibilityFrame()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let local = viewport.convert(window.convertPoint(fromScreen: center), from: nil)
+        #expect(viewport.bounds.contains(local))
+        #expect(!viewport.regions.contains { $0.contains(local) })
+        // The native pointer alone can reach the editor even when the AX hit
+        // is intercepted by the transparent portion of the shared browser.
+        #expect(view.accessibilityHitTest(center) as AnyObject? === editor)
+        #expect(window.accessibilityHitTest(center) as AnyObject? === editor)
+        let region = try #require(viewport.regions.first)
+        let screen = window.convertToScreen(viewport.convert(region, to: nil))
+        let html = CGPoint(x: screen.midX, y: screen.midY)
+        let browser = try #require(viewport.subviews.first)
+        #expect(view.accessibilityHitTest(html) as AnyObject? === browser)
     }
 
     @Test func nestedReadClassificationAndUntrustedArguments() throws {
