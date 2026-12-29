@@ -384,7 +384,9 @@ mod tests {
         let id = skill.id.clone();
         let text = fs::read_to_string(&skill.path).unwrap();
         let (_, body) = text.split_once("\n---\n").unwrap();
-        let relevant = crate::tools::widget_task("Add a counter to my Home screen");
+        let relevant = crate::tools::widget_task("Add a custom view to my Home screen");
+        let edit = crate::tools::widget_task("Edit the layout of my widget");
+        assert!(relevant && edit);
         let ordinary = crate::tools::widget_task("Summarize my meeting notes");
         for role in [
             "orchestrator",

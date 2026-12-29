@@ -25,6 +25,8 @@ fn widget(
         .map_err(|e| e.1)
 }
 
+const GUIDE_ID: &str = "widget-id";
+
 fn example() -> Value {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -43,14 +45,15 @@ fn status(host: &mut Host, actor: &Target) -> Value {
         actor,
         "status",
         "widget_status",
-        json!({"id":"tally"}),
+        json!({"id":GUIDE_ID}),
     )
     .unwrap()
 }
 
 #[test]
 fn guide_example_stages_once_and_exact_edits_are_atomic() {
-    let (_tmp, mut host, main) = fixture_with_message("Build a counter I can keep on Home");
+    let (_tmp, mut host, main) =
+        fixture_with_message("Build a custom interface I can keep on Home");
     let guide = widget(&mut host, &main, "guide", "widget_guide", json!({})).unwrap();
     assert!(
         guide["guide"]
@@ -75,6 +78,7 @@ fn guide_example_stages_once_and_exact_edits_are_atomic() {
         "mx_application",
         request_args("widget_stage", example()),
     );
+    assert_eq!(staged["id"], GUIDE_ID);
     assert_eq!(staged["state"], "staging");
     assert_eq!(staged["candidate"]["version"], 1);
     assert_eq!(
@@ -107,11 +111,11 @@ fn guide_example_stages_once_and_exact_edits_are_atomic() {
             &main,
             "approve",
             "widget_approve",
-            json!({"id":"tally"})
+            json!({"id":GUIDE_ID})
         )
         .is_err()
     );
-    let mut edit = json!({"id":"tally","version":1,"expected_revision":staged["revision"],"request_id":"edit","edits":[
+    let mut edit = json!({"id":GUIDE_ID,"version":1,"expected_revision":staged["revision"],"request_id":"edit","edits":[
         {"field":"html","old":"padding:1em","new":"padding:1.2em"},
         {"field":"html","old":"missing","new":"bad"}
     ]});
@@ -138,7 +142,7 @@ fn guide_example_stages_once_and_exact_edits_are_atomic() {
             &main,
             "read",
             "widget_read",
-            json!({"id":"tally","version":version}),
+            json!({"id":GUIDE_ID,"version":version}),
         )
         .unwrap();
         assert!(
@@ -176,7 +180,7 @@ fn direct_thread_chunk_isolation_utf8_reads_and_nested_author() {
     let worker = host.snapshot().agents.remove(1).target;
     apply(
         &mut host,
-        &send("user", &worker, "Build an interactive scoreboard"),
+        &send("user", &worker, "Build an interactive view in the sidebar"),
     );
     let worker = start(&mut host, worker);
     let first = "a".repeat(16383);
@@ -201,7 +205,7 @@ fn direct_thread_chunk_isolation_utf8_reads_and_nested_author() {
     assert_eq!(staged["state"], "staging");
     let child = delegate(&mut host, &worker);
     let child = start(&mut host, child);
-    let mut query = json!({"id":"tally","version":1,"field":"source"});
+    let mut query = json!({"id":GUIDE_ID,"version":1,"field":"source"});
     let mut source = String::new();
     loop {
         let page = widget(&mut host, &child, "page", "widget_read", query.clone()).unwrap();
@@ -281,7 +285,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
     let (_tmp, mut host, main) = fixture_with_message("A private prompt");
     let mut code = example();
     code["manifest"]["permissions"] = json!(["workspace.summary"]);
-    code["source"] = json!("const label = 'Tally'");
+    code["source"] = json!("const label = 'Example'");
     let initial = widget(&mut host, &main, "create", "widget_stage", code.clone()).unwrap();
     let token = activate(&mut host, &initial);
     native(
@@ -295,7 +299,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
         .author(&host.home)
         .unwrap()
         .0
-        .retire_source_fixture("tally", "legacy.metrics");
+        .retire_source_fixture(GUIDE_ID, "legacy.metrics");
     apply(
         &mut host,
         &request(
@@ -316,7 +320,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
     apply(&mut host, &send("new", &other, "Show my widgets"));
     let other = start(&mut host, other);
     let catalog = widget(&mut host, &other, "list", "widget_list", json!({})).unwrap();
-    assert_eq!(catalog["items"][0]["id"], "tally");
+    assert_eq!(catalog["items"][0]["id"], GUIDE_ID);
     let live = status(&mut host, &other);
     assert_eq!(live["active"]["version"], 1);
     assert_eq!(
@@ -330,7 +334,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
         &other,
         "read",
         "widget_read",
-        json!({"id":"tally","version":1,"field":"source"}),
+        json!({"id":GUIDE_ID,"version":1,"field":"source"}),
     )
     .unwrap();
     assert_eq!(source["text"], code["source"]);
@@ -343,7 +347,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
             &other,
             "document",
             "widget_read",
-            json!({"id":"tally","version":1,"field":"storage"})
+            json!({"id":GUIDE_ID,"version":1,"field":"storage"})
         )
         .is_err()
     );
@@ -387,7 +391,7 @@ fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
             &root,
             "read",
             "widget_read",
-            json!({"id":"tally","version":1})
+            json!({"id":GUIDE_ID,"version":1})
         )
         .is_err()
     );
@@ -427,7 +431,7 @@ fn assignment_roles_can_stage_workspace_widgets_without_broadening_their_scope()
                 .is_err()
         );
         let items = widget(&mut host, &main, "list", "widget_list", json!({})).unwrap();
-        assert_eq!(items["items"][0]["id"], "tally");
+        assert_eq!(items["items"][0]["id"], GUIDE_ID);
     }
 }
 
@@ -468,11 +472,11 @@ fn editing_from_a_second_project_does_not_switch_the_git_source() {
         &editor,
         "html",
         "widget_read",
-        json!({"id":"tally","version":1}),
+        json!({"id":GUIDE_ID,"version":1}),
     )
     .unwrap();
     assert_eq!(read["text"], "<p>Changes</p>");
-    let mut change = json!({"id":"tally","version":1,"expected_revision":current["revision"],
+    let mut change = json!({"id":GUIDE_ID,"version":1,"expected_revision":current["revision"],
         "request_id":"rename","edits":[{"field":"html","old":"Changes","new":"Files"}],"project_id":other});
     assert!(widget(&mut host, &editor, "forged", "widget_edit", change.clone()).is_err());
     change.as_object_mut().unwrap().remove("project_id");
@@ -484,7 +488,7 @@ fn editing_from_a_second_project_does_not_switch_the_git_source() {
         .author(&host.home)
         .unwrap()
         .0
-        .status("tally")
+        .status(GUIDE_ID)
         .unwrap();
     assert_eq!(item["project_id"], project);
     assert_eq!(item["active"]["version"], 2);
@@ -527,7 +531,7 @@ fn html_edit_preserves_source_for_a_combined_revision_after_reopen() {
     args["html"] = json!("<p>Morning</p>");
     args["source"] = json!("const title: string = 'Morning'");
     let first = widget(&mut host, &main, "greeting", "widget_stage", args).unwrap();
-    let style = json!({"id":"tally","request_id":"style","version":first["candidate"]["version"],
+    let style = json!({"id":GUIDE_ID,"request_id":"style","version":first["candidate"]["version"],
         "expected_revision":first["revision"],"edits":[{"field":"html","old":"<p>","new":"<p class='title'>"}]});
     let styled = widget(&mut host, &main, "style", "widget_edit", style).unwrap();
     settle(&mut host, &main);
@@ -546,7 +550,7 @@ fn html_edit_preserves_source_for_a_combined_revision_after_reopen() {
     assert_eq!(current["revision"], styled["revision"]);
     let version = &current["candidate"]["version"];
     let read = |host: &mut Host, version: &Value, field: &str| {
-        let args = json!({"id":"tally","version":version,"field":field});
+        let args = json!({"id":GUIDE_ID,"version":version,"field":field});
         widget(host, &actor, "read", "widget_read", args).unwrap()["text"].clone()
     };
     let source = read(&mut host, version, "source");
@@ -556,7 +560,7 @@ fn html_edit_preserves_source_for_a_combined_revision_after_reopen() {
         "<p class='title'>Morning</p>"
     );
 
-    let mut edit = json!({"id":"tally","version":first["candidate"]["version"],
+    let mut edit = json!({"id":GUIDE_ID,"version":first["candidate"]["version"],
         "expected_revision":current["revision"],"request_id":"obsolete","edits":[
         {"field":"source","old":"Morning","new":"Evening"},
         {"field":"html","old":"Morning","new":"Evening"}]});
@@ -590,7 +594,7 @@ fn oversized_edit_cannot_publish_half_a_change() {
     args["source"] = json!({"chunks":chunks});
     let item = widget(&mut host, &main, "create", "widget_stage", args).unwrap();
     let version = &item["candidate"]["version"];
-    let mut edit = json!({"id":"tally","request_id":"empty","expected_revision":item["revision"],
+    let mut edit = json!({"id":GUIDE_ID,"request_id":"empty","expected_revision":item["revision"],
         "version":version,"edits":[]});
     assert!(widget(&mut host, &main, "empty", "widget_edit", edit.clone()).is_err());
     edit["request_id"] = json!("grow");
@@ -599,10 +603,10 @@ fn oversized_edit_cannot_publish_half_a_change() {
         {"field":"source","old":"!","new":"!!"}]);
     assert!(widget(&mut host, &main, "grow", "widget_edit", edit).is_err());
     assert_eq!(status(&mut host, &main)["revision"], item["revision"]);
-    let query = json!({"id":"tally","version":version});
+    let query = json!({"id":GUIDE_ID,"version":version});
     let original = widget(&mut host, &main, "html", "widget_read", query).unwrap();
     assert_eq!(original["text"], "<p>Before</p>");
-    let tail = json!({"id":"tally","version":version,"field":"source","offset":192*1024-1});
+    let tail = json!({"id":GUIDE_ID,"version":version,"field":"source","offset":192*1024-1});
     assert_eq!(
         widget(&mut host, &main, "tail", "widget_read", tail).unwrap()["text"],
         "!"

@@ -1219,16 +1219,15 @@ With the title focused, use the arrow keys to move, **Shift** and arrows to resi
 Ask from Home, an individual thread or a chat with a coordinator or worker.
 Side Chat cannot create or edit widgets.
 
-> Create a Home widget called Sketchpad with a pen and an eraser.
-> Save my drawing as I work and let me expand the board.
-
+Describe what you want the widget to do, where it should appear and what it should save.
+Include any controls or data sources you want to use.
 Keep the workspace visible while Multplx checks the widget offscreen.
 New widgets and updates install automatically after validation.
-If the board is full, click the page count to find Sketchpad.
-In a small window, open **Widgets** and select it.
+If the Home board is full, click the page count to view more widgets.
+In a small window, open **Widgets** and select your widget.
 
-Draw a line, then ask in another chat, “Add undo to Sketchpad and keep my drawing.”
-Open Sketchpad, draw a second line and undo it.
+To revise a widget, give its name and describe the changes in the same conversation or another one in this workspace.
+Ask the agent to preserve the widget ID and any saved data you want to keep.
 
 Agents across all sessions and projects in this workspace can read and edit the code of every custom widget.
 Widget editing tools do not expose saved documents.
@@ -1270,7 +1269,7 @@ You choose when to send it.
 - Git shows staged change counts for one registered project.
   If needed, use **Manage → Choose project** or **Add a project**.
   Editing the widget from another project keeps the original checkout.
-- To chart readings from your own source, give the agent a [public JSON feed](../sdk/widgets/README.md#read-widget-data) and describe the chart.
+- To use your own public JSON feed, give the agent its HTTPS address and describe which fields the widget should display.
   A widget can fetch up to three fixed HTTPS addresses automatically without sign-in.
   Each site sees your IP address.
   Refreshes are at least five minutes apart.

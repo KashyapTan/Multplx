@@ -36,7 +36,9 @@ npm test
 
 `npm run build` type-checks the examples and [SDK declarations](index.d.ts) with strict TypeScript and bundles each entry into a local script with esbuild.
 `npm test` also runs the shipped shell, SDK and compiled examples in isolated JavaScript fixtures with simulated clocks and host responses.
-The app ships only the JavaScript bridge and runs widgets without Node or a development server.
+The examples here are repository fixtures for development and testing.
+The app ships the JavaScript bridge and runs user-created widgets without Node or a development server.
+It does not install the examples.
 Exercise WebKit rendering, appearance, persistence and native actions separately on a disposable Mac.
 
 - [Whiteboard](examples/whiteboard) saves strokes with revision checks and supports touch, mouse, undo and redo.
