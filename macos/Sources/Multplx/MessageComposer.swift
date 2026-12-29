@@ -161,6 +161,10 @@ struct MessageComposer: View {
     private var store: ChatAttachmentStore { host.map { ChatAttachmentStore(home: $0.home) } ?? ChatAttachmentStore() }
     private var trimmedText: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var busy: Bool { content.busy }
+    // Reserve extra space only when a separate follow-up action is present.
+    private var footerSpacing: CGFloat {
+        stop != nil && (busy || content.hasContent) ? ComposerMetrics.controlSpacing : ComposerMetrics.iconSpacing
+    }
     private var containsSkill: Bool { attachments.contains(where: \.isSkill) }
     private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
     // Return can still reach the text view while a popover owns the selection.
@@ -236,7 +240,7 @@ struct MessageComposer: View {
 
             VStack(spacing: ComposerMetrics.footerGap) {
                 editor.padding(.horizontal, 14)
-                HStack(spacing: stop == nil ? ComposerMetrics.iconSpacing : ComposerMetrics.controlSpacing) {
+                HStack(spacing: footerSpacing) {
                     if let sideChat {
                         SideChatSettings(agent: sideChat)
                     } else if let recipient {
@@ -501,7 +505,7 @@ struct MessageComposer: View {
     private var sendingProgress: some View {
         ComposerProgress(label: content.sending ? "Sending" : "Adding attachments")
             .frame(width: ComposerMetrics.progressDiameter, height: ComposerMetrics.progressDiameter)
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .composerActionFrame()
     }
 
     @ViewBuilder private var sendButton: some View {
@@ -553,7 +557,7 @@ struct MessageComposer: View {
             Button(action: submit) {
                 AstraIcon("composer-send", size: ComposerMetrics.sendSize)
             }
-            .buttonStyle(ComposerActionStyle(width: ComposerMetrics.iconTargetWidth))
+            .buttonStyle(ComposerActionStyle())
             .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(!ready)
             .help(sendLabel)
@@ -741,17 +745,21 @@ private struct ComposerProgress: NSViewRepresentable {
     }
 }
 
+private extension View {
+    // Keep the artwork and the hit target stationary across Send, progress and Stop.
+    func composerActionFrame() -> some View {
+        frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .frame(width: ComposerMetrics.iconTargetWidth, alignment: .trailing)
+    }
+}
+
 private struct ComposerActionStyle: ButtonStyle {
-    var width = ComposerMetrics.controlSize
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(AstraStyle.text.opacity(isEnabled ? 1 : 0.53))
-            // Keep the glyph anchored to the trailing edge when the
-            // compact Send target gives way to a full-width Stop target.
-            .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-            .frame(width: width, alignment: .trailing)
+            .composerActionFrame()
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }

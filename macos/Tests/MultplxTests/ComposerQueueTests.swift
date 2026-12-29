@@ -7,7 +7,7 @@ import Testing
 @MainActor @Suite(.serialized)
 struct ComposerQueueTests {
     private func trailingAction(in bounds: CGRect, below editor: CGRect) -> CGPoint {
-        CGPoint(x: bounds.maxX - ComposerMetrics.footerInset - ComposerMetrics.controlSize / 2,
+        CGPoint(x: bounds.maxX - ComposerMetrics.footerInset - ComposerMetrics.iconTargetWidth / 2,
                 y: editor.maxY + ComposerMetrics.footerGap + ComposerMetrics.footerHeight / 2)
     }
 
