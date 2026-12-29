@@ -178,7 +178,7 @@ struct SettingsRegistry {
     let entries: [SettingsEntry]
 
     init(demo: Bool, hidden: Set<String> = [], controls: [SettingsEntry] = controls,
-         options: [ModelControl] = [], efforts: [String] = []) {
+         options: [ModelControl] = [], efforts: [String] = [], widgets: [WidgetExtensionItem] = []) {
         let pages = SetupSection.navigation.map { SettingsEntry($0, $0.identifier, $0.label) }
         let workspacePages: Set<SetupSection> = [.instructions, .models, .skills, .library, .mcp, .usage]
         let visible = controls.filter {
@@ -198,8 +198,18 @@ struct SettingsRegistry {
             guard unique[control.id]?.count == 1, !hidden.contains(Self.chatOptionID(control)) else { return nil }
             return Self.optionEntry(control)
         }
-        entries = pages + base + dynamic
+        // Index display names only. Never include diagnostics, permissions,
+        // project names, source URLs, stored data or user-generated code.
+        let extensions = widgets.compactMap { widget -> SettingsEntry? in
+            let id = Self.widgetID(widget.id)
+            guard !demo, !hidden.contains(id), Self.publicLabel(widget.name) else { return nil }
+            return SettingsEntry(.widgets, id, widget.name, "Custom",
+                                 "show hide enable disable permissions access version rollback remove graph")
+        }
+        entries = pages + base + dynamic + extensions
     }
+
+    static func widgetID(_ id: String) -> String { "widgets.extension." + id }
 
     static func chatOptionID(_ control: ModelControl) -> String { "chat.option." + control.id }
 

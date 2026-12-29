@@ -7,7 +7,7 @@ public struct HostOperation: Sendable {
         struct Action: Decodable {
             struct Application: Decodable {
                 struct External: Decodable { var action, operation: String? }
-                var action: String?
+                var action, method: String?
                 var request: External?
             }
             var kind, provider: String?
@@ -47,6 +47,10 @@ public struct HostOperation: Sendable {
            Self.isApplicationInspection(action: input.action, operation: inspection) {
             action = inspection
         }
+        let widget = envelope?.action?.request
+        let widgetRead = op == "settings" && action == "widgets" &&
+            (widget?.action == "catalog" || (widget?.action == "call" &&
+                (widget?.method == "storage.read" || widget?.method == "data.read")))
         let source = envelope?.provider ?? envelope?.action?.provider
         provider = source.flatMap { ["codex", "claude", "cursor"].contains($0) ? $0 : nil }
         name = (op == "settings" || op == "update") && !action.isEmpty ? op + "." + action : op
@@ -79,7 +83,7 @@ public struct HostOperation: Sendable {
              "settings.permissions", "settings.concurrency", "settings.skills", "settings.view_skill", "settings.review_skill",
              "settings.personal_instructions", "settings.review_workspace":
             readOnly = true
-        default: readOnly = false
+        default: readOnly = widgetRead
         }
     }
 }

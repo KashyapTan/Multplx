@@ -55,6 +55,7 @@ mod transport;
 mod trust;
 mod updates;
 mod usage;
+mod widgets;
 use provider::{Run, Update};
 pub use transport::{HostFailure, serve};
 
@@ -576,6 +577,7 @@ struct Host {
     last_failure: BTreeMap<String, diagnostics::Failure>,
     // Drop owned MCP children before releasing the workspace writer lease.
     local_servers: Option<crate::library::mcp::LocalServers>,
+    widgets: widgets::Runtime,
     store: Store<State>,
     connected: bool,
     quitting: bool,
@@ -681,6 +683,7 @@ impl Host {
             signed_out: Default::default(),
             last_failure: BTreeMap::new(),
             local_servers: None,
+            widgets: widgets::Runtime::new(&home),
             runtime,
             registry,
             home,
@@ -812,6 +815,12 @@ impl Host {
             workspace_background_pending_count: None,
             application_revision: Some(state.application.revision),
             native_revision: Some(state.native.revision()),
+            widget_revision: include_history.then_some(self.widgets.revision),
+            widget_error: self
+                .widgets
+                .error
+                .filter(|_| include_history)
+                .map(str::to_owned),
             usage_revision: include_history.then_some(state.usage_revision.unwrap_or_default()),
             model_requests: state.model_requests_for(session),
             inbox_counts: Some(state.session_counts(session, &questions)),
@@ -945,6 +954,7 @@ impl Host {
         };
         if previous != self.store.cursor() {
             self.prune_suggestions();
+            self.widgets.reconcile(self.store.state());
         }
         result
     }
@@ -989,7 +999,8 @@ impl Host {
                     &req.command,
                     Command::Settings {
                         action: SettingsAction::Application { .. }
-                            | SettingsAction::TrustWorkspace { .. },
+                            | SettingsAction::TrustWorkspace { .. }
+                            | SettingsAction::Widgets { .. },
                         ..
                     }
                 )
@@ -1000,6 +1011,14 @@ impl Host {
                 ));
             }
             req.validate()?;
+        }
+        // Cleanup only drops ephemeral access. It must work even when
+        // persistent storage becomes unavailable after a viewer attached.
+        if self.connected && self.widgets.cleanup(&req.command) {
+            return Ok(Reply::Settings {
+                id: req.id.clone(),
+                value: serde_json::Value::Null,
+            });
         }
         self.store.verify()?;
         let id = req.id.clone();
@@ -1047,6 +1066,21 @@ impl Host {
                 "stale_target",
                 "Return to this session before continuing.".into(),
             ));
+        }
+        if let Command::Settings {
+            action: SettingsAction::Widgets { request, viewer },
+            ..
+        } = &req.command
+        {
+            if !target.is_main() {
+                return Err(Fault(
+                    "invalid_request",
+                    "Use the main conversation.".into(),
+                ));
+            }
+            // Keep widget data and ephemeral render leases out of the root
+            // journal. Registry and document mutations use their own CAS.
+            return Ok(self.widget_request(id, target, request, viewer.as_deref()));
         }
         if let Command::Settings {
             action: SettingsAction::UsageSummary { days },

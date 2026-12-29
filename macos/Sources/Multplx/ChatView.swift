@@ -103,6 +103,7 @@ struct ChatView: View {
                         selection.reportDraft(changed, route: route) { hasDraft = $0 }
                     }
                     .id(route)
+                    .environment(\.widgetConversationVisible, isSelected)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -189,6 +190,7 @@ struct NativeChatConversation: View {
         VStack(spacing: 0) {
             if let agent {
                 if writable {
+                    if let workspace { WidgetChatPanel(workspace: workspace).id(agent.target.conversationID) }
                     ChatPendingMessages(controller: controller, agent: agent).chatConversationColumn()
                 }
                 transcript(agent)

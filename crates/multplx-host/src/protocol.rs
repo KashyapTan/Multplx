@@ -15,9 +15,11 @@ pub use library::{LibraryChoice, LocalServer, SessionCredentials};
 pub(crate) use library::{LibraryItem, LibraryView};
 mod model_routes;
 mod native;
+mod widgets;
 pub use events::*;
 pub use model_routes::*;
 pub use native::*;
+pub use widgets::{WidgetMountToken, WidgetRequest};
 
 pub const VERSION: u32 = 1;
 /// Shared background capacity. Main conversations are admitted separately.
@@ -64,6 +66,18 @@ pub enum Command {
     Hello,
     Health,
     Snapshot,
+    // An authenticated transport may discard its own ephemeral viewer. It
+    // must be possible to do this after a session switch or a lost snapshot.
+    ReleaseWidgetViewer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer: Option<String>,
+    },
+    /// Discard only one of this viewer's leases during projection lag.
+    ReleaseWidgetMount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer: Option<String>,
+        token: WidgetMountToken,
+    },
     /// Create a new root conversation without replacing a provider thread.
     CreateWorkspaceSession {
         target: Target,
@@ -508,6 +522,11 @@ impl std::fmt::Debug for PersonalText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    Widgets {
+        request: Box<WidgetRequest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer: Option<String>,
+    },
     SetPromptSuggestions {
         enabled: bool,
         expected: bool,
@@ -816,7 +835,11 @@ impl SettingsAction {
 impl Command {
     pub fn target(&self) -> Option<&Target> {
         match self {
-            Self::Hello | Self::Health | Self::Snapshot => None,
+            Self::Hello
+            | Self::Health
+            | Self::Snapshot
+            | Self::ReleaseWidgetViewer { .. }
+            | Self::ReleaseWidgetMount { .. } => None,
             Self::CreateWorkspaceSession { target, .. }
             | Self::CreateWorkerThread { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
@@ -1109,6 +1132,10 @@ pub struct Snapshot {
     pub native_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_error: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_pull_requests: Vec<SessionPullRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1658,7 +1685,10 @@ impl Request {
         })?;
         // Internally tagged unit variants in Serde ignore extra fields even
         // with deny_unknown_fields. Bare reads cannot carry routing data.
-        if request.command.target().is_none() {
+        if matches!(
+            request.command,
+            Command::Hello | Command::Health | Command::Snapshot
+        ) {
             let fields: BTreeMap<String, serde::de::IgnoredAny> =
                 serde_json::from_slice(bytes).map_err(|_| "malformed request")?;
             if fields.len() != 3 {
@@ -1678,6 +1708,10 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::ReleaseWidgetViewer { viewer }
+            | Command::ReleaseWidgetMount { viewer, .. } => {
+                widgets::validate_viewer(viewer.as_deref())?
+            }
             Command::SearchChatReferences {
                 query,
                 before,
@@ -2157,6 +2191,10 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::Widgets { request, viewer } => {
+                        widgets::validate_viewer(viewer.as_deref())?;
+                        request.validate()?;
+                    }
                     SettingsAction::SavePersonalInstructions { expected, text, .. } => {
                         archive_digest(expected)?;
                         if !crate::providers::personal::valid(&text.0) {

@@ -426,7 +426,15 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "sdk/widgets/README.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "macos/Runtime/.agents/skills/create-workflow/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": "macos/Runtime/.agents/skills/multplx-extension/SKILL.md",
       "audience": "agent-runtime"
     },
     {

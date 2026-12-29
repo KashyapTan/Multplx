@@ -134,7 +134,7 @@ pub(super) fn read(
 ) -> Result<(Value, u64), String> {
     let (query, cursor) = match request {
         Request::List { query, cursor } => (query.unwrap_or_default().to_ascii_lowercase(), cursor),
-        Request::Call(..) => (String::new(), None),
+        Request::Call(..) | Request::ReadOnlyList(..) => (String::new(), None),
     };
     let start = match cursor {
         None => 0,
@@ -179,10 +179,18 @@ pub(super) fn read(
             }
             // Calls need only one definition, but must still check every
             // page for a duplicate name before disclosing any arguments.
-            if let Request::Call(target, ..) = request
+            if let Request::Call(target, ..) | Request::ReadOnlyList(target) = request
                 && target != name
             {
                 continue;
+            }
+            // The annotation can narrow an existing grant, never confer
+            // one. The digest below binds the second listing to these hints.
+            if matches!(request, Request::ReadOnlyList(_))
+                && (tool["annotations"]["readOnlyHint"] != true
+                    || crate::providers::policy::McpPolicy::reports_write(&tool))
+            {
+                return Err(CHANGED.into());
             }
             tool.sort_all_objects();
             let digest = Sha256::digest(tool.to_string());

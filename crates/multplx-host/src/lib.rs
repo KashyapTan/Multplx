@@ -18,3 +18,4 @@ pub mod settings;
 pub mod store;
 pub mod tools;
 pub mod upgrade;
+mod widgets;

@@ -50,7 +50,8 @@ def check_install(source, scratch, verifier):
         require(b"MX_UI_TEST_HOME" not in app_binary and b"MX_UI_TEST_LINK_PORT" not in app_binary
                 and b".host-e2e" not in host.read_bytes(), "Unexpected test code in app")
     for name in ("Multplx-LICENSE", "Runtime/AGENTS.md", "Git/COPYING", "Git/NOTICE", "Git/BuildRecipe.txt",
-                 "Fonts/Montserrat[wght].ttf", "Fonts/Montserrat-Italic[wght].ttf", "Fonts/OFL.txt", "Fonts/NOTICE.txt"):
+                 "Fonts/Montserrat[wght].ttf", "Fonts/Montserrat-Italic[wght].ttf",
+                 "Fonts/Montserrat-Latin.woff2", "Fonts/OFL.txt", "Fonts/NOTICE.txt"):
         require((resources / name).is_file(), "Missing " + name)
     subprocess.run([verifier, app], check=True)
     account = scratch / "User"

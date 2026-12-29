@@ -85,7 +85,7 @@ private actor WidgetBoardPeer: NativeHostTransport {
 private struct HostedBoard: View {
     let workspace: Workspace
     let snapshot: PortfolioSnapshot
-    @State private var expanded: WidgetKind?
+    @State private var expanded: WidgetBoardID?
     @State private var inspector: WidgetInspector?
 
     var body: some View {

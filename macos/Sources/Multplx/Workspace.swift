@@ -269,6 +269,10 @@ extension PortfolioSnapshot {
             notices.install()
             zoom.set(welcomeDefaults.integer(forKey: MacPreference.workspaceZoom.rawValue))
             application.bind(self)
+            widgets.extensions.bind(host, handoff: widgets.handoff) { [weak self] in
+                guard let self else { return false }
+                return !self.updateHandoff
+            }
             host.addObserver { [weak self] snapshot in
                 guard let self else { return }
                 if self.home != self.host.home { self.home = self.host.home }
@@ -640,6 +644,14 @@ struct MultplxApp: App {
                     .disabled(workspace.demo || workspace.opening || workspace.updateHandoff)
             }
         }
+        WindowGroup("Widget", id: WidgetWindow.sceneID, for: WidgetDestination.self) { $destination in
+            WidgetWindow(workspace: workspace, destination: destination, registerFallback: statusMenu.registerFallback)
+                #if MULTPLX_UI_TESTS
+                .defaultAppStorage(workspace.widgetDefaults)
+                #endif
+        }
+        .defaultSize(width: 760, height: 560)
+        .commandsRemoved()
     }
 }
 
@@ -652,7 +664,7 @@ struct WorkspaceView: View {
     @State private var viewport: CGSize?
     @State private var hasChatDraft = false
     @State private var extendsTitlebar = true
-    @State private var expandedWidget: WidgetKind?
+    @State private var expandedWidget: WidgetBoardID?
     @State private var widgetInspector: WidgetInspector?
     @AppStorage(MacPreference.workspaceTheme.rawValue) private var theme = WorkspaceTheme.orbit
     @AppStorage(MacPreference.chatReadingWidth.rawValue) private var chatReadingWidth = ChatReadingWidth.comfortable
@@ -662,7 +674,87 @@ struct WorkspaceView: View {
         let minimum = workspace.zoom.minimumContentSize(in: availableContent)
         let covered = workspace.sheet != nil || widgetInspector != nil || workspace.findingAgent ||
             workspace.providerReviewTarget != nil
-        let homeCovered = covered || workspace.filePreviews.isPresented
+        let homeCovered = covered || workspace.filePreviews.isPresented || workspace.widgetOverlay != nil
+        home(covered: covered, homeCovered: homeCovered)
+        .workspaceScale(workspace.zoom.scale)
+        .frame(minWidth: minimum.width, minHeight: minimum.height)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            if size.width > 0, size.height > 0 { viewport = size }
+        }
+        .background {
+            Group {
+                switch theme {
+                case .orbit: OrbitStarfield().background(Color(white: 0.035))
+                case .black: Color.black
+                case .graphite: Color(white: 0.12)
+                }
+            }
+                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background {
+            WorkspaceTitlebar(scale: workspace.zoom.scale, zoomIn: { workspace.zoom.increase() },
+                              onAvailableContent: { availableContent = $0 }) { extendsTitlebar = $0 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .background(AstraPresentationFocus(onMount: { anchor in
+            workspace.overlayFocus.anchor = anchor
+            workspace.filePreviews.focus.anchor = anchor
+        }).allowsHitTesting(false))
+        .onChange(of: covered) {
+            if !covered { workspace.overlayFocus.restore() }
+        }
+        .onAppear { registerWindow(open) }
+        .background {
+            if !workspace.demo && !workspace.widgets.quitting && !workspace.updateHandoff {
+                WidgetExtensionVisibility(changed: workspace.widgets.extensions.workspaceVisible)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .overlay {
+            if let target = workspace.providerReviewTarget {
+                HomeProviderReview(workspace: workspace, connections: workspace.providerConnections,
+                                   controller: workspace.chat, target: target)
+                    .workspaceScale(workspace.zoom.scale)
+            } else if workspace.findingAgent {
+                agentFinder
+            } else if workspace.sheet?.isNativeSheet == false || workspace.sessionOrigin != nil {
+                presentation(in: viewport ?? minimum, inWindow: true)
+            }
+        }
+        // An attached sheet can navigate directly to an in-window chat.
+        // A late dismissal must never clear that new destination.
+        .sheet(isPresented: workspace.filePreviews.suspending(Binding(get: {
+            workspace.sheet?.isNativeSheet == true
+        }, set: { presented in
+            if !presented, workspace.sheet?.isNativeSheet == true {
+                if workspace.sessionOrigin != nil { workspace.cancelSessionPanel() }
+                else { workspace.sheet = nil }
+            }
+        }))) {
+            if workspace.sheet?.isNativeSheet == true {
+                presentation(in: viewport ?? minimum)
+                    .font(.astra(.body))
+            }
+        }
+        .modifier(WidgetWorkspaceLayer(workspace: workspace))
+        .filePreviewLayer(workspace.filePreviews, store: workspace.store, host: workspace.host, scale: workspace.zoom.scale)
+        .modifier(HomeUpdateHandoffLayer(workspace: workspace))
+        .environment(workspace)
+        .environment(workspace.host)
+        .environment(workspace.store)
+        .environmentObject(workspace.chat)
+        .environment(\.openModelSettings, { workspace.sheet = .modelSetup })
+        .readerViewport(scale: workspace.zoom.scale)
+        .environment(\.chatReadingWidth, chatReadingWidth)
+        .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
+        .preferredColorScheme(theme == .orbit ? nil : .dark)
+        .tint(.primary)
+    }
+
+    private func home(covered: Bool, homeCovered: Bool) -> some View {
         VStack(spacing: 0) {
             Group {
                 OrbitHeader(workspace: workspace)
@@ -703,75 +795,6 @@ struct WorkspaceView: View {
             // reconcileWorkspaceSession owns finder dismissal, including
             // the interval between a search switch and its source read.
         }
-        .workspaceScale(workspace.zoom.scale)
-        .frame(minWidth: minimum.width, minHeight: minimum.height)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-            if size.width > 0, size.height > 0 { viewport = size }
-        }
-        .background {
-            Group {
-                switch theme {
-                case .orbit: OrbitStarfield().background(Color(white: 0.035))
-                case .black: Color.black
-                case .graphite: Color(white: 0.12)
-                }
-            }
-                .ignoresSafeArea(.container, edges: extendsTitlebar ? .top : [])
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .background {
-            WorkspaceTitlebar(scale: workspace.zoom.scale, zoomIn: { workspace.zoom.increase() },
-                              onAvailableContent: { availableContent = $0 }) { extendsTitlebar = $0 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .background(AstraPresentationFocus(onMount: { anchor in
-            workspace.overlayFocus.anchor = anchor
-            workspace.filePreviews.focus.anchor = anchor
-        }).allowsHitTesting(false))
-        .onChange(of: covered) {
-            if !covered { workspace.overlayFocus.restore() }
-        }
-        .onAppear { registerWindow(open) }
-        .overlay {
-            if let target = workspace.providerReviewTarget {
-                HomeProviderReview(workspace: workspace, connections: workspace.providerConnections,
-                                   controller: workspace.chat, target: target)
-                    .workspaceScale(workspace.zoom.scale)
-            } else if workspace.findingAgent {
-                agentFinder
-            } else if workspace.sheet?.isNativeSheet == false || workspace.sessionOrigin != nil {
-                presentation(in: viewport ?? minimum, inWindow: true)
-            }
-        }
-        // An attached sheet can navigate directly to an in-window chat.
-        // A late dismissal must never clear that new destination.
-        .sheet(isPresented: workspace.filePreviews.suspending(Binding(get: {
-            workspace.sheet?.isNativeSheet == true
-        }, set: { presented in
-            if !presented, workspace.sheet?.isNativeSheet == true {
-                if workspace.sessionOrigin != nil { workspace.cancelSessionPanel() }
-                else { workspace.sheet = nil }
-            }
-        }))) {
-            if workspace.sheet?.isNativeSheet == true {
-                presentation(in: viewport ?? minimum)
-                    .font(.astra(.body))
-            }
-        }
-        .filePreviewLayer(workspace.filePreviews, store: workspace.store, host: workspace.host, scale: workspace.zoom.scale)
-        .modifier(HomeUpdateHandoffLayer(workspace: workspace))
-        .environment(workspace)
-        .environment(workspace.host)
-        .environment(workspace.store)
-        .environmentObject(workspace.chat)
-        .environment(\.openModelSettings, { workspace.sheet = .modelSetup })
-        .readerViewport(scale: workspace.zoom.scale)
-        .environment(\.chatReadingWidth, chatReadingWidth)
-        .environment(\.chatTextSize, CGFloat(min(max(chatTextSize, ChatLayout.textSizes.lowerBound), ChatLayout.textSizes.upperBound)))
-        .preferredColorScheme(theme == .orbit ? nil : .dark)
-        .tint(.primary)
     }
 
     private func presentation(in size: CGSize, inWindow: Bool = false) -> some View {
@@ -846,7 +869,7 @@ private struct WorkspacePortfolio: View {
     @Bindable var workspace: Workspace
     let covered: Bool
     @Binding var hasChatDraft: Bool
-    @Binding var expandedWidget: WidgetKind?
+    @Binding var expandedWidget: WidgetBoardID?
     @Binding var widgetInspector: WidgetInspector?
     @Environment(\.scenePhase) private var phase
 
@@ -874,7 +897,8 @@ private struct WorkspacePortfolio: View {
             .allowsHitTesting(expandedWidget == nil)
             .accessibilityHidden(expandedWidget != nil)
             .overlay {
-                OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget, inspector: $widgetInspector)
+                OrbitTaskTile(workspace: workspace, snapshot: snapshot, expanded: $expandedWidget,
+                              inspector: $widgetInspector, covered: covered)
                     .disabled(workspace.widgets.quitting)
             }
             .id(snapshot.home)

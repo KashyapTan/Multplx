@@ -124,7 +124,8 @@ struct MacPreferenceCatalog {
 
     private func layout(_ defaults: UserDefaults) -> WidgetLayout {
         WidgetLayout(data: defaults.data(forKey: WidgetPreferences.key(homeID)) ?? Data(),
-                     legacy: defaults.data(forKey: legacyKey) ?? Data())
+                     legacy: defaults.data(forKey: legacyKey) ?? Data(),
+                     custom: defaults.data(forKey: WidgetPreferences.extensionKey(homeID)) ?? Data())
     }
 
     func values(_ defaults: UserDefaults) -> ApplicationValues {
@@ -179,6 +180,9 @@ struct MacPreferenceCatalog {
             layout.place(kind, at: layout[kind].placement)
         }
         if layout != self.layout(defaults), let data = layout.data {
+            if !moved.isEmpty, !layout.custom.positions.isEmpty, let custom = try? JSONEncoder().encode(layout.custom) {
+                defaults.set(custom, forKey: WidgetPreferences.extensionKey(homeID))
+            }
             defaults.set(data, forKey: WidgetPreferences.key(homeID))
             workspace.updateWidgets(in: homeID, layout: layout)
             if let legacy = try? JSONEncoder().encode(layout[.tasks].placement) {

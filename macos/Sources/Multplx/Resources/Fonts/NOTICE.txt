@@ -6,3 +6,9 @@ The upright and italic variable fonts are distributed unchanged under the
 SIL Open Font License 1.1, included in OFL.txt.
 
 https://github.com/google/fonts/tree/26975696d3c3e450ebae6be2da3f2b86ad65500e/ofl/montserrat
+
+Montserrat-Latin.woff2 is the unmodified Google Fonts v31 Latin upright
+variable face for offline widgets, distributed under the same SIL Open Font
+License 1.1 in OFL.txt.
+Copyright 2024 The Montserrat.Git Project Authors (https://github.com/JulietaUla/Montserrat.git)
+https://fonts.gstatic.com/s/montserrat/v31/JTUSjIg1_i6t8kCHKm459WlhyyTh89Y.woff2

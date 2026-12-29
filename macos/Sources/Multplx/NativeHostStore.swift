@@ -71,6 +71,9 @@ import HostBridge
     private var connected = false { didSet { traceReadiness() } }
     private var revalidating = false { didSet { traceReadiness() } }
     private let cache: NativeHostCache?
+    var connectionGeneration: UUID { generation }
+    var widgetActivation: UUID { wake }
+    @ObservationIgnored private(set) var hasWidgetMounts = false
     @ObservationIgnored private var generation = UUID() {
         didSet { chatImages = ChatImageLoader() }
     }
@@ -314,7 +317,41 @@ import HostBridge
         wake = UUID()
         needsProjection = true
         revalidating = true
+        await releaseWidgetViewer()
         await refresh()
+    }
+
+    func noteWidgetMount() { hasWidgetMounts = true }
+
+    /// Release only a token owned by this viewer. A pending projection or
+    /// a new chat turn must not retain an invisible renderer’s subscription.
+    func releaseWidgetMount(_ token: String) async throws {
+        struct Release: Encodable { let token: String }
+        guard connected, !draining else { throw NativeHostError.disconnected }
+        let id = UUID().uuidString
+        let bytes = try NativeRequest(id: id, operation: "release_widget_mount", payload: Release(token: token)).bytes()
+        let (frame, _) = try await exchange(bytes, id: id)
+        if frame.type == "error", let code = frame.code {
+            throw NativeHostError(code: code, message: "Couldn’t release the widget.")
+        }
+        guard frame.type == "settings" else { throw NativeHostError.invalidFrame }
+    }
+
+    /// During wake or Quit there is no ready target. Only discard the
+    /// authenticated viewer’s own capabilities, never replay an operation.
+    func releaseWidgetViewer() async {
+        guard hasWidgetMounts, connected, !draining else { return }
+        hasWidgetMounts = false
+        let id = UUID().uuidString
+        do {
+            let data = try NativeRequest(id: id, operation: "release_widget_viewer", payload: NativeEmpty()).bytes()
+            let (frame, _) = try await exchange(data, id: id)
+            if frame.type != "settings" { hasWidgetMounts = true }
+        } catch {
+            hasWidgetMounts = true
+            // The service also reaps this viewer on XPC invalidation. Keep
+            // the release pending for the next wake or termination.
+        }
     }
 
     func refresh() async {
@@ -604,7 +641,8 @@ import HostBridge
         let requestedAt = ContinuousClock.now
         let session = generation
         do {
-            (frame, response) = try await exchange(data, id: id, backgroundFrame: readType == "chat_image" || readType == "sent_attachment")
+            let background = readType == "chat_image" || readType == "sent_attachment" || decodeInBackground
+            (frame, response) = try await exchange(data, id: id, backgroundFrame: background)
         } catch {
             if (error as? NativeHostError)?.code == "not_sent" {
                 if shutdown { draining = false; invalidate(NativeHostError.disconnected) }

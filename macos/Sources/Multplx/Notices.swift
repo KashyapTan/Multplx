@@ -154,6 +154,26 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
         reconcile()
     }
 
+    /// One explicitly reviewed notification. No task route, external URL,
+    /// badge or widget-supplied title is accepted.
+    func postWidgetRequest(id: UUID, text: String, current: @escaping () -> Bool = { true }) -> Bool {
+        guard enabled, delivery.available, !text.isEmpty, text.utf8.count <= 1024 else { return false }
+        let key = "widget-" + id.uuidString
+        let token = authorization
+        Task {
+            guard enabled, authorization == token, current() else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Widget notification"
+            content.body = text
+            if soundsEnabled { content.sound = .default }
+            do {
+                try await delivery.add(.init(identifier: key, content: content, trigger: nil))
+                if !enabled || authorization != token || !current() { delivery.remove([key]) }
+            } catch { issue = error.localizedDescription }
+        }
+        return true
+    }
+
     func update(_ items: [WorkspaceNotice]) {
         workspace = items
         reconcile()
@@ -260,6 +280,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, ObservableObjec
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
+        // A widget alert carries no authority to navigate or change chats.
+        guard !response.notification.request.identifier.hasPrefix("widget-") else { return }
         let task = response.notification.request.content.userInfo["task"] as? String
         await route(to: task)
     }

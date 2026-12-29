@@ -282,6 +282,82 @@ impl<'a> Scope<'a> {
     }
 }
 
+/// A cue only selects signed instructions. It never authorizes an operation.
+/// Follow-up requests without these words still have the shared guide route.
+pub(crate) fn widget_task(text: &str) -> bool {
+    let mut previous = "";
+    let mut placement = false;
+    let mut interactive = false;
+    for word in text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        let is = |names: &[&str]| names.iter().any(|name| word.eq_ignore_ascii_case(name));
+        if is(&[
+            "widget",
+            "widgets",
+            "scoreboard",
+            "whiteboard",
+            "dashboard",
+            "kanban",
+        ]) || (previous.eq_ignore_ascii_case("multplx") && is(&["extension", "extensions"]))
+        {
+            return true;
+        }
+        // Require both cues for common nouns such as notes and counter.
+        placement |= is(&["persistent", "pinned", "sidebar", "multplx"])
+            || (previous.eq_ignore_ascii_case("home") && is(&["screen", "board", "page"]));
+        interactive |= is(&[
+            "counter",
+            "tally",
+            "notes",
+            "notepad",
+            "timer",
+            "calculator",
+            "checklist",
+            "tracker",
+            "calendar",
+            "chart",
+            "scratchpad",
+        ]);
+        if placement && interactive {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn widget_guidance_follows_product_requests_without_generic_extension_noise() {
+    for task in [
+        "Build a live NBA scoreboard",
+        "Whiteboard, please",
+        "Review widget_stage",
+        "A Multplx-extension",
+        "Update my Jira dashboard",
+        "Add a counter to my Home screen",
+        "Keep persistent notes for my team",
+        "A scratchpad on the sidebar",
+        "Pin a calculator in Multplx",
+    ] {
+        assert!(widget_task(task));
+    }
+    for task in [
+        "Explain file extensions",
+        "Describe this flowchart",
+        "Rebuild WidgetBoard.swift",
+        "Take notes on the release",
+        "Check the request counter in my logs",
+        "Describe the Home screen",
+        "Fix persistent errors in CI",
+        "Draw a static chart in chat",
+    ] {
+        assert!(!widget_task(task));
+    }
+}
+
 /// Private instructions for initial and resumed turns. The brief comes from the
 /// assignment owner, never from an adapter or a provider call argument.
 pub fn instructions(current: &Snapshot, actor: &Target, brief: &str) -> Result<String, String> {

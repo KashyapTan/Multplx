@@ -846,7 +846,11 @@ impl Host {
             ));
         }
         let intent = (name, &args);
-        if let Some(saved) = self.store.lookup(&key, &intent)? {
+        // A widget marker reserves this call ID. Never serve the answer from
+        // host history. Recheck live assignment and source access on replay.
+        if let Some(saved) = self.store.lookup(&key, &intent)?
+            && saved.status != "widget"
+        {
             if name == "mx_application" {
                 // Store::lookup already matched this exact operation and
                 // payload. A peer receipt grants no settings authority.
@@ -905,6 +909,60 @@ impl Host {
                 use crate::application::Request::{Inspect, Invoke};
                 let state = self.store.state();
                 match request.as_ref() {
+                    Inspect {
+                        operation,
+                        arguments,
+                    }
+                    | Invoke {
+                        operation,
+                        arguments,
+                    } if operation.starts_with("widget_") => {
+                        let write = matches!(request.as_ref(), Invoke { .. });
+                        state.check_reporting_route(actor)?;
+                        if !chat.active_guidance_target()
+                            || chat.pending_handoff.is_some()
+                            || chat.execution.as_ref().is_none_or(|run| {
+                                run.compact || run.prelaunch || run.completion.is_some()
+                            })
+                            || !matches!(state.tree.state(actor)?, "idle" | "blocked")
+                            || chat.active_peer().is_some()
+                        {
+                            return Err("Widget work needs a live assignment or user turn."
+                                .to_owned()
+                                .into());
+                        }
+                        if !write && operation == "widget_guide" {
+                            return Ok(Some(crate::widgets::author::guide(arguments)?));
+                        }
+                        let session = state
+                            .session_of(&actor.conversation_id)
+                            .ok_or_else(|| "Missing workspace session.".to_owned())?;
+                        let scope =
+                            tools::digest(&("widget-scope/v1", session, &chat.agent.project_id));
+                        let (registry, uploads) = self.widgets.author(&self.home)?;
+                        let mut author = crate::widgets::author::Author {
+                            registry,
+                            uploads,
+                            scope,
+                            agent: chat.tool_receipt("widget-agent/v1"),
+                            turn: tools::digest(actor),
+                        };
+                        if !write {
+                            return Ok(Some(author.inspect(operation, arguments)?));
+                        }
+                        if operation == "widget_chunk" {
+                            return Ok(Some(author.invoke(operation, arguments)?));
+                        }
+                        let mut next = state.clone();
+                        next.acknowledge_actor(actor)?;
+                        next.check_space_for(&actor.conversation_id)?;
+                        let result = author.invoke(operation, arguments)?;
+                        // The registry committed both version and retry receipt.
+                        // A failed marker write is safe to retry with request_id.
+                        self.widgets.changed();
+                        self.store.accept(&key, &intent, next, "widget", "null")?;
+                        return Ok(Some(result));
+                    }
                     Inspect {
                         operation,
                         arguments,

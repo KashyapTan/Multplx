@@ -1,0 +1,1418 @@
+import Foundation
+import HostBridge
+import Testing
+@testable import Multplx
+
+private actor ExtensionPeer: NativeHostTransport {
+    let liveToken = String(repeating: "a", count: 32)
+    let previewToken = String(repeating: "b", count: 32)
+    var revision: UInt64?
+    var state = "active"
+    var generation = 1
+    var turn = 1
+    var role = "orchestrator"
+    var busy = false
+    var cursor = 5
+    var projectionHeld = false
+    func beginTurn() { busy = true }
+    enum Interruption: Sendable {
+        case nextTurn, newRole, newSession, denied, lostReceipt, missingValue, afterReceipt
+    }
+    var interruptions: [String: [Interruption]] = [:]
+    func interrupt(_ action: String, with reason: Interruption = .nextTurn, count: Int = 1) {
+        interruptions[action] = Array(repeating: reason, count: count)
+    }
+    var calls: [String] = []
+    var results: [Bool] = []
+    var lastArgs: String?
+    var saved: [String] = []
+    var held: CheckedContinuation<Void, Never>?
+    var holdNext = false
+    var readHolds: [CheckedContinuation<Void, Never>] = []
+    var delayedReads = 0
+    var placements = ["widget"]
+    var enabled = true
+    var deleted = false
+    var shared = false
+    var permissions = ["storage", "agent.draft"]
+    var grants = ["storage", "agent.draft"]
+    func allowNotifications() {
+        permissions.append("notifications.propose")
+        grants = permissions
+    }
+    func replaceActiveCode() {
+        activeVersion += 1
+        revision = (revision ?? 0) + 1
+    }
+    var startupError: String?
+    var brokenCatalog = false
+    var liveVerified = true
+    var otherRevision: UInt64?
+    var otherShared = false
+    var previewWithoutStorage = false
+    func omitCandidateStorage() { previewWithoutStorage = true }
+    var releaseOverloads = 0
+    var staleReports = 0
+    func rejectNext(releases: Int = 0, reports: Int = 0) {
+        releaseOverloads = releases
+        staleReports = reports
+    }
+    var activeVersion = 1
+    func stageOther() { otherRevision = (revision ?? 0) + 1 }
+    var storageGeneration = 1
+
+    func configure(enabled: Bool = true, startupError: String? = nil, brokenCatalog: Bool = false) {
+        self.enabled = enabled
+        self.startupError = startupError
+        self.brokenCatalog = brokenCatalog
+    }
+
+    func holdReads(_ count: Int) { delayedReads = count }
+    func resumeReads() {
+        for read in readHolds { read.resume() }
+        readHolds.removeAll()
+    }
+
+    func update(_ revision: UInt64?, _ state: String = "active", generation: Int = 1) {
+        self.revision = revision
+        self.state = state
+        self.generation = generation
+    }
+
+    func changeTurn() { turn += 1 }
+    func delay() { holdNext = true }
+    func resume() { held?.resume(); held = nil }
+
+    func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
+        typealias Object = [String: Any]
+        let object = try #require(JSONSerialization.jsonObject(with: request) as? Object)
+        let op = try #require(object["op"] as? String)
+        var target: Object = [
+            "home_id": "root", "owner_id": "fixture", "epoch": 1, "conversation_id": "primary",
+            "task_id": "main", "attempt_id": "a", "generation": generation, "revision": 1, "execution_id": "e\(turn)"
+        ]
+        if busy { target["turn_id"] = "turn" }
+        if op == "hello" || op == "snapshot" {
+            if projectionHeld {
+                projectionHeld = false
+                await withCheckedContinuation { held = $0 }
+            }
+            var snapshot: Object = [
+                "owner_id": "fixture", "home_id": "root", "cursor": cursor, "service": "foreground",
+                "read_only": false, "observed_at_ms": 2, "agents": [["target": target, "name": "Main",
+                    "role": role, "provider": "codex", "state": busy ? "busy" : "idle"]]
+            ]
+            snapshot["widget_revision"] = otherRevision ?? revision
+            snapshot["widget_error"] = startupError
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "snapshot", "id": id, "snapshot": snapshot])
+        }
+        if op == "release_widget_mount" {
+            calls.append(op)
+            #expect(object["target"] == nil && object["viewer"] == nil)
+            #expect(object["token"] as? String == liveToken || object["token"] as? String == previewToken)
+            if releaseOverloads > 0 {
+                releaseOverloads -= 1
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "error", "id": id,
+                    "code": "overloaded", "message": "Try later"])
+            }
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id, "value": NSNull()])
+        }
+        if op == "release_widget_viewer" {
+            calls.append(op)
+            #expect(object["viewer"] == nil)
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id, "value": NSNull()])
+        }
+        #expect(op == "settings")
+        #expect((object["target"] as? NSDictionary) == target as NSDictionary)
+        let action = try #require(object["action"] as? Object)
+        #expect(action["kind"] as? String == "widgets")
+        let input = try #require(action["request"] as? Object)
+        let kind = try #require(input["action"] as? String)
+        calls.append(kind)
+        let interruption = interruptions[kind]?.first
+        if let interruption {
+            interruptions[kind]?.removeFirst()
+            switch interruption {
+            case .nextTurn, .newRole, .newSession:
+                turn += 1
+                busy = false
+                cursor += 1
+                if interruption == .newRole { role = "worker" }
+                if interruption == .newSession { generation += 1 }
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "error", "id": id,
+                    "code": "stale_target", "message": "The main turn changed"])
+            case .denied:
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                    "value": ["ok": false, "error": "Permission denied"]])
+            case .lostReceipt, .missingValue, .afterReceipt: break
+            }
+        }
+        let manifest: Object = ["id": "clock", "name": "Clock", "sdkVersion": 1,
+                                "surfaces": ["widget", "window", "expanded", "inspector"], "permissions": permissions]
+        let release: Object = ["version": activeVersion, "manifest": manifest]
+        var item: Object = [
+            "id": "clock", "revision": revision ?? 0, "generation": storageGeneration, "enabled": enabled,
+            "state": state, "active": release, "placements": placements, "shared": shared,
+            "grants": grants, "previous": 2
+        ]
+        var candidate = manifest
+        if previewWithoutStorage { candidate["permissions"] = [] as [String] }
+        if ["pending", "staging", "rejected"].contains(state) { item["candidate"] = ["version": 2, "manifest": candidate] }
+        func neighbor(_ revision: UInt64) -> Object {
+            var definition = manifest
+            definition["id"] = "other"
+            return ["id": "other", "revision": revision, "generation": 1, "enabled": true,
+                    "state": "active", "active": ["version": 1, "manifest": definition],
+                    "placements": ["widget"], "shared": otherShared, "grants": grants]
+        }
+        let value: Any
+        switch kind {
+        case "catalog":
+            if brokenCatalog {
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                    "value": ["ok": false, "error": "Catalog unavailable"]])
+            }
+            var items: [Object] = deleted ? [] : [item]
+            if let otherRevision { items.append(neighbor(otherRevision)) }
+            value = ["revision": otherRevision ?? revision ?? 0, "items": items] as Object
+        case "mount":
+            let preview = try #require(input["preview"] as? Bool)
+            #expect(input["id"] as? String == "clock")
+            #expect(input["revision"] as? UInt64 == revision)
+            #expect(["widget", "window"].contains(input["surface"] as? String ?? ""))
+            value = ["token": preview ? previewToken : liveToken, "id": "clock", "version": preview ? 2 : activeVersion,
+                     "revision": revision ?? 0, "generation": storageGeneration, "preview": preview, "manifest": preview ? candidate : manifest,
+                     "html": "<p>Clock</p>", "grants": preview ? (previewWithoutStorage ? [] : ["storage"]) : grants] as Object
+        case "preview_result":
+            #expect(input["token"] as? String == previewToken)
+            let ok = try #require(input["ok"] as? Bool)
+            results.append(ok)
+            state = ok ? "active" : "failed"
+            if ok {
+                activeVersion = 2
+                liveVerified = false
+                storageGeneration += 1
+            }
+            value = item
+        case "call":
+            if previewWithoutStorage && input["token"] as? String == previewToken {
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                    "value": ["ok": false, "error": "Permission denied"]])
+            }
+            let args = try #require(input["args_json"] as? String)
+            if input["method"] as? String == "storage.write" {
+                guard enabled else {
+                    return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                        "value": ["ok": false, "error": "Permission revoked"]])
+                }
+                saved.append(args)
+            }
+            lastArgs = args
+            #expect(input["token"] as? String == liveToken || input["method"] as? String == "storage.read")
+            value = ["result_json": args]
+        case "manage":
+            let change = try #require(input["request"] as? Object)
+            if change["id"] as? String == "other", let revision = otherRevision {
+                #expect(change["op"] as? String == "share")
+                #expect(change["expected_revision"] as? UInt64 == revision)
+                otherShared = try #require(change["shared"] as? Bool)
+                otherRevision = revision + 1
+                value = neighbor(revision + 1)
+                break
+            }
+            #expect(change["id"] as? String == "clock")
+            #expect(change["expected_revision"] as? UInt64 == revision)
+            switch change["op"] as? String {
+            case "approve":
+                #expect(change["version"] as? Int == 2)
+                #expect(change["grants"] as? [String] == ["storage", "agent.draft"])
+                state = "staging"
+                item["state"] = state
+            case "share":
+                shared = try #require(change["shared"] as? Bool)
+                item["shared"] = shared
+            case "reject", "rollback":
+                #expect(change["version"] as? Int == 2)
+                state = change["op"] as? String == "reject" ? "rejected" : "pending"
+                item["state"] = state
+            case "revoke":
+                grants = ["storage"]
+                item["grants"] = grants
+                storageGeneration += 1
+            case "place":
+                placements = try #require(change["placements"] as? [String])
+                storageGeneration += 1
+                item["placements"] = placements
+            case "disable":
+                enabled = false
+                storageGeneration += 1
+                item["enabled"] = false
+            case "remove":
+                deleted = true
+            default: throw NativeHostError.invalidFrame
+            }
+            revision = (revision ?? 0) + 1
+            item["revision"] = revision
+            item["generation"] = storageGeneration
+            if deleted { value = NSNull() } else { value = item }
+        case "jira_review": value = ["pin": String(repeating: "a", count: 64), "destination": "https://example.org"]
+        case "runtime_error":
+            if staleReports > 0 {
+                staleReports -= 1
+                turn += 1
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "error", "id": id,
+                    "code": "stale_target", "message": "Turn changed"])
+            }
+            if !liveVerified {
+                activeVersion = 1
+                storageGeneration += 1
+                liveVerified = true
+            }
+            value = NSNull()
+        case "live_ready":
+            #expect(input["token"] as? String == liveToken)
+            liveVerified = true
+            value = NSNull()
+        default: throw NativeHostError.invalidFrame
+        }
+        if interruption == .afterReceipt || (interruption == .lostReceipt && busy) {
+            turn += 1
+            busy = false
+            cursor += 1
+            projectionHeld = true
+            observe(.changed(owner: "fixture", cursor: UInt64(cursor)))
+        }
+        if interruption == .missingValue {
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                "value": ["ok": true]])
+        }
+        if interruption == .lostReceipt {
+            // Simulate a committed operation whose result is unreadable.
+            return try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                "value": ["ok": true, "value": "invalid receipt"]])
+        }
+        let reply = try JSONSerialization.data(withJSONObject: ["v": 1, "type": "settings", "id": id,
+                                                                   "value": ["ok": true, "value": value]])
+        if holdNext { holdNext = false; await withCheckedContinuation { held = $0 } }
+        else if delayedReads > 0 && (kind == "call" || kind == "catalog") {
+            delayedReads -= 1
+            await withCheckedContinuation { readHolds.append($0) }
+        }
+        return reply
+    }
+}
+
+@MainActor
+struct WidgetExtensionClientTests {
+    private func eventually(_ predicate: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !(await predicate()) {
+            if ContinuousClock.now > deadline { throw NativeHostError.timedOut }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func rpc(_ method: String, _ args: String = "{}") throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["method": method, "args_json": args])
+    }
+
+    @Test func nestedReadClassificationAndUntrustedArguments() throws {
+        func read(_ action: String, _ method: String = "") throws -> Bool {
+            let bytes = try JSONSerialization.data(withJSONObject: ["op": "settings", "action": [
+                "kind": "widgets", "request": ["action": action, "method": method]
+            ]])
+            return HostOperation(nil, ordinary: 15, request: bytes).readOnly
+        }
+        #expect(try read("catalog"))
+        #expect(try read("call", "storage.read"))
+        #expect(try read("call", "data.read"))
+        #expect(try !read("call", "storage.write"))
+        #expect(try !read("manage", "storage.read"))
+        #expect(try !read("mount"))
+        let tooDeep = "{\"value\":" + String(repeating: "[", count: 25) + "0" + String(repeating: "]", count: 25) + "}"
+        #expect(throws: NativeHostError.tooLarge) { try WidgetExtensionRPC.parse(rpc("storage.write", tooDeep)) }
+        #expect(throws: NativeHostError.tooLarge) { try WidgetExtensionRPC.parse(Data(count: 257 * 1024 + 1)) }
+        #expect(throws: NativeHostError.invalidFrame) { try WidgetExtensionRPC.parse(rpc("storage.write", "[]")) }
+    }
+
+    @Test func revisionOnlyRefreshAndLateResponseAfterIdentityChange() async throws {
+        let peer = ExtensionPeer()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        #expect(!registry.available)
+        await peer.update(0)
+        await host.refresh()
+        #expect(registry.available)
+        #expect(await peer.calls.isEmpty)
+        await peer.update(1)
+        await host.refresh()
+        try await eventually { registry.items.count == 1 }
+        await peer.changeTurn()
+        await host.refresh()
+        #expect(await peer.calls == ["catalog"])
+        let item = try #require(registry.items.first)
+        #expect(item.mounted(on: "expanded") && item.mounted(on: "window"))
+        #expect(!item.mounted(on: "chat"))
+        let session = try await registry.mount(item, on: "widget")
+        await peer.delay()
+        let read = Task { try await session.request(rpc("storage.read")) }
+        try await eventually { await peer.held != nil }
+        await peer.update(2, generation: 2)
+        await host.refresh()
+        await peer.resume()
+        await #expect(throws: NativeHostError.stale) { try await read.value }
+        #expect(!session.current)
+        try await eventually { registry.items.first?.revision == 2 }
+        await registry.perform(.disable, on: item)
+        #expect(await !peer.calls.contains("manage"))
+    }
+
+    @Test func previewRequiresApprovalVisibilityAndReadiness() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(3, "pending")
+        let host = NativeHostStore(transport: peer)
+        var initialized = false
+        let registry = WidgetExtensionRegistry { session async throws in
+            #expect(session.preview)
+            #expect(session.html == "<p>Clock</p>")
+            await #expect(throws: NativeHostError.stale) { try await session.request(rpc("storage.write")) }
+            #expect(try await session.request(rpc("storage.read")) == Data("{}".utf8))
+            if initialized { try await session.ready() }
+            session.disposed()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.items.first?.state == "pending" }
+        #expect(await peer.calls == ["catalog"])
+        let prior = try await registry.mount(try #require(registry.items.first), on: "widget")
+        registry.workspaceVisible(false)
+        await registry.perform(.approve(projectID: nil), on: try #require(registry.items.first))
+        try await eventually { registry.items.first?.state == "staging" }
+        #expect(await peer.results.isEmpty)
+        registry.workspaceVisible(true)
+        try await eventually { registry.items.first?.state == "failed" }
+        #expect(prior.current)
+        #expect(await peer.results == [false])
+        initialized = true
+        await peer.update(5, "staging")
+        await host.refresh()
+        try await eventually { await peer.results == [false, true] }
+        prior.disposed()
+    }
+
+    @Test func storagePreservesOpaqueJSONAndQuitFence() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        let gate = WidgetHandoff()
+        registry.bind(host, handoff: gate) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let args = #"{"expected_revision":0,"value":{"CaseID":"[]\"{}","price":0.0000000000000000000001234}}"#
+        await peer.delay()
+        let write = Task { try await session.request(rpc("storage.write", args)) }
+        try await eventually { await peer.held != nil }
+        #expect(gate.extensionWrites == 1)
+        await #expect(throws: UpdateIssue.self) { try await gate.requestUpdate { true } }
+        await peer.resume()
+        #expect(try await write.value == Data(args.utf8))
+        #expect(await peer.lastArgs == args)
+        #expect(gate.extensionWrites == 0)
+        await #expect(throws: NativeHostError.invalidFrame) { try await session.request(rpc("manage")) }
+        session.failed()
+        session.disposed()
+        try await eventually { await peer.calls.suffix(2) == ["runtime_error", "catalog"] }
+        #expect(await peer.calls == ["catalog", "mount", "live_ready", "call", "runtime_error", "catalog"])
+    }
+
+    @Test func nativeReviewRevalidatesOnceAndThrottlesRepeatedRequests() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let bytes = try rpc("agent.draft", #"{"text":"review"}"#)
+        let draft = Task { try await session.request(bytes) }
+        try await eventually { registry.proposal != nil }
+        let proposal = try #require(registry.proposal)
+        #expect(proposal.text == "review")
+        var applied = 0
+        let accepted = await registry.resolve(proposal, accepted: true) { applied += 1; return true }
+        #expect(accepted)
+        #expect(try await draft.value == Data(#"{"accepted":true}"#.utf8))
+        #expect(await !registry.resolve(proposal, accepted: true))
+        #expect(applied == 1)
+        #expect(await peer.calls == ["catalog", "mount", "live_ready", "call", "call"])
+        await #expect(throws: NativeHostError.overloaded) { try await session.request(bytes) }
+        session.disposed()
+    }
+
+    @Test func teardownWhileReviewingRejectsEffect() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let bytes = try rpc("agent.draft", #"{"text":"review"}"#)
+        let other = Task { try await session.request(bytes) }
+        try await eventually { registry.proposal != nil }
+        let stale = try #require(registry.proposal)
+        session.disposed()
+        #expect(await !registry.resolve(stale, accepted: true))
+        await #expect(throws: NativeHostError.stale) { try await other.value }
+        #expect(registry.proposal == nil)
+    }
+
+    @Test func hidingDuringPreviewIgnoresLateReadinessAndReleasesTheToken() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        let host = NativeHostStore(transport: peer)
+        var held: CheckedContinuation<Void, Never>?
+        var count = 0
+        let registry = WidgetExtensionRegistry { session async throws in
+            count += 1
+            if count == 1 { await withCheckedContinuation { held = $0 } }
+            try await session.ready()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { held != nil }
+        registry.workspaceVisible(false)
+        held?.resume()
+        try await eventually { await peer.calls.contains("release_widget_mount") }
+        #expect(await peer.results.isEmpty)
+        #expect(count == 1)
+        registry.workspaceVisible(true)
+        try await eventually { await peer.results == [true] }
+        #expect(count == 2)
+    }
+
+    @Test func resizeAndStagedUpdatePreserveOneSessionUntilHidden() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let pool = WidgetExtensionPool()
+        let slot = WidgetExtensionSlot(id: "clock", frame: CGRect(x: 5, y: 10, width: 100, height: 90), placement: "widget")
+        let plan = WidgetExtensionPool.Plan([slot], in: registry)
+        pool.update(plan, in: registry)
+        try await eventually { !pool.mounts(for: [slot], plan: plan).isEmpty }
+        let session = try #require(pool.mounts(for: [slot], plan: plan).first?.session as? WidgetExtensionSession)
+        await peer.update(2, "pending")
+        await host.refresh()
+        try await eventually { registry.items.first?.revision == 2 }
+        let resized = WidgetExtensionSlot(id: slot.id, frame: slot.frame.insetBy(dx: 10.5, dy: 2.5), placement: "widget")
+        let next = WidgetExtensionPool.Plan([resized], in: registry)
+        #expect(next == plan)
+        pool.update(next, in: registry)
+        let mounted = try #require(pool.mounts(for: [resized], plan: next).first)
+        #expect(mounted.frame == resized.frame)
+        #expect((mounted.session as? WidgetExtensionSession) === session)
+        pool.update(.init([], in: registry), in: registry)
+        #expect(!session.current)
+        try await eventually { await peer.calls.last == "release_widget_mount" }
+        #expect(await peer.calls == ["catalog", "mount", "catalog", "release_widget_mount"])
+    }
+
+    @Test func lateMountAndFailedRendererNeedExplicitRetry() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let pool = WidgetExtensionPool()
+        let slot = WidgetExtensionSlot(id: "clock", frame: CGRect(x: 5, y: 10, width: 100, height: 90), placement: "widget")
+        let plan = WidgetExtensionPool.Plan([slot], in: registry)
+        await peer.delay()
+        pool.update(plan, in: registry)
+        try await eventually { await peer.held != nil }
+        pool.stop()
+        await peer.resume()
+        try await eventually { await peer.calls.last == "release_widget_mount" }
+        #expect(pool.mounts(for: [slot], plan: plan).isEmpty)
+        pool.update(plan, in: registry)
+        try await eventually { !pool.mounts(for: [slot], plan: plan).isEmpty }
+        let session = try #require(pool.mounts(for: [slot], plan: plan).first?.session as? WidgetExtensionSession)
+        session.failed()
+        try await eventually { pool.failed.contains(slot.id) }
+        pool.update(plan, in: registry)
+        try await eventually { await peer.calls.suffix(2) == ["runtime_error", "catalog"] }
+        #expect(await peer.calls == ["catalog", "mount", "release_widget_mount", "mount", "runtime_error", "catalog"])
+        pool.retry(slot.id, in: registry)
+        try await eventually { !pool.mounts(for: [slot], plan: plan).isEmpty }
+        #expect(!pool.failed.contains(slot.id))
+        pool.stop()
+    }
+
+    @Test func reviewedAuthorityAndImmutableManifestRoundTrip() throws {
+        let bytes = Data(#"""
+        {"id":"clock","revision":8,"generation":3,"enabled":false,"state":"pending","previous":1,
+         "grants":[],"placements":[],"project_id":"p","shared":true,
+         "candidate":{"version":4,"manifest":{"id":"clock","name":"Clock","sdkVersion":1,"surfaces":["widget"],
+         "permissions":["public.weather","git.changes"],"sources":[{"name":"public.weather","url":"https://example.org/report"}]}}}
+        """#.utf8)
+        let item = try JSONDecoder().decode(WidgetExtensionItem.self, from: bytes)
+        #expect(item.name == "Clock" && !item.mounted(on: "widget"))
+        #expect(item.projectID == "p" && item.shared)
+        #expect(item.candidate?.manifest.sources?.first?.url == "https://example.org/report")
+        #expect(throws: NativeHostError.stale) { try WidgetExtensionAction.approve(projectID: nil).change(for: item) }
+        let change = try WidgetExtensionAction.approve(projectID: "p").change(for: item)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let wire = try #require(JSONSerialization.jsonObject(with: encoder.encode(change)) as? [String: Any])
+        #expect(wire["project_id"] as? String == "p")
+        #expect(wire["expected_revision"] as? UInt64 == 8)
+        #expect(wire["version"] as? UInt64 == 4)
+        #expect(wire["grants"] as? [String] == ["public.weather", "git.changes"])
+        #expect(try WidgetExtensionAction.rollback.change(for: item).version == 1)
+        #expect(try WidgetExtensionAction.reject.change(for: item).version == 4)
+        #expect(try WidgetExtensionAction.place(["sidebar"]).change(for: item).placements == ["sidebar"])
+        #expect(try WidgetExtensionAction.share(false).change(for: item).shared == false)
+        let simple: [WidgetExtensionAction] = [.disable, .enable, .revoke, .remove]
+        let operations = try simple.map { try $0.change(for: item).op }
+        #expect(operations == ["disable", "enable", "revoke", "remove"])
+    }
+
+    @Test func supersededCatalogNeverLaunchesAnObsoletePreview() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        await peer.delay()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { _ in Issue.record("Obsolete preview launched") }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { await peer.held != nil }
+        await peer.update(2, "pending")
+        await host.refresh()
+        await peer.update(3, "active")
+        await host.refresh()
+        await peer.resume()
+        try await eventually { registry.items.first?.revision == 3 }
+        #expect(await peer.calls == ["catalog", "catalog"])
+        #expect(registry.error == nil)
+    }
+
+    @Test func nativeRefusalStopsTheCallWithoutRemountingOrReauthorizing() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let bytes = try rpc("agent.draft", #"{"text":"review"}"#)
+        let draft = Task { try await session.request(bytes) }
+        try await eventually { registry.proposal != nil }
+        let proposal = try #require(registry.proposal)
+        let result = await registry.resolve(proposal, accepted: false) { Issue.record("Unexpected effect"); return true }
+        #expect(!result)
+        #expect(try await draft.value == Data(#"{"accepted":false}"#.utf8))
+        await #expect(throws: NativeHostError.overloaded) { try await session.request(bytes) }
+        #expect(await peer.calls == ["catalog", "mount", "live_ready", "call"])
+        session.disposed()
+    }
+
+    @Test func verifiedAbsenceAndPlacementWaitForTheCorrectCatalog() async throws {
+        let peer = ExtensionPeer()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await peer.update(1)
+        await peer.delay()
+        await host.refresh()
+        try await eventually { await peer.held != nil }
+        #expect(registry.available && !registry.catalogLoaded && registry.items.isEmpty)
+        await peer.resume()
+        try await eventually { registry.catalogLoaded }
+        let original = try #require(registry.items.first)
+        await peer.delay()
+        let older = Task { await registry.refresh() }
+        try await eventually { await peer.held != nil }
+        await peer.holdReads(1)
+        let placement = Task { await registry.perform(.place(["widget", "inspector"]), on: original) }
+        try await eventually { registry.items.first?.mounted(on: "inspector") == true }
+        #expect(!registry.catalogLoaded && registry.busy.contains(original.id))
+        await peer.resume()
+        try await eventually { await peer.readHolds.count == 1 }
+        #expect(!registry.catalogLoaded && registry.busy.contains(original.id))
+        #expect(registry.items.first?.mounted(on: "inspector") == true)
+        await peer.resumeReads()
+        await older.value
+        #expect(await placement.value)
+        #expect(registry.catalogLoaded && registry.busy.isEmpty)
+        #expect(registry.items.first?.mounted(on: "inspector") == true)
+        #expect(await peer.calls == ["catalog", "catalog", "manage", "catalog"])
+    }
+
+    @Test func removalAndFailedRefreshCannotExposePriorData() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let original = try #require(registry.items.first)
+        let live = try await registry.mount(original, on: "widget")
+        await peer.holdReads(1)
+        let disable = Task { await registry.perform(.disable, on: original) }
+        try await eventually { await peer.readHolds.count == 1 }
+        #expect(!live.current && registry.items.first?.enabled == false)
+        #expect(!registry.catalogLoaded)
+        await peer.resumeReads()
+        #expect(await disable.value)
+        let disabled = try #require(registry.items.first)
+        await peer.configure(enabled: false, brokenCatalog: true)
+        #expect(await !registry.perform(.remove, on: disabled))
+        #expect(registry.items.isEmpty && !registry.catalogLoaded && registry.error != nil)
+        await peer.configure(enabled: false)
+        await registry.refresh()
+        #expect(registry.catalogLoaded && registry.items.isEmpty && registry.error == nil)
+        live.disposed()
+    }
+
+    @Test func ownerChangeInvalidatesPlacementReceipt() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let item = try #require(registry.items.first)
+        let binding = registry.binding
+        await peer.delay()
+        let placement = Task { await registry.perform(.place(["widget", "inspector"]), on: item) }
+        try await eventually { await peer.held != nil }
+        await peer.update(3, generation: 2)
+        await host.refresh()
+        await peer.resume()
+        #expect(await !placement.value)
+        #expect(registry.binding != binding)
+        try await eventually { registry.catalogLoaded && registry.items.first?.revision == 3 }
+        #expect(registry.busy.isEmpty)
+    }
+
+    @Test func startupFailureHasAnExplicitRecoveryPath() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(0)
+        await peer.configure(startupError: "Widget catalog unavailable", brokenCatalog: true)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        #expect(registry.available && !registry.catalogLoaded)
+        #expect(registry.error == "Widget catalog unavailable")
+        await registry.refresh()
+        #expect(!registry.catalogLoaded && registry.error != nil)
+        await peer.update(1)
+        await peer.configure()
+        await registry.refresh()
+        #expect(registry.catalogLoaded && registry.error == nil && registry.items.count == 1)
+    }
+
+    @Test func queuedSaveAlreadyBlocksUpdateAndQuit() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        let handoff = WidgetHandoff()
+        registry.bind(host, handoff: handoff) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let read = try rpc("storage.read")
+        await peer.holdReads(6)
+        let reads = (0..<6).map { _ in Task { try await session.request(read) } }
+        try await eventually { await peer.readHolds.count == 6 }
+        let write = Task { try await session.request(rpc("storage.write", #"{"expected_revision":0,"value":1}"#)) }
+        try await eventually { handoff.extensionWrites == 1 }
+        #expect(await peer.calls.filter { $0 == "call" }.count == 6)
+        await #expect(throws: UpdateIssue.self) { try await handoff.requestUpdate { true } }
+        let reply = handoff.requestQuit { Issue.record("Unexpected shutdown during save"); return .terminateNow }
+        #expect(reply == .terminateCancel)
+        await peer.resumeReads()
+        for task in reads { _ = try await task.value }
+        _ = try await write.value
+        #expect(handoff.extensionWrites == 0)
+        #expect(await peer.calls.filter { $0 == "call" }.count == 7)
+        session.disposed()
+    }
+
+    @Test func disabledCandidateSleepsAndLiveFailureRestoresTheVerifiedRelease() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        await peer.configure(enabled: false)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session async throws in try await session.ready() }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let disabled = try #require(registry.items.first)
+        await #expect(throws: NativeHostError.stale) { try await registry.mount(disabled, on: "widget", preview: true) }
+        #expect(await peer.calls == ["catalog"])
+        await peer.configure()
+        await peer.update(2, "staging")
+        await host.refresh()
+        try await eventually { registry.items.first?.version == 2 }
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        for method in ["agent.draft", "storage.write", "data.read", "window.open"] {
+            await #expect(throws: NativeHostError.stale) { try await live.request(rpc(method)) }
+        }
+        #expect(try await live.request(rpc("storage.read")) == Data("{}".utf8))
+        live.failed()
+        try await eventually { registry.items.first?.version == 1 }
+        #expect(await !peer.calls.contains("live_ready"))
+        await peer.update(3, "staging")
+        await host.refresh()
+        try await eventually { registry.items.first?.version == 2 }
+        let working = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await working.ready()
+        await #expect(throws: NativeHostError.stale) { try await working.ready() }
+        working.failed()
+        try await eventually { await peer.calls.suffix(3) == ["live_ready", "runtime_error", "catalog"] }
+        #expect(registry.items.first?.version == 2)
+        #expect(await peer.activeVersion == 2)
+    }
+
+    @Test func escapedDocumentStaysWithinTheDistinctWireBudgets() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        let document = String(repeating: "\"", count: 44 * 1024)
+        let args = String(decoding: try JSONSerialization.data(withJSONObject: ["expected_revision": 0, "value": document]),
+                          as: UTF8.self)
+        let request = try rpc("storage.write", args)
+        #expect(args.utf8.count < 96 * 1024)
+        #expect(request.count > 128 * 1024)
+        #expect(try await session.request(request) == Data(args.utf8))
+        let tooLarge = "{\"value\":\"" + String(repeating: "x", count: 128 * 1024) + "\"}"
+        await #expect(throws: NativeHostError.tooLarge) { try await session.request(rpc("storage.write", tooLarge)) }
+        session.disposed()
+    }
+
+    @Test func wakeDropsOnlyCurrentViewerAndRefreshesBinding() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let old = try await registry.mount(try #require(registry.items.first), on: "widget")
+        #expect(host.hasWidgetMounts)
+        await host.revalidateAfterWake()
+        try await eventually { registry.catalogLoaded && registry.binding != old.binding }
+        #expect(!old.current && !host.hasWidgetMounts)
+        let new = try await registry.mount(try #require(registry.items.first), on: "widget")
+        #expect(new.current)
+        await host.releaseWidgetViewer()
+        await host.releaseWidgetViewer()
+        #expect(!host.hasWidgetMounts)
+        #expect(await peer.calls == ["catalog", "mount", "release_widget_viewer", "catalog", "mount", "release_widget_viewer"])
+        new.disposed()
+    }
+
+    @Test func regrantNeedsAnExactReleaseAndFreshJiraPin() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let review = try await registry.jiraReview()
+        #expect(review.destination == "https://example.org")
+        let bytes = Data(#"""
+        {"id":"issues","revision":8,"generation":3,"enabled":true,"state":"active",
+         "grants":[],"placements":["widget"],"shared":false,
+         "active":{"version":4,"manifest":{"id":"issues","name":"Issues","sdkVersion":1,"surfaces":["widget"],
+         "permissions":["jira.assigned"]}}}
+        """#.utf8)
+        let item = try JSONDecoder().decode(WidgetExtensionItem.self, from: bytes)
+        #expect(throws: NativeHostError.stale) { try WidgetExtensionAction.regrant(projectID: nil).change(for: item) }
+        let change = try WidgetExtensionAction.regrant(projectID: nil, jiraPin: review.pin).change(for: item)
+        #expect(change.op == "approve" && change.version == 4 && change.expectedRevision == 8)
+        #expect(change.jiraPin == review.pin)
+        let pending = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: #""state":"active""#, with: #""state":"pending""#)
+        let staged = try JSONDecoder().decode(WidgetExtensionItem.self, from: Data(pending.utf8))
+        #expect(throws: NativeHostError.stale) {
+            try WidgetExtensionAction.regrant(projectID: nil, jiraPin: review.pin).change(for: staged)
+        }
+    }
+
+    @Test func unrelatedCatalogReadRetainsWindowInputReviewAndBoardUntilInvalidated() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let item = try #require(registry.items.first)
+        let destination = WidgetDestination(home: "root", session: "primary", id: item.id, placement: .window)
+        func state(_ available: Bool = true, session: String = "primary") -> WidgetWindowState {
+            WidgetWindowState(destination: destination, available: available, home: "root",
+                              session: session, registry: registry)
+        }
+        let board = WidgetExtensionPool(), window = WidgetExtensionPool()
+        func active(_ pool: WidgetExtensionPool, _ placement: String) -> WidgetExtensionSession? {
+            let slot = WidgetExtensionSlot(id: item.id, frame: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                           placement: placement)
+            let plan = WidgetExtensionPool.Plan([slot], in: registry)
+            pool.update(plan, in: registry)
+            return pool.mounts(for: [slot], plan: plan).first?.session as? WidgetExtensionSession
+        }
+        try await eventually { active(window, "window") != nil && active(board, "widget") != nil }
+        let editor = try #require(active(window, "window"))
+        let tile = try #require(active(board, "widget"))
+        try await editor.ready()
+        let draft = Task { try await editor.request(rpc("agent.draft", #"{"text":"unsent text"}"#)) }
+        try await eventually { registry.proposal != nil }
+        let proposal = try #require(registry.proposal)
+        await peer.stageOther()
+        await peer.holdReads(1)
+        await host.refresh()
+        try await eventually { await peer.readHolds.count == 1 }
+        #expect(!registry.catalogLoaded)
+        #expect(state() == .visible(item))
+        #expect(state(false) == .waiting)
+        #expect(state(session: "other") == .waiting)
+        #expect(active(window, "window") === editor && active(board, "widget") === tile)
+        #expect(registry.proposal == proposal)
+        await peer.resumeReads()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        #expect(active(window, "window") === editor && active(board, "widget") === tile)
+        #expect(registry.proposal == proposal)
+        await peer.configure(brokenCatalog: true)
+        await registry.refresh()
+        #expect(state() == .waiting)
+        #expect(!editor.current && !tile.current && registry.proposal == nil)
+        await #expect(throws: NativeHostError.stale) { try await draft.value }
+        board.stop()
+        window.stop()
+    }
+
+    @Test func disappearanceDuringTurnChangeReleasesOnlyThisViewerToken() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        await peer.changeTurn()
+        await peer.rejectNext(releases: 1)
+        session.disposed()
+        session.disposed()
+        try await eventually { await peer.calls.count == 4 }
+        #expect(await peer.calls == ["catalog", "mount", "release_widget_mount", "release_widget_mount"])
+        #expect(registry.error == nil)
+    }
+
+    @Test func startupFailureSurvivesAnExplicitStaleTurnRejection() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session async throws in try await session.ready() }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.items.first?.version == 2 }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        await peer.rejectNext(reports: 1)
+        session.failed()
+        try await eventually { registry.items.first?.version == 1 }
+        #expect(await peer.calls.suffix(3) == ["runtime_error", "runtime_error", "catalog"])
+        #expect(await peer.activeVersion == 1)
+    }
+
+    @Test func rejectedRecoveryStopsRetryingAndFallsBackToReleaseOnly() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        await peer.rejectNext(reports: 10)
+        session.failed()
+        try await eventually { await peer.calls.contains("release_widget_mount") }
+        #expect(await peer.calls.filter { $0 == "runtime_error" }.count == 3)
+        #expect(registry.error?.contains("confirm recovery") == true)
+    }
+
+    @Test func staleFailureCanOnlyReleaseAfterScopeChange() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let old = try await registry.mount(try #require(registry.items.first), on: "widget")
+        await peer.update(2, generation: 2)
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.binding != old.binding }
+        old.failed()
+        try await eventually { await peer.calls.last == "release_widget_mount" }
+        #expect(await !peer.calls.contains("runtime_error"))
+        #expect(registry.error == nil)
+    }
+
+    @Test(arguments: ["hide", "revoke", "reconnect"])
+    func disappearingSessionDrainsOnlyAuthorizedSaves(_ change: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        let handoff = WidgetHandoff()
+        registry.bind(host, handoff: handoff) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let item = try #require(registry.items.first)
+        let session = try await registry.mount(item, on: "window")
+        try await session.ready()
+        let read = try rpc("storage.read")
+        await peer.holdReads(6)
+        let reads = (0..<6).map { _ in Task { try await session.request(read) } }
+        try await eventually { await peer.readHolds.count == 6 }
+        let args = #"{"expected_revision":0,"value":"saved before closing"}"#
+        let write = Task { try await session.request(rpc("storage.write", args)) }
+        try await eventually { handoff.extensionWrites == 1 }
+        session.disposed()
+        session.disposed()
+        #expect(!session.current)
+        await #expect(throws: NativeHostError.overloaded) { try await session.request(read) }
+        #expect(await !peer.calls.contains("release_widget_mount"))
+        if change == "revoke" {
+            await peer.configure(enabled: false)
+        } else if change == "reconnect" {
+            await peer.update(2, generation: 2)
+            await host.refresh()
+            #expect(registry.binding != session.binding)
+        }
+        await peer.resumeReads()
+        for task in reads {
+            await #expect(throws: NativeHostError.stale) { try await task.value }
+        }
+        if change == "revoke" {
+            await #expect(throws: WidgetExtensionFailure.self) { try await write.value }
+            #expect(registry.error?.contains("save") == true)
+        } else {
+            await #expect(throws: NativeHostError.stale) { try await write.value }
+        }
+        try await eventually { await peer.calls.contains("release_widget_mount") }
+        #expect(await peer.saved == (change == "hide" ? [args] : []))
+        #expect(await peer.calls.filter { $0 == "release_widget_mount" }.count == 1)
+        if change != "reconnect" {
+            #expect(await peer.calls.suffix(2) == ["call", "release_widget_mount"])
+        } else {
+            #expect(await peer.calls.filter { $0 == "call" }.count == 6)
+        }
+        #expect(handoff.extensionWrites == 0)
+    }
+
+    @Test(arguments: ["reject", "share", "approve", "rollback", "disable", "remove", "revoke"])
+    func windowKeepsOnlyUnchangedLiveAuthorityThroughSameItemReview(_ operation: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "pending")
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let original = try #require(registry.items.first)
+        let destination = WidgetDestination(home: "root", session: "primary", id: original.id, placement: .window)
+        func state() -> WidgetWindowState {
+            WidgetWindowState(destination: destination, available: true, home: "root", session: "primary", registry: registry)
+        }
+        let window = WidgetExtensionPool()
+        let slot = WidgetExtensionSlot(id: original.id, frame: CGRect(x: 0, y: 0, width: 200, height: 140), placement: "window")
+        func mounted() -> WidgetExtensionSession? {
+            let plan = WidgetExtensionPool.Plan([slot], in: registry)
+            window.update(plan, in: registry)
+            return window.mounts(for: [slot], plan: plan).first?.session as? WidgetExtensionSession
+        }
+        try await eventually { mounted() != nil }
+        let editor = try #require(mounted())
+        try await editor.ready()
+        let draft = Task { try await editor.request(rpc("agent.draft", #"{"text":"keep editing"}"#)) }
+        try await eventually { registry.proposal != nil }
+        let proposal = try #require(registry.proposal)
+        let action: WidgetExtensionAction = switch operation {
+        case "reject": .reject
+        case "share": .share(true)
+        case "approve": .approve(projectID: nil)
+        case "rollback": .rollback
+        case "disable": .disable
+        case "remove": .remove
+        default: .revoke
+        }
+        await peer.holdReads(1)
+        let change = Task { await registry.perform(action, on: original) }
+        try await eventually { await peer.readHolds.count == 1 }
+        #expect(!registry.catalogLoaded && registry.busy.contains(original.id))
+        let preserves = ["reject", "share", "approve", "rollback"].contains(operation)
+        if preserves {
+            let updated = try #require(registry.items.first)
+            #expect(state() == .visible(updated))
+            #expect(mounted() === editor && registry.proposal == proposal)
+        } else {
+            #expect(state() == .waiting)
+            #expect(!editor.current && registry.proposal == nil)
+        }
+        await peer.resumeReads()
+        #expect(await change.value)
+        if preserves {
+            #expect(mounted() === editor && registry.proposal == proposal)
+            _ = await registry.resolve(proposal, accepted: false)
+            #expect(try await draft.value == Data(#"{"accepted":false}"#.utf8))
+        } else {
+            await #expect(throws: NativeHostError.stale) { try await draft.value }
+        }
+        window.stop()
+    }
+
+    @Test(arguments: ["target", "scope", "code", "placement", "disable", "remove", "revoke"])
+    func deferredNotificationChecksTheApprovedMountAndTarget(_ transition: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        await peer.allowNotifications()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let target = try #require(host.snapshot?.main?.target)
+        let original = try #require(registry.items.first)
+        let session = try await registry.mount(original, on: "widget")
+        try await session.ready()
+        let request = Task { try await session.request(rpc("notifications.propose", #"{"text":"review me"}"#)) }
+        try await eventually { registry.proposal != nil }
+        let approved = try #require(registry.proposal)
+        #expect(registry.notificationCheck(approved, target: target) == nil)
+        #expect(await registry.perform(.share(true), on: original))
+        let changed = WidgetExtensionProposal(id: approved.id, item: original, method: approved.method,
+                                              text: "different message", placement: approved.placement)
+        var check: (@MainActor () -> Bool)?
+        let accepted = await registry.resolve(approved, accepted: true) {
+            #expect(registry.notificationCheck(changed, target: target) == nil)
+            check = registry.notificationCheck(approved, target: target)
+            return check?() == true
+        }
+        #expect(accepted)
+        _ = try await request.value
+        #expect(registry.notificationCheck(approved, target: target) == nil)
+        let stillAuthorized = try #require(check)
+        let shared = try #require(registry.items.first)
+        #expect(await registry.perform(.share(false), on: shared))
+        #expect(stillAuthorized())
+        let item = try #require(registry.items.first)
+        switch transition {
+        case "target": await peer.changeTurn(); await host.refresh()
+        case "scope": await peer.update(4, generation: 2); await host.refresh()
+        case "code": await peer.replaceActiveCode(); await host.refresh()
+        case "placement": _ = await registry.perform(.place([]), on: item)
+        case "disable": _ = await registry.perform(.disable, on: item)
+        case "remove": _ = await registry.perform(.remove, on: item)
+        default: _ = await registry.perform(.revoke, on: item)
+        }
+        try await eventually { registry.catalogLoaded }
+        #expect(!stillAuthorized())
+        session.disposed()
+    }
+
+    @Test(arguments: [true, false])
+    func turnFinishKeepsTheOriginalPreviewDecision(_ works: Bool) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        for op in ["catalog", "mount", "call", "preview_result"] { await peer.interrupt(op) }
+        let host = NativeHostStore(transport: peer)
+        var boots = 0
+        let registry = WidgetExtensionRegistry { session in
+            boots += 1
+            _ = try await session.request(rpc("storage.read"))
+            if works { try await session.ready() } else { session.failed() }
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.first?.state == (works ? "active" : "failed") }
+        #expect(boots == 1)
+        #expect(await peer.results == [works])
+        #expect(await peer.calls == ["catalog", "catalog", "mount", "mount", "call", "call",
+                                     "preview_result", "preview_result", "catalog"])
+        #expect(registry.error == nil)
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        await peer.interrupt("live_ready")
+        try await live.ready()
+        #expect(live.initialized)
+        #expect(await peer.calls.suffix(2) == ["live_ready", "live_ready"])
+        live.disposed()
+    }
+
+    @Test(arguments: ["denied", "repeated", "lostReceipt"])
+    func unconfirmedPreviewNeverInventsARejection(_ reason: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        switch reason {
+        case "lostReceipt": await peer.interrupt("preview_result", with: .lostReceipt)
+        case "denied": await peer.interrupt("call", with: .denied)
+        default: await peer.interrupt("call", count: 6)
+        }
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session in
+            _ = try await session.request(rpc("storage.read"))
+            try await session.ready()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually {
+            guard registry.catalogLoaded else { return false }
+            return await peer.calls.contains("release_widget_mount")
+        }
+        let committed = reason == "lostReceipt"
+        #expect((registry.error == nil) == committed)
+        #expect(registry.items.first?.state == (committed ? "active" : "staging"))
+        #expect(await peer.results == (committed ? [true] : []))
+        #expect(await peer.calls.filter { $0 == "call" }.count == (reason == "repeated" ? 3 : 1))
+        #expect(await peer.calls.filter { $0 == "mount" }.count == 1)
+        if !committed {
+            await peer.interrupt("call", count: 0)
+            await registry.refresh()
+            try await eventually { await peer.results == [true] }
+        }
+    }
+
+    @Test(arguments: ["read", "denied", "lostReceipt", "missingValue", "inFlight"])
+    func transientStartupIsNotARuntimeError(_ reason: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        if reason == "read" {
+            await peer.interrupt("call", count: 5)
+            await #expect(throws: NativeHostError.self) { try await live.request(rpc("storage.read")) }
+        } else if reason == "inFlight" {
+            await peer.delay()
+            let initializing = Task { try await live.ready() }
+            try await eventually { await peer.held != nil }
+            live.failed()
+            await peer.resume()
+            await #expect(throws: NativeHostError.stale) { try await initializing.value }
+        } else {
+            let failure: ExtensionPeer.Interruption = switch reason {
+            case "denied": .denied
+            case "missingValue": .missingValue
+            default: .lostReceipt
+            }
+            await peer.interrupt("live_ready", with: failure)
+            await #expect(throws: (any Error).self) { try await live.ready() }
+        }
+        live.failed()
+        try await eventually { await peer.calls.contains("release_widget_mount") }
+        #expect(!live.initialized && !live.current)
+        #expect(await !peer.calls.contains("runtime_error"))
+        #expect(await peer.calls.filter { $0 == "live_ready" }.count <= 1)
+        #expect(registry.error != nil)
+    }
+
+    @Test(arguments: ["role", "scope", "proposal", "approval"])
+    func staleRejectionNeverFollowsAuthorityOrSideEffects(_ change: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "pending")
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let item = try #require(registry.items.first)
+        let live = try await registry.mount(item, on: "widget")
+        try await live.ready()
+        switch change {
+        case "approval":
+            await peer.interrupt("manage")
+            #expect(await !registry.perform(.approve(projectID: nil), on: item))
+            #expect(await peer.calls.filter { $0 == "manage" }.count == 1)
+            #expect(await peer.state == "pending")
+        case "proposal":
+            await peer.interrupt("call")
+            await #expect(throws: NativeHostError.self) { try await live.request(rpc("agent.draft")) }
+            #expect(registry.proposal == nil)
+        default:
+            await peer.interrupt("call", with: change == "role" ? .newRole : .newSession)
+            await #expect(throws: NativeHostError.self) { try await live.request(rpc("storage.read")) }
+            #expect(!live.current)
+        }
+        #expect(await peer.calls.filter { $0 == "call" }.count <= 1)
+        live.disposed()
+    }
+
+    @Test(arguments: ["before", "after", "lost"])
+    func saveCrossingTurnFinishCommitsOnce(_ timing: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        await peer.beginTurn()
+        let host = NativeHostStore(transport: peer)
+        let handoff = WidgetHandoff()
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: handoff) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await live.ready()
+        await peer.interrupt("call", with: timing == "before" ? .nextTurn : timing == "lost" ? .lostReceipt : .afterReceipt)
+        let args = #"{"expected_revision":1,"value":{"counter":2}}"#
+        let write = Task { try await live.request(rpc("storage.write", args)) }
+        if timing != "before" {
+            try await eventually { await peer.held != nil }
+            if timing == "after" { #expect(handoff.extensionWrites == 1) }
+            await peer.resume()
+        }
+        if timing == "lost" {
+            await #expect(throws: (any Error).self) { try await write.value }
+            #expect(registry.error?.contains("save") == true)
+            live.failed()
+            try await eventually { await peer.calls.contains("release_widget_mount") }
+            #expect(await !peer.calls.contains("runtime_error"))
+        } else {
+            #expect(try await write.value == Data(args.utf8))
+            #expect(live.current && registry.error == nil)
+            live.disposed()
+        }
+        try await eventually { host.isReady && host.snapshot?.main?.state == "idle" }
+        #expect(await peer.calls.filter { $0 == "call" }.count == (timing == "before" ? 2 : 1))
+        #expect(await peer.saved == [args])
+        #expect(handoff.extensionWrites == 0)
+    }
+
+    @Test func interruptedCandidateRemainsRetryableAfterSharingAnotherWidget() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        await peer.stageOther()
+        await peer.interrupt("call", with: .denied)
+        let host = NativeHostStore(transport: peer)
+        var boots = 0
+        var resume: CheckedContinuation<Void, Never>?
+        let registry = WidgetExtensionRegistry { session in
+            boots += 1
+            if boots == 2 { await withCheckedContinuation { resume = $0 } }
+            _ = try await session.request(rpc("storage.read"))
+            try await session.ready()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.error != nil }
+        let other = try #require(registry.items.first { $0.id == "other" })
+        #expect(await registry.perform(.share(true), on: other))
+        #expect(registry.items.last?.shared == true)
+        #expect(registry.error?.contains("Refresh") == true)
+        #expect(boots == 1)
+        #expect(await peer.results.isEmpty)
+        await registry.refresh()
+        try await eventually { resume != nil }
+        #expect(registry.error == nil)
+        await registry.refresh()
+        #expect(boots == 2)
+        resume?.resume()
+        try await eventually { registry.catalogLoaded && registry.items.first?.version == 2 }
+        #expect(registry.error == nil)
+        #expect(await peer.results == [true])
+        #expect(boots == 2)
+    }
+
+    @Test func undeclaredStorageRejectsTheCandidateWithoutInterruptingTheLiveRelease() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        await peer.omitCandidateStorage()
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session in
+            _ = try await session.request(rpc("storage.read"))
+            try await session.ready()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { registry.catalogLoaded }
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await live.ready()
+        registry.workspaceVisible(true)
+        try await eventually { registry.catalogLoaded && (registry.items.first?.state != "staging" || registry.error != nil) }
+        #expect(registry.items.first?.state == "failed")
+        #expect(await peer.results == [false])
+        #expect(await !peer.calls.contains("call"))
+        #expect(registry.error == nil)
+        #expect(live.current)
+        #expect(try await live.request(rpc("storage.read")) == Data("{}".utf8))
+        await registry.refresh()
+        #expect(await peer.results == [false])
+        live.disposed()
+    }
+
+    @Test(arguments: ["disable", "replace", "remove"])
+    func interruptedPreviewNoticeEndsWithItsRevision(_ change: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1, "staging")
+        await peer.interrupt("call", with: .denied)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session in
+            _ = try await session.request(rpc("storage.read"))
+            try await session.ready()
+        }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.error != nil }
+        let original = try #require(registry.items.first)
+        switch change {
+        case "disable": #expect(await registry.perform(.disable, on: original))
+        case "remove": #expect(await registry.perform(.remove, on: original))
+        default:
+            await peer.update(2, "pending")
+            await host.refresh()
+            try await eventually { registry.items.first?.revision == 2 }
+        }
+        #expect(registry.error == nil)
+        #expect(await peer.results.isEmpty)
+        #expect(await peer.calls.filter { $0 == "mount" }.count == 1)
+    }
+}

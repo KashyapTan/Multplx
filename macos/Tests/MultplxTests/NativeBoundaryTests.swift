@@ -66,8 +66,8 @@ struct NativeBoundaryTests {
             #"\b(?:ChatRuntime|ChatRPC|WorkspaceCommand|EmbeddedConsole|ProviderConsole|ConsolePane|ProviderNativeSession|CodexTUIInventory|ManagedSlashPane|PrimarySlashPane)\b"#,
         ]
         patterns.append(#"\b(?:PersonalShell\w*|CompanionBrowser\w*|CompanionTool\w*)\b"#)
-        // The offline artifact reader is the only permitted WebKit surface.
-        if path != "Multplx/ArtifactHTML.swift" {
+        // Only the offline reader and installed widget renderer may use WebKit.
+        if path != "Multplx/ArtifactHTML.swift" && path != "Multplx/WidgetExtensionSurface.swift" {
             patterns.append(#"\b(?:WebKit|WKWebView|WKWebViewConfiguration)\b"#)
         }
         if launches[path] == nil {
@@ -196,6 +196,14 @@ struct NativeBoundaryTests {
     ])
     func guardRejectsFallbacks(_ fallback: String) {
         #expect(!Self.forbidden(in: fallback, path: "Multplx/ChatView.swift").isEmpty)
+    }
+
+    @Test func widgetRendererHasNoProcessException() {
+        let renderer = "Multplx/WidgetExtensionSurface.swift"
+        #expect(Self.forbidden(in: "import WebKit", path: renderer).isEmpty)
+        #expect(!Self.forbidden(in: "Process()", path: renderer).isEmpty)
+        #expect(!Self.forbidden(in: "import WebKit", path: "HostBridge/WidgetExtensionSurface.swift").isEmpty)
+        #expect(!Self.forbidden(in: "WKWebView()", path: "Multplx/WidgetFramePolicy.swift").isEmpty)
     }
 
     @Test func scopedForegroundAndBackgroundDeadlines() {

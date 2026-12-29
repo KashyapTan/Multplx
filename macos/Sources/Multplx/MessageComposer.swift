@@ -169,8 +169,10 @@ struct MessageComposer: View {
     private var inputHint: String { containsSkill ? "Describe what you want this skill to do" : placeholder }
     // Return can still reach the text view while a popover owns the selection.
     @State private var modelEditor: AgentSettings?
+    @State private var widgetPresented = false
+    @Environment(Workspace.self) private var workspace: Workspace?
     private var ready: Bool {
-        modelEditor == nil && tools.chatFilter == nil && !busy && !content.changingSettings && !content.unconfirmed
+        !widgetPresented && modelEditor == nil && tools.chatFilter == nil && !busy && !content.changingSettings && !content.unconfirmed
             && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
             && canSend(trimmedText, attachments)
     }
@@ -178,7 +180,7 @@ struct MessageComposer: View {
     @State private var focused = false
     // When both editors are mounted, only the focused editor may submit
     // or interrupt its own conversation from a keyboard shortcut.
-    private var acceptsShortcut: Bool { focused || (!sideChatPresented && sideChat == nil) }
+    private var acceptsShortcut: Bool { !widgetPresented && (focused || (!sideChatPresented && sideChat == nil)) }
     @State private var tools = ComposerTools()
     @State private var referenceSelection: NSRange?
     @Environment(\.presentsChatReferences) private var presentsChatReferences
@@ -261,6 +263,10 @@ struct MessageComposer: View {
                     } else {
                         attachButton
                         Spacer(minLength: 0)
+                    }
+                    if let workspace, retainedDraft != nil, recipient != nil || sideChat != nil {
+                        WidgetComposerControl(workspace: workspace, editorID: editorID, presented: $widgetPresented)
+                            .disabled(modelEditor != nil || tools.open || busy || content.unconfirmed)
                     }
                     if onCancel == nil { sendButton }
                     else if busy { sendingProgress }

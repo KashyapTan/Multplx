@@ -18,6 +18,7 @@ http = "1.5"
 memchr = "2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 regex.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "limits"] }
 rustix = { workspace = true, features = ["rand", "event"] }
 semver = "1"
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }

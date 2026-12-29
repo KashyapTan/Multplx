@@ -130,6 +130,7 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
         let _ = done.send(written);
     });
     let mut cursor = host.store.cursor();
+    let mut widget_status = (host.widgets.revision, host.widgets.error);
     let mut projected_reads = ProjectedReads::default();
     let mut label_reads = setup::model_labels::Pending::default();
     let mut quit = None;
@@ -212,9 +213,12 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
         if host.connected
             && !host.quitting
             && pending.blocked_since.is_none()
-            && (projected_reads.settled(&host) || cursor != host.store.cursor())
+            && (projected_reads.settled(&host)
+                || cursor != host.store.cursor()
+                || widget_status != (host.widgets.revision, host.widgets.error))
         {
             cursor = host.store.cursor();
+            widget_status = (host.widgets.revision, host.widgets.error);
             let event = Reply::Event {
                 cursor,
                 owner_id: host.store.lease().owner_id.clone(),

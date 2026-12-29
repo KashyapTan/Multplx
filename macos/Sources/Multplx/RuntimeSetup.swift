@@ -90,7 +90,8 @@ struct RuntimeSetup: View {
         } else {
             hidden.formUnion(["chat.model", "chat.effort", "chat.permissions", "chat.busy"])
         }
-        return SettingsRegistry(demo: workspace.demo, hidden: hidden, options: controls, efforts: efforts)
+        return SettingsRegistry(demo: workspace.demo, hidden: hidden, options: controls, efforts: efforts,
+                                widgets: workspace.widgets.extensions.items)
     }
 
     static func size(on display: CGSize?, scale: CGFloat) -> CGSize {

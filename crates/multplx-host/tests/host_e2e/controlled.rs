@@ -16,6 +16,9 @@ mod compact;
 #[path = "controlled/prompt_suggestions.rs"]
 mod prompt_suggestions;
 
+#[path = "controlled/widgets.rs"]
+mod widgets;
+
 #[path = "controlled/workflow.rs"]
 mod workflow;
 

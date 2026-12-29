@@ -12,6 +12,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 
 - [Your first task in Multplx for Mac](mac-getting-started.md) walks you through sign-in, your first message and where to find replies.
 - [Multplx for Mac](mac-app.md) covers source installation, the standalone app, provider limits and update recovery.
+- [Create a custom widget](mac-app.md#create-a-custom-widget) shows how to ask for a whiteboard, update it and review its access.
 - [Native Mac builds](../CONTRIBUTING.md#native-mac-builds) covers build prerequisites and verification.
 
 ## Command-line workspace
@@ -61,6 +62,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 ## Contribute and maintain
 
 - [Contributing](../CONTRIBUTING.md) covers the contribution workflow, repository conventions, and test entry points.
+- [Widget SDK](../sdk/widgets/README.md) covers TypeScript examples, the widget API and local checks.
 - [Documentation audiences](documentation-audiences.md) owns placement policy and the machine-consumed maintained-surface inventory.
 - [Upstream review](upstream.md) owns the fork point, relevance map, review cursor, and review-and-reimplement process.
 - [Test performance](mx-test-performance.md), [test isolation proof](mx-test-isolation-proof.md), [portable shards](mx-test-portable-shards.md), [Rust port final cutover](verification/rust-port-final-cutover.md), and [Pi Calm feasibility](calm-mode-feasibility.md) are maintained verification records.

@@ -14,6 +14,8 @@ extension NativeHostSnapshot {
     let groups: ReviewGroupsStore
     let awake: StayAwakeSession
     let handoff = WidgetHandoff()
+    let extensions = WidgetExtensionRegistry()
+    let presentation = WidgetPresentation()
     var quitting: Bool { handoff.pending }
     @ObservationIgnored lazy var copyTrayWrites = CopyTrayWrites(handoff: handoff)
     @ObservationIgnored private var questionReviews: [String?: QuestionsWidgetReview] = [:]

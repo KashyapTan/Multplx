@@ -30,14 +30,19 @@ struct WidgetFrameMetrics {
     }
 }
 
-/// One shared frame for every built-in. Preview movement locally, writing
+struct WidgetManipulation: Equatable {
+    let id: WidgetBoardID
+    let resizing: Bool
+}
+
+/// One shared native frame for built-ins and extensions. Preview movement locally, writing
 /// preferences only at the end of the gesture, never on every mouse event.
 struct WidgetFrame<Content: View>: View {
-    let slot: WidgetBoardPlan.Slot
+    let slot: MixedWidgetPlan.Slot
     let area: TaskTileArea
     let workspace: Workspace
-    let update: (WidgetItem, Bool) -> Void
-    @Binding var resizing: WidgetKind?
+    let update: (WidgetBoardEntry, Bool) -> Void
+    @Binding var manipulation: WidgetManipulation?
     var expanded = false
     var toggleExpansion: (() -> Void)?
     @ViewBuilder let content: (CGSize) -> Content
@@ -48,17 +53,17 @@ struct WidgetFrame<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private var kind: WidgetKind { slot.id }
-    private var resizeActive: Bool { resizing == kind && preview != nil }
+    private var kind: WidgetBoardEntry { slot.item }
+    private var resizeActive: Bool { manipulation?.id == slot.id && manipulation?.resizing == true && preview != nil }
     private var scope: TaskTileHandle.Scope {
         .init(size: area.size, placement: slot.placement, enabled: enabled && !expanded)
     }
     private var collapsed: Bool { !expanded && slot.item.collapsed }
     private var size: TaskTilePlacement {
-        expanded ? WidgetBoardPlan.enlargement(in: area.size) : preview ?? slot.placement
+        expanded ? MixedWidgetPlan.enlargement(in: area.size) : preview ?? slot.placement
     }
     private var narrow: Bool { size.width < 150 || size.height < 96 }
-    private var warning: Bool { kind == .stayAwake && workspace.widgets.awake.cleanupUnconfirmed }
+    private var warning: Bool { kind.native == .stayAwake && workspace.widgets.awake.cleanupUnconfirmed }
     private var metrics: WidgetFrameMetrics { WidgetFrameMetrics(size, collapsed: collapsed, warning: warning) }
 
     var body: some View {
@@ -98,6 +103,10 @@ struct WidgetFrame<Content: View>: View {
         .overlay { resizeHandles }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit." + kind.rawValue)
+        .transformAnchorPreference(key: WidgetBoardAnchors.self, value: .bounds) { anchors, bounds in
+            // Preserve the content anchor published inside the native frame.
+            if preview != nil { anchors.append(.preview(slot.id, bounds)) }
+        }
         .position(x: rect.midX, y: rect.midY)
         .zIndex(expanded ? 3 : preview == nil ? 0 : 1)
     }
@@ -115,7 +124,7 @@ struct WidgetFrame<Content: View>: View {
 
     private var title: some View {
         HStack(spacing: size.width < 140 ? 3 : 5) {
-            if collapsed || !narrow || kind != .tasks {
+            if collapsed || !narrow || kind.native != .tasks {
                 kind.icon
                     .frame(width: 20, height: 20)
                     .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
@@ -130,7 +139,11 @@ struct WidgetFrame<Content: View>: View {
                     }
                     Text(kind.title).fontWeight(.semibold).lineLimit(1).fixedSize()
                     Text(kind.briefTitle).font(.astra(.caption, weight: .medium)).lineLimit(1).fixedSize()
-                    Color.clear.frame(width: 1)
+                    if kind.registration != nil {
+                        Text(verbatim: kind.title).font(.astra(.caption, weight: .medium)).lineLimit(1)
+                    } else {
+                        Color.clear.frame(width: 1)
+                    }
                 }
             }
             Spacer(minLength: 0)
@@ -177,12 +190,15 @@ struct WidgetFrame<Content: View>: View {
         HStack(spacing: 2) {
             grip
             if collapsed { Spacer(minLength: 0) }
-            if !collapsed && kind == .tasks && size.width >= 130 {
+            if !collapsed && kind.native == .tasks && size.width >= 130 {
                 Button(action: workspace.showTasks) {
                     AstraIcon("arrow-up-right", size: 14)
                         .frame(width: WidgetFrameMetrics.control, height: 24).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Open all tasks").help("Open all tasks")
+            }
+            if !collapsed, size.width >= 176, let item = kind.registration {
+                WidgetPlacementMenu(item: item, workspace: workspace)
             }
             if let toggleExpansion, !collapsed, !warning || size.width >= 124 {
                 Button(action: toggleExpansion) {
@@ -208,7 +224,7 @@ struct WidgetFrame<Content: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if kind == .tasks { Button("Open all tasks", action: workspace.showTasks) }
+        if kind.native == .tasks { Button("Open all tasks", action: workspace.showTasks) }
         if let toggleExpansion {
             Button(expanded ? "Restore size" : "Enlarge", action: toggleExpansion)
         }
@@ -256,7 +272,8 @@ struct WidgetFrame<Content: View>: View {
             switch change {
             case .preview(let delta):
                 preview = edit(delta, corner)
-                if corner != nil && resizing != kind { resizing = kind }
+                let gesture = WidgetManipulation(id: slot.id, resizing: corner != nil)
+                if manipulation != gesture { manipulation = gesture }
             case .commit(let delta):
                 let next = edit(delta, corner)
                 clearPreview()
@@ -269,7 +286,7 @@ struct WidgetFrame<Content: View>: View {
 
     private func clearPreview() {
         preview = nil
-        if resizing == kind { resizing = nil }
+        if manipulation?.id == slot.id { manipulation = nil }
     }
 
     private func fold() {

@@ -29,6 +29,9 @@ for legacy in "$resources"/multplx-orbit{,-white}.svg; do
     exit 1
   fi
 done
+for script in WidgetShell.js WidgetSDK.js; do
+  cmp "$directory/Sources/Multplx/Resources/$script" "$resources/$script"
+done
 diff -qr "$directory/Sources/Multplx/Resources/Fonts" "$resources/Fonts"
 diff -qr "$directory/Sources/Multplx/Resources/NativeKit" "$resources/NativeKit"
 diff -qr "$directory/Sources/Multplx/Resources/Reservoir" "$resources/Reservoir"
