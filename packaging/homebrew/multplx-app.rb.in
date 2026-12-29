@@ -1,0 +1,75 @@
+cask "multplx-app" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "@URL@"
+  name "Multplx (Homebrew)"
+  desc "Open the current Homebrew installation of Multplx from Applications"
+  homepage "https://github.com/KashyapTan/Multplx"
+
+  depends_on macos: :sonoma
+  depends_on formula: "kashyaptan/multplx/multplx"
+  container type: :naked
+
+  app "Multplx (Homebrew).app"
+
+  # Build the launcher from the verified Swift source. The formula owns the
+  # full app. No downloaded executable or changes to quarantine are needed.
+  preflight_steps do
+    run "/bin/test", args: ["!", "-L", "{{appdir}}"]
+    # A failed upgrade restores the old staged bundle before replaying these steps.
+    unless_path_exists "Multplx (Homebrew).app" do
+      mkdir_p "Multplx (Homebrew).app/Contents/MacOS"
+      mkdir_p "ModuleCache"
+      run "/usr/bin/swiftc", args: ["-j", "2", "-D", "APPLICATION_LAUNCHER",
+                                    "-module-cache-path", "{{staged_path}}/ModuleCache",
+                                    "{{staged_path}}/Discovery.swift",
+                                    "-o", "{{staged_path}}/Multplx (Homebrew).app/Contents/MacOS/MultplxLauncher"],
+                             env: { "MACOSX_DEPLOYMENT_TARGET" => "14.0" }
+      # Avoid glob expansion in custom Homebrew prefixes here too.
+      run "/bin/rm", args: ["-r", "{{staged_path}}/ModuleCache"]
+      write_file "Multplx (Homebrew).app/Contents/Info.plist", <<~PLIST
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>com.kashyaptan.multplx.brew.launcher</string>
+          <key>CFBundleExecutable</key><string>MultplxLauncher</string>
+          <key>CFBundleName</key><string>Multplx (Homebrew)</string>
+          <key>CFBundleDisplayName</key><string>Multplx (Homebrew)</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleIconFile</key><string>Multplx.icns</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>LSMinimumSystemVersion</key><string>14.0</string>
+          <key>LSUIElement</key><true/>
+        </dict></plist>
+      PLIST
+      copy "opt/multplx/libexec/Multplx.app/Contents/Resources/Multplx.icns",
+           "Multplx (Homebrew).app/Contents/Resources/Multplx.icns", source_base: :homebrew_prefix
+      write_file "Multplx (Homebrew).app/Contents/Resources/prefix", "{{HOMEBREW_PREFIX}}"
+      run "/usr/bin/codesign", args: ["--force", "--sign", "-", "{{staged_path}}/Multplx (Homebrew).app"]
+      copy "Multplx (Homebrew).app/Contents/MacOS/MultplxLauncher", "signed-launcher"
+    end
+  end
+
+  # Record the installed directory after each placement, including rollback.
+  # Keep the receipt outside the app, independent of future formula upgrades.
+  postflight_steps do
+    run "/usr/bin/stat", args: ["-f", "%i", "{{appdir}}/Multplx (Homebrew).app"],
+                         stdout_path: "launcher-inode"
+  end
+
+  # Homebrew path guards expand globs, even in a literal appdir such as
+  # "Apps [work]". Pass paths as arguments and check the exact item instead.
+  uninstall_preflight_steps do
+    run "/bin/sh", args: ["-eu", "-c", <<~'GUARD', "multplx-uninstall", "{{appdir}}", "{{staged_path}}"]
+      app="$1/Multplx (Homebrew).app"
+      [ -d "$1" ] && [ -x "$1" ] && [ ! -L "$1" ] && [ ! -L "$app" ] || exit 1
+      [ -e "$app" ] || exit 0
+      /bin/test -O "$app"
+      /usr/bin/stat -f "%i" "$app" | /usr/bin/cmp - "$2/launcher-inode"
+      /usr/bin/cmp "$2/signed-launcher" "$app/Contents/MacOS/MultplxLauncher"
+      /usr/bin/codesign --verify --strict "$app"
+    GUARD
+  end
+end

@@ -8,7 +8,7 @@ You can try it without adding a project.
 ## Sign in
 
 1. Open **Multplx.app** on an Apple silicon Mac running macOS 14 or later.
-   For a [Homebrew installation](mac-app.md#availability-and-installation), use `multplx --app`.
+   For a [Homebrew installation](mac-app.md#availability-and-installation), open **Multplx (Homebrew)** from Applications or use `multplx --app`.
 2. If you see **Choose a provider**, select Codex, Claude Code or Cursor Agent.
    Review the [detected CLI](mac-app.md#packages-and-sign-in) and verify it if prompted.
    If it is missing, approve installation when offered or follow the official instructions and choose **Check again**.
