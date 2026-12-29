@@ -163,6 +163,15 @@ extension MultplxUITests {
         XCTAssertTrue(destinations.waitForNonExistence(timeout: 5), file: file, line: line)
     }
 
+    @MainActor
+    private func checkCodexAndCursorAccessWithoutReviewer(in app: XCUIApplication,
+                                                         file: StaticString = #filePath, line: UInt = #line) throws {
+        expect(app.buttons["library-roles"], NSPredicate(format: "value == %@", "6 selected"), file: file, line: line)
+        try checkAccess("Codex, Cursor Agent · 6 roles", providers: "For Codex, Cursor Agent",
+                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer, Individual threads",
+                        in: app, file: file, line: line)
+    }
+
     // Check the exact review targets without writing to the system clipboard.
     @MainActor
     private func inspectPaths(_ entries: [(label: String, path: String)], in app: XCUIApplication,
@@ -670,15 +679,13 @@ extension MultplxUITests {
         let apply = button("library-apply", app)
         expect(apply, NSPredicate(format: "enabled == true AND (label == %@ OR title == %@)", "Apply 31", "Apply 31"))
         try reviewShows("1 set aside. Only reviewed tools will be saved.", in: app)
-        try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
-                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
+        try checkCodexAndCursorAccessWithoutReviewer(in: app)
         try libraryClick("library-cancel", in: app)
         XCTAssertEqual(app.textFields["library-search"].value as? String, "annual-report-31")
         XCTAssertTrue(app.staticTexts["32 selected"].existsOrWait(timeout: 5))
         try restoreHeldTool("annual-report", reason: "The tool configuration changed.", in: app)
         try libraryClick("library-review", in: app)
-        try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
-                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
+        try checkCodexAndCursorAccessWithoutReviewer(in: app)
         try libraryClick("library-apply", in: app)
         try reviewShows("Saved 32 items.", in: app)
         try libraryStatus("annual-report-31", "Enabled", in: app)
@@ -916,8 +923,12 @@ extension MultplxUITests {
         try libraryClick("library-review", in: app)
         try libraryOption("Claude Code", from: "library-destinations", in: app)
         try libraryOption("Reviewer", from: "library-roles", in: app)
+        try libraryOption("Individual threads", from: "library-roles", in: app)
+        expect(app.buttons["library-roles"], NSPredicate(format: "value == %@", "5 selected"))
         try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
                         roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
+        try libraryOption("Individual threads", from: "library-roles", in: app)
+        try checkCodexAndCursorAccessWithoutReviewer(in: app)
         try expandReview("Details", in: app)
         try reviewShows("inert-server", in: app)
         try requirePathControl("Copy executable path", in: sheet)
@@ -939,8 +950,7 @@ extension MultplxUITests {
         try libraryStatus("archive", "Off", in: app)
         try libraryClick("library-details-archive", in: app)
         try libraryClick("library-toggle-archive", in: app)
-        try checkAccess("Codex, Cursor Agent · 5 roles", providers: "For Codex, Cursor Agent",
-                        roles: "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer", in: app)
+        try checkCodexAndCursorAccessWithoutReviewer(in: app)
         try libraryClick("library-apply", in: app)
         try libraryDetailStatus("archive", "Enabled", in: app)
         XCTAssertTrue(sheet.staticTexts["For Codex, Cursor Agent"].exists)
