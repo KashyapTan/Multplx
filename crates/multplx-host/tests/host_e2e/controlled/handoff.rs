@@ -400,6 +400,45 @@ fn settled(host: &mut Host, lab: &Lab) -> Value {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn stop_holds_incoming_peer_and_handoff_cancels_it_before_switching_models() {
+    let lab = Lab::new();
+    let mut host = connected(&lab);
+    host.main(batch("wait"));
+    let busy = host.until(|s| agent(s, "leaf")["can_steer"] == true);
+    let original = agent(&busy, "leaf");
+    host.queue("peer fixture notify leaf");
+    let queued = host.idle();
+    assert_eq!(agent(&queued, "leaf")["queue"][0]["routed"], true);
+    host.accept(json!({"op":"stop","target":original["target"]}));
+    let stopped = host.until(|s| {
+        let a = agent(s, "leaf");
+        a["paused"] == true && a["target"]["turn_id"].is_null() && a["can_handoff"] == true
+    });
+    assert_eq!(
+        agent(&stopped, "leaf")["queue"],
+        agent(&queued, "leaf")["queue"]
+    );
+    host.accept(handoff(&stopped, "leaf"));
+    let done = host.until(|s| {
+        peers::idle(s, "leaf")
+            && agent(s, "leaf")["actual_model"] == "atlas"
+            && peers::idle(s, "main")
+    });
+    let current = agent(&done, "leaf");
+    let events = lab.events();
+    assert_eq!(input_for(&events, original), ["wait"]);
+    assert!(!continuation(&events, current, None).contains("New finding"));
+    for (actor, prefix) in [(current, "peer-in-"), (agent(&done, "main"), "peer-out-")] {
+        assert!(actor["messages"].as_array().unwrap().iter().any(|m| {
+            m["id"].as_str().unwrap().starts_with(prefix) && m["status"] == "cancelled"
+        }));
+    }
+    host.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn submitted_quota_exit_continues_once_without_replaying_the_source() {
     let lab = Lab::new();
     let text = "quota after submission";

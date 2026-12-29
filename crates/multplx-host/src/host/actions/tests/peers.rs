@@ -146,6 +146,50 @@ fn idle_wake_retry_and_single_return_turn_preserve_actor_and_data() {
 }
 
 #[test]
+fn two_busy_agents_can_exchange_one_question_and_reply_each() {
+    let (_tmp, mut host, main, child) = pair();
+    let amber = list(&mut host, &main, "amber")[0]["id"].clone();
+    let owner = list(&mut host, &child, "orchestrator")[0]["id"].clone();
+    let ask = |host: &mut Host, actor: &Target, recipient: &Value| {
+        let args = send(recipient, "question");
+        let receipt = tool(host, actor, "ask", "send_peer", args.clone()).unwrap();
+        assert_eq!(receipt["status"], "queued");
+        assert_eq!(
+            tool(host, actor, "retry", "send_peer", args).unwrap(),
+            receipt
+        );
+        receipt["message_id"].clone()
+    };
+    let to_child = ask(&mut host, &main, &amber);
+    let to_main = ask(&mut host, &child, &owner);
+    let main = settle(&mut host, &main);
+    let child = settle(&mut host, &child);
+    let (main, question) = receive(&mut host, main);
+    let (child, other) = receive(&mut host, child);
+    assert_eq!(question["message_id"], to_main);
+    assert_eq!(other["message_id"], to_child);
+    for (sender, received) in [(&main, question), (&child, other)] {
+        let mut reply = send(&received["peer_id"], "reply");
+        reply["reply_to"] = received["message_id"].clone();
+        let receipt = tool(&mut host, sender, "answer", "send_peer", reply.clone()).unwrap();
+        assert_eq!(receipt["status"], "queued");
+        reply["request_id"] = json!("another");
+        assert!(tool(&mut host, sender, "extra", "send_peer", reply).is_err());
+    }
+    for (actor, original) in [(main, to_child), (child, to_main)] {
+        let idle = settle(&mut host, &actor);
+        let (active, reply) = receive(&mut host, idle);
+        assert_eq!(reply["reply_to"], original);
+        let done = settle(&mut host, &active);
+        assert!(
+            !host.store.state().chats[&done.conversation_id]
+                .queue
+                .has_pending()
+        );
+    }
+}
+
+#[test]
 fn worker_messages_use_neither_application_access_nor_child_bindings() {
     let (_tmp, mut host, main, child) = pair();
     let id = list(&mut host, &child, "orchestrator")[0]["id"].clone();

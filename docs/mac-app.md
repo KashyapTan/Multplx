@@ -358,7 +358,8 @@ The reviewer can search by name or assignment and check who’s available.
 The test writer can reply without you linking the agents or relaying the question.
 Messages identify the sender and share text without granting access to the other conversation.
 
-A message can wake an idle agent or reach a busy agent during its turn or through its queue.
+A message can wake an idle agent.
+A busy agent finishes its current turn and handles any earlier queued work before receiving the message.
 Extra turns count toward [provider usage](#costs-and-limits).
 A message cannot override a pause, approve an action for you, transfer an assignment or reopen completed work.
 

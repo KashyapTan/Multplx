@@ -679,6 +679,11 @@ impl Peer {
                     );
                     return;
                 }
+                // A provider may abandon its partial answer when steered and
+                // complete the same turn with a response to the new input.
+                if self.text == "print sheet" {
+                    self.text = "reply after steer".into();
+                }
                 json!({"turnId": self.turn})
             }
             "turn/interrupt" => {
@@ -866,6 +871,16 @@ impl Peer {
                     "mx_send",
                     json!({"binding":binding, "text":"Check details"}),
                 );
+            }
+            "print sheet" => {
+                let id = self.answer()["id"].clone();
+                notify(
+                    "item/started",
+                    json!({"threadId":self.session,"turnId":self.turn,
+                    "item":{"id":id,"type":"agentMessage","text":""}}),
+                );
+                self.stream(&id, "First line");
+                self.waiting = Some("finish-sheet");
             }
             "wait" if self.controls.join("event-only-wait").exists() => {
                 self.tool("mx_wait", json!({"trigger":"later-correlation"}))
@@ -1224,6 +1239,10 @@ impl Peer {
     }
 
     fn answer(&self) -> Value {
+        if self.text == "print sheet" {
+            return json!({"id":format!("sheet-{}",self.turn),"type":"agentMessage",
+                "text":"First line\nLast line"});
+        }
         if self.text == "controlled local output" {
             let text = "![Shown](sample.png)\n![New](render.png)\n[Open](context.png)\n```md\n![Ignored](context.png)\n```";
             return json!({"id":format!("reply-{}",self.turn),"type":"agentMessage",
@@ -1237,7 +1256,13 @@ impl Peer {
         let mut items = Vec::new();
         if status == "completed" {
             let item = self.answer();
-            if !streaming && !self.stream_answer(&item) {
+            if self.text == "print sheet" {
+                self.stream(&item["id"], "\nLast line");
+                notify(
+                    "item/completed",
+                    json!({"threadId":self.session,"turnId":self.turn,"item":item}),
+                );
+            } else if !streaming && !self.stream_answer(&item) {
                 return;
             }
             items.push(item);
