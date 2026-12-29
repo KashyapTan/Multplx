@@ -1017,13 +1017,16 @@ EOF
   status=$?
   expect_code 0 "$status" "Pi process exit must run the watcher cleanup fallback"
   [ -z "$out" ] || fail "Pi process-exit cleanup test printed output: $out"
+  pid=$(cat "$pid_file")
+  [ -n "$pid" ] || fail "Pi arm child did not record its PID"
+  # The TERM trap writes the marker before exit. Wait for both observations
+  # within the same budget so a child still exiting is not mistaken for a leak.
   i=0
-  while [ "$i" -lt 250 ] && [ ! -f "$cleanup_log" ]; do
+  while [ "$i" -lt 250 ] && { [ ! -f "$cleanup_log" ] || kill -0 "$pid" 2>/dev/null; }; do
     sleep 0.02
     i=$((i + 1))
   done
   [ -f "$cleanup_log" ] || fail "Pi process-exit fallback did not deliver TERM to the arm child"
-  pid=$(cat "$pid_file")
   if kill -0 "$pid" 2>/dev/null; then
     kill -TERM "$pid" 2>/dev/null || true
     fail "Pi arm child $pid survived process-exit cleanup"
