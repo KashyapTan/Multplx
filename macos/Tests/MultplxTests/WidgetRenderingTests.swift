@@ -155,6 +155,63 @@ private struct HostedBoard: View {
         try await view.wait(for: "Expanded Tasks") { saved() == WidgetItem(.tasks) }
     }
 
+    @Test(arguments: WorkspaceZoom.levels)
+    func cardButtonsReceiveHitsOverTheGraph(zoom: Int) async throws {
+        let name = "WidgetGraphHitTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var layout = WidgetLayout()
+        layout.place(.tasks, at: TaskTilePlacement(right: true, bottom: 170, width: 312, height: 244))
+        defaults.set(layout.data, forKey: WidgetPreferences.key("home-main"))
+        let scratch = FileManager.default.temporaryDirectory.appending(path: name)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let host = NativeHostStore(home: scratch.appending(path: "Workspace"), transport: WidgetBoardPeer())
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults,
+                                  noticeDelivery: .init(available: false, authorize: { false }, add: { _ in }, remove: { _ in }),
+                                  updates: HomebrewUpdateStore(tap: nil))
+        await host.refresh()
+        workspace.zoom.set(zoom)
+        let shell = WorkspaceView(workspace: workspace, registerWindow: { _ in }, restoreStatusItem: { "" })
+            .defaultAppStorage(defaults)
+            .environment(\.accessibilityEnabled, true)
+            .environment(\.scenePhase, .active)
+            .transaction { $0.disablesAnimations = true }
+        let view = HostedView(shell, width: 1100, height: 800)
+        defer { view.close() }
+        try await view.wait(for: "Home") { view.views(OrbitSurface.self).first?.scene != nil }
+        // The title bar schedules a resize when the window attaches.
+        view.host.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        view.window.displayIfNeeded()
+        let graph = try #require(view.views(OrbitSurface.self).first)
+        let id = "widget-enlarge-tasks"
+        for (step, label) in ["Enlarge Tasks", "Close enlarged Tasks", "Enlarge Tasks"].enumerated() {
+            func button() -> HostedWidgetElement? {
+                view.widgetElements().first { $0.id == id && $0.label == label && $0.isEnabled }
+            }
+            try await view.wait(for: label) { button()?.frame?.isEmpty == false }
+            let control = try #require(button())
+            let rect = try #require(control.frame)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            // A center below the graph would miss the overlapping hit regions.
+            let frame = view.window.convertToScreen(graph.convert(graph.bounds, to: nil))
+            #expect(frame.contains(center))
+            let hit = view.host.accessibilityHitTest(center) as AnyObject?
+            let windowHit = view.window.accessibilityHitTest(center) as AnyObject?
+            #expect(hit?.accessibilityIdentifier?() == id, "\(zoom)% \(label)")
+            #expect(windowHit?.accessibilityIdentifier?() == id, "\(zoom)% \(label)")
+            if label == "Enlarge Tasks" {
+                let middle = CGPoint(x: frame.midX, y: frame.midY)
+                let graphHit = view.host.accessibilityHitTest(middle) as AnyObject?
+                let target = graphHit?.accessibilityIdentifier?() ?? ""
+                #expect(target == "orbit-graph" || target.hasPrefix("orbit-node-"))
+            }
+            if step < 2 { try control.press() }
+        }
+    }
+
     @Test func compactWidgetMenuOpensAndReturnsToTheChooser() async throws {
         let name = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))

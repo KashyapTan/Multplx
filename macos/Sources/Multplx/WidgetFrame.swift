@@ -103,6 +103,9 @@ struct WidgetFrame<Content: View>: View {
         .overlay { resizeHandles }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit." + kind.rawValue)
+        // AppKit otherwise hits the native graph behind an overlapping card.
+        // Prioritize only this frame so exposed graph nodes remain reachable.
+        .accessibilitySortPriority(1)
         .transformAnchorPreference(key: WidgetBoardAnchors.self, value: .bounds) { anchors, bounds in
             // Preserve the content anchor published inside the native frame.
             if preview != nil { anchors.append(.preview(slot.id, bounds)) }
