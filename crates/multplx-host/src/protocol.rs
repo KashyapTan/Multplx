@@ -213,6 +213,11 @@ pub enum Command {
         image_id: String,
         offset: u64,
     },
+    ReadSentAttachment {
+        target: Target,
+        message_id: String,
+        attachment_id: String,
+    },
     SaveChatImage {
         target: Target,
         image_id: String,
@@ -842,6 +847,7 @@ impl Command {
             | Self::Retire { target }
             | Self::Cancel { target }
             | Self::ReadChatImage { target, .. }
+            | Self::ReadSentAttachment { target, .. }
             | Self::SaveChatImage { target, .. }
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
@@ -968,6 +974,13 @@ pub enum Reply {
         id: String,
         changes: Box<crate::projects::changes::Changes>,
     },
+    SentAttachment {
+        id: String,
+        message_id: String,
+        attachment_id: String,
+        mime: String,
+        data: String,
+    },
     ChatImage {
         id: String,
         image_id: String,
@@ -999,6 +1012,7 @@ impl std::fmt::Debug for Reply {
             Self::Receipt { .. } => "Receipt",
             Self::Error { .. } => "Error",
             Self::ChatImage { .. } => "ChatImage",
+            Self::SentAttachment { .. } => "SentAttachment",
             Self::Artifact { .. } => "Artifact",
             Self::Changes { .. } => "Changes",
         })
@@ -1903,6 +1917,14 @@ impl Request {
                 if !crate::media::valid_id(image_id) {
                     return Err("Invalid chat image reference.".into());
                 }
+            }
+            Command::ReadSentAttachment {
+                message_id,
+                attachment_id,
+                ..
+            } => {
+                identifier(message_id)?;
+                identifier(attachment_id)?;
             }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,

@@ -6,6 +6,7 @@ struct ChatMessage: Identifiable, Equatable {
     let role: Role
     var text: String
     var attachments: [ChatAttachment] = []
+    var sentFileTarget: NativeTarget?
     var chatReferences: [ChatReference] = []
     var images: [ChatImageItem] = []
     var model: String?
@@ -112,7 +113,9 @@ enum ChatTranscript {
                 if steer == nil { group = message.id }
                 let inspection = steer == .unconfirmed ? deliveries.first { $0.id == message.id } : nil
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
-                                        attachments: attachments, chatReferences: agent.references(for: message.id),
+                                        attachments: attachments,
+                                        sentFileTarget: message.canPreviewFiles(in: agent) ? agent.target : nil,
+                                        chatReferences: agent.references(for: message.id),
                                         model: message.recordedModel,
                                         timestamp: message.recordedDate, status: message.status,
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },

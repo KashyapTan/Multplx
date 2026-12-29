@@ -78,6 +78,48 @@ impl Chat {
     }
 }
 
+impl State {
+    /// Only a completed direct composer row in the current assignment can
+    /// authorize a preview. A pinned ID alone can also belong to an old edit.
+    pub(super) fn sent_attachment(
+        &self,
+        target: &Target,
+        message: &str,
+        handle: &str,
+    ) -> Result<crate::attachments::SentFile, String> {
+        const UNAVAILABLE: &str = "This file is unavailable in the current conversation.";
+        self.check(target).map_err(|_| UNAVAILABLE)?;
+        let chat = &self.chats[&target.conversation_id];
+        if !self.in_selected_session(&target.conversation_id)
+            || target.is_side_chat()
+            || chat.bound_account(self).is_err()
+            || chat.pending_handoff.is_some()
+            || !chat.queue.accepted_send(message)
+            || chat.routed.contains(message)
+            || chat.submission_state(message) != Some(SubmissionState::Settled)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        // Do not reach behind an account handoff or a reopened assignment.
+        let mut matches = chat
+            .side_rows(&self.tree)
+            .map_err(|_| UNAVAILABLE)?
+            .iter()
+            .filter(|row| row.id == message);
+        let row = matches.next().ok_or(UNAVAILABLE)?;
+        if matches.next().is_some()
+            || row.role != "user"
+            || row.status != "completed"
+            || !row.attachments.iter().any(|id| id == handle)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        self.attachments
+            .sent_file(target, handle)
+            .map_err(|_| UNAVAILABLE.into())
+    }
+}
+
 impl Host {
     /// Even when the Send never arrived, its negative receipt closes every
     /// staged file slot. A competing positive receipt conflicts at lookup.

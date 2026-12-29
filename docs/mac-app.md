@@ -555,6 +555,15 @@ Decline requests for secrets and use the service's own login instead.
 Saving an answer, sending it and receiving acknowledgement happen separately.
 If delivery is uncertain, choose **Check delivery** before responding again.
 
+### Preview a sent attachment
+
+Expand your completed message in its original conversation and click **File** or a numbered file.
+Files follow the order in which you sent them.
+The preview shows plain text, including Markdown source, or the first frame of a PNG, JPEG, GIF or WebP image.
+It uses the saved copy and keeps links inactive.
+Previews require a live workspace and the account that owns the conversation.
+Files from earlier assignments or before a handoff may no longer be available.
+
 ### Open a local file
 
 Click a local file link in Chat to read it in a viewer that fills the window.

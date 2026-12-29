@@ -234,7 +234,7 @@ impl State {
 }
 
 impl Chat {
-    fn bound_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
+    pub(super) fn bound_account<'a>(&self, state: &'a State) -> Result<&'a Account, &'static str> {
         let current = state
             .verified_account(&self.agent.provider)
             .ok_or(CONNECT)?;

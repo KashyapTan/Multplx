@@ -37,7 +37,12 @@ private struct FilePreviewDocument: View {
         VStack(spacing: 0) {
             header
             Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            if current {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: current, initial: true) { _, valid in
+            if !valid { result = nil; close() }
         }
         .task(id: retry) {
             result = nil
@@ -49,11 +54,16 @@ private struct FilePreviewDocument: View {
             }
             guard !Task.isCancelled else { return }
             let loaded = await FilePreviewLoader.load(request, store: store)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current else { return }
             source = request.line != nil
             htmlFailed = false
             result = loaded
         }
+    }
+
+    private var current: Bool {
+        guard let item = request.sent else { return true }
+        return store.canRead(item)
     }
 
     private var header: some View {
@@ -89,7 +99,7 @@ private struct FilePreviewDocument: View {
             }
             AstraIconButton("Close preview", icon: "x", size: 18, help: "Close preview (Esc)", action: close)
                 .frame(width: 36, height: 32)
-                .accessibilityIdentifier(request.attachment == nil ? "file-preview-close" : "attachment-preview-close")
+                .accessibilityIdentifier(request.attachment == nil && request.sent == nil ? "file-preview-close" : "attachment-preview-close")
         }
         .padding(.leading, back == nil ? 20 : 10)
         .padding(.trailing, 10)
@@ -117,7 +127,7 @@ private struct FilePreviewDocument: View {
 
     private var retryAction: (() -> Void)? {
         switch request.source {
-        case .invalid, .relative, .inline: return nil
+        case .invalid, .relative, .inline, .sent: return nil
         case .attachment(let file) where file.url == nil: return nil
         default: return { retry += 1 }
         }
@@ -183,15 +193,18 @@ private struct FilePreviewDocument: View {
                             .frame(maxWidth: .infinity)
                             .background(AstraStyle.rail)
                     }
-                    FilePreviewText(text: request.inlineSource ?? text, line: request.line, prose: isProse)
+                    FilePreviewText(text: request.inlineSource ?? text, line: request.line, prose: isProse,
+                                    selectable: request.sent == nil)
                         .frame(maxWidth: isProse ? 824 : .infinity)
                 }
             }
         case .image(let image):
             FilePreviewImage(image: image, name: request.displayName,
-                             attachment: request.attachment != nil, close: close)
+                             attachment: request.attachment != nil || request.sent != nil, close: close)
         case .pdf(let data):
             FilePreviewPDF(data: data)
+        case .failure(.unsupported) where request.sent != nil:
+            FilePreviewError(title: "Unsupported format", detail: "Sent files support plain text and common images.")
         case .failure(let failure):
             FilePreviewError(title: failure.title, detail: failure.localizedDescription, retry: retryAction)
         case nil:

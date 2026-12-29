@@ -7,6 +7,7 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
     enum Source: Equatable, Sendable {
         case artifact(PortfolioArtifact)
         case attachment(ChatAttachment)
+        case sent(SentAttachment, name: String)
         case inline(name: String, html: String, source: String?)
         case route(String)
         case file(String)
@@ -27,6 +28,7 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
         switch source {
         case .artifact(let file): hasher.combine(file)
         case .attachment(let file): hasher.combine(file.id)
+        case .sent(let item, let name): hasher.combine(item); hasher.combine(name)
         case .inline(let name, let html, let source):
             hasher.combine(name)
             hasher.combine(html)
@@ -43,6 +45,11 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
 
     var attachment: ChatAttachment? {
         if case .attachment(let file) = source { return file }
+        return nil
+    }
+
+    var sent: SentAttachment? {
+        if case .sent(let item, _) = source { return item }
         return nil
     }
 
@@ -64,6 +71,7 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
         switch source {
         case .artifact(let file): file.displayTitle
         case .attachment(let file): WorkspaceLocation.pathLabel(file.name)
+        case .sent(_, let name): name
         case .inline(let name, _, _): WorkspaceLocation.pathLabel(name)
         case .file(let path), .relative(let path): WorkspaceLocation.pathLabel(path)
         case .route(let route): WorkspaceLocation.pathLabel(route.removingPercentEncoding ?? route)
@@ -106,6 +114,7 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
 
     init(artifact: PortfolioArtifact) { self.init(.artifact(artifact)) }
     init(attachment: ChatAttachment) { self.init(.attachment(attachment)) }
+    init(sent: SentAttachment, name: String) { self.init(.sent(sent, name: name)) }
 
     /// A host-verified checkout can live outside the registered project.
     /// A plain baseDirectory by itself grants no additional access.

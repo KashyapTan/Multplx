@@ -82,6 +82,15 @@ private struct PortfolioInput: Equatable {
         self.host?.addObserver { [weak self] current in self?.apply(current) }
     }
 
+    func canRead(_ item: SentAttachment) -> Bool {
+        hasLiveProjection && host?.canRead(item) == true
+    }
+
+    func preview(_ item: SentAttachment) async -> FilePreviewResult {
+        guard let host, canRead(item) else { return .failure(.unavailable) }
+        return await host.preview(item)
+    }
+
     private func apply(_ current: NativeHostSnapshot) {
         guard let host else { return }
         let input = PortfolioInput(current)

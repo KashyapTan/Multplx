@@ -243,7 +243,8 @@ struct ChatMessageView<Actions: View>: View {
                 .help(expanded ? "Collapse prompt" : "Show full prompt")
             }
             if !message.chatReferences.isEmpty || (expanded && !message.attachments.isEmpty) {
-                AttachmentRow(attachments: expanded ? message.attachments : [], chats: message.chatReferences)
+                AttachmentRow(attachments: expanded ? message.attachments : [], chats: message.chatReferences,
+                              sentRow: message.sentFileTarget.map { ($0, message.id) })
             }
             if message.needsRecovery {
                 ViewThatFits(in: .horizontal) {

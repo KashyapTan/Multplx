@@ -200,9 +200,10 @@ impl Settings {
 pub(super) fn background(command: &Command, main: bool) -> bool {
     use SettingsAction::*;
     match command {
-        Command::ReadWork { .. } | Command::ReadChanges { .. } | Command::ReadChatImage { .. } => {
-            true
-        }
+        Command::ReadWork { .. }
+        | Command::ReadChanges { .. }
+        | Command::ReadChatImage { .. }
+        | Command::ReadSentAttachment { .. } => true,
         Command::Settings { action, .. } if main && action.is_read() => !matches!(
             action,
             PersonalInstructions { .. }
@@ -237,7 +238,7 @@ impl ReadClass {
         use SettingsAction::*;
         match command {
             Command::ReadChanges { .. } => Self::Git,
-            Command::ReadChatImage { .. } => Self::Image,
+            Command::ReadChatImage { .. } | Command::ReadSentAttachment { .. } => Self::Image,
             Command::Settings { action, .. } => match action {
                 DetectProvider { .. } => Self::Detect,
                 LibraryList { .. } | LibraryScan { .. } | NativePage { .. } => Self::Catalog,
@@ -389,6 +390,19 @@ impl Host {
                         changes: Box::new(changes),
                     })
                 })
+            }
+            Command::ReadSentAttachment {
+                target,
+                message_id,
+                attachment_id,
+            } => {
+                let file =
+                    self.store
+                        .state()
+                        .sent_attachment(&target, &message_id, &attachment_id)?;
+                let home = self.home.clone();
+                let id = req.id.clone();
+                Box::new(move || file.read(&home, id, message_id))
             }
             Command::ReadChatImage {
                 target,
@@ -604,6 +618,16 @@ impl Host {
                         "stale_target",
                         "The connection changed. Refresh device usage.".into(),
                     ));
+                }
+                if let Reply::SentAttachment {
+                    message_id,
+                    attachment_id,
+                    ..
+                } = &reply
+                {
+                    self.store
+                        .state()
+                        .sent_attachment(&target, message_id, attachment_id)?;
                 }
                 if let Reply::ChatImage {
                     image_id, sha256, ..

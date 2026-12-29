@@ -938,6 +938,7 @@ struct AttachmentRow: View {
     var onRemove: ((ChatAttachment) -> Void)? = nil
     var chats: [ChatReference] = []
     var onRemoveChat: ((ChatReference) -> Void)? = nil
+    var sentRow: (target: NativeTarget, id: String)?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1006,8 +1007,9 @@ struct AttachmentRow: View {
                 } else if attachment.isSkill {
                     skillChip(attachment)
                 } else {
+                    let sent = sentRow.flatMap { SentAttachment(target: $0.target, messageID: $0.id, file: attachment) }
                     AttachmentChip(attachment: attachment, chip: AttachmentChipLabel(attachments, at: index),
-                                   onRemove: onRemove)
+                                   sent: sent, onRemove: onRemove)
                         .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
                 }
             }
@@ -1047,9 +1049,10 @@ struct AttachmentChipLabel {
 private struct AttachmentChip: View {
     let attachment: ChatAttachment
     let chip: AttachmentChipLabel
+    let sent: SentAttachment?
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
     let onRemove: ((ChatAttachment) -> Void)?
     @State private var preview: CGImage?
-    @State private var unavailable = false
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     var body: some View {
@@ -1080,25 +1083,28 @@ private struct AttachmentChip: View {
         }
     }
 
-    private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-        Button {
-            // A saved handle is opaque. Explain it in place so the
-            // replay editor and its unsent text remain on screen.
-            if attachment.url == nil {
-                unavailable = true
-            } else {
-                previews?.open(FilePreviewRequest(attachment: attachment))
-            }
-        } label: { label() }
-        .buttonStyle(.plain)
-        .astraSelection(false)
-        .disabled(attachment.url != nil && previews == nil)
-        .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
-            Text(FilePreviewFailure.attachment.localizedDescription)
-                .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
+    @ViewBuilder private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if attachment.url != nil || (sent != nil && host?.canRead(sent) == true && previews != nil) {
+            let action = sent == nil ? chip.action : "Preview \(chip.name)"
+            Button {
+                if let sent {
+                    guard host?.canRead(sent) == true else { return }
+                    previews?.open(FilePreviewRequest(sent: sent, name: chip.name))
+                } else {
+                    previews?.open(FilePreviewRequest(attachment: attachment))
+                }
+            } label: { label() }
+            .buttonStyle(.plain)
+            .astraSelection(false)
+            .disabled(previews == nil)
+            .help(Text(verbatim: action))
+            .accessibilityLabel(Text(verbatim: action))
+        } else {
+            label()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: chip.action))
+                .help(Text(verbatim: chip.action))
         }
-        .help(Text(verbatim: chip.action))
-        .accessibilityLabel(Text(verbatim: chip.action))
     }
 
     private var contents: some View {

@@ -884,3 +884,176 @@ fn saved_interruption_follow_up_is_bound_to_the_original_session_and_assignment(
         );
     }
 }
+
+fn sent_file_fixture(temp: &TempDir, bytes: &[u8]) -> (Host, Target, String) {
+    let (mut host, target) = open(temp);
+    let path = stage(&host);
+    fs::write(&path, bytes).unwrap();
+    let file = register(&mut host, &target, &path, "register");
+    handle(&mut host, FIRST, send(&target, vec![file.clone()]));
+    fs::remove_file(path).unwrap();
+    let mut state = host.store.state().clone();
+    state.providers.insert(
+        "codex".into(),
+        setup::Account {
+            identity: "fixture".into(),
+            digest: "verified".into(),
+            ..Default::default()
+        },
+    );
+    state.chat(&target).unwrap().account = Some("fixture".into());
+    assert!(state.sent_attachment(&target, FIRST, &file).is_err());
+    let chat = state.chat(&target).unwrap();
+    let Some(QueueEffect::Start { turn_id, message }) = chat.queue.release().unwrap() else {
+        panic!()
+    };
+    chat.agent
+        .messages
+        .push(chat.submission_row(&message, "completed", Some(now())));
+    chat.queue
+        .observe(
+            &turn_id,
+            TurnEvent::Verified {
+                provider_turn_id: "turn".into(),
+                outcome: Outcome::Completed,
+            },
+        )
+        .unwrap();
+    host.store.commit(state).unwrap();
+    (host, target, file)
+}
+
+fn preview(host: &mut Host, target: &Target, handle_id: &str, switch_account: bool) -> Reply {
+    let reply = handle(
+        host,
+        "read",
+        Command::ReadSentAttachment {
+            target: target.clone(),
+            message_id: FIRST.into(),
+            attachment_id: handle_id.into(),
+        },
+    );
+    assert!(matches!(reply, Reply::Receipt {status,..} if status=="pending"));
+    let Update::Inspection(id, mcp, result) =
+        host.inbox.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("missing read")
+    };
+    if switch_account {
+        let mut state = host.store.state().clone();
+        state.providers.get_mut("codex").unwrap().identity = "other".into();
+        host.store.commit(state).unwrap();
+    }
+    host.finish_inspection(id, mcp, result)
+        .map_err(|e| e.1)
+        .unwrap();
+    host.results.pop().unwrap()
+}
+
+#[test]
+fn sent_attachment_is_a_bounded_read_without_a_path_name_or_receipt() {
+    for (bytes, expected) in [
+        (vec![b'x'; 512 * 1024], "text/plain"),
+        (b"\x89PNG\r\n\x1a\n".to_vec(), "image/png"),
+        (vec![0, 1], "application/octet-stream"),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let (mut host, target, file) = sent_file_fixture(&temp, &bytes);
+        let cursor = host.store.cursor();
+        let reply = preview(&mut host, &target, &file, false);
+        assert_eq!(host.store.cursor(), cursor);
+        assert_eq!(format!("{reply:?}"), "SentAttachment");
+        let wire = String::from_utf8(Frame::new(reply.clone()).encode().unwrap()).unwrap();
+        assert!(!wire.contains("example.txt") && !wire.contains("Attachments/"));
+        let Reply::SentAttachment {
+            data,
+            mime,
+            message_id,
+            attachment_id,
+            ..
+        } = reply
+        else {
+            panic!()
+        };
+        assert_eq!(mime, expected);
+        assert_eq!(message_id, FIRST);
+        assert_eq!(attachment_id, file);
+        if expected == "application/octet-stream" {
+            assert!(data.is_empty());
+        } else {
+            assert_eq!(data, crate::attachments::base64(&bytes));
+        }
+    }
+}
+
+#[test]
+fn sent_attachment_denies_unrelated_or_stale_rows_and_rechecks_after_read() {
+    let temp = TempDir::new().unwrap();
+    let (mut host, target, file) = sent_file_fixture(&temp, b"private");
+    let mut state = host.store.state().clone();
+    assert!(state.sent_attachment(&target, RETRY, &file).is_err());
+    assert!(
+        state
+            .sent_attachment(&target, FIRST, "skill_example")
+            .is_err()
+    );
+    assert!(
+        state
+            .sent_attachment(
+                &Target {
+                    generation: 2,
+                    ..target.clone()
+                },
+                FIRST,
+                &file
+            )
+            .is_err()
+    );
+    for variant in 0..8 {
+        let mut altered = state.clone();
+        let chat = altered.chat(&target).unwrap();
+        match variant {
+            0 => altered.selected_session = Some("another".into()),
+            1 => chat.account = None,
+            2 => chat.agent.messages[0].role = "assistant".into(),
+            3 => chat.agent.messages[0].status = "uncertain".into(),
+            4 => {
+                chat.routed.insert(FIRST.into());
+            }
+            5 => chat.agent.messages[0].attachments.clear(),
+            6 => chat.agent.messages.push(chat.agent.messages[0].clone()),
+            _ => altered.providers.clear(),
+        }
+        assert!(altered.sent_attachment(&target, FIRST, &file).is_err());
+    }
+    let other = state
+        .attachments
+        .add(&host.home, &target, "unsent", &stage(&host))
+        .unwrap();
+    state.chat(&target).unwrap().agent.messages[0]
+        .attachments
+        .push(other.clone());
+    assert!(state.sent_attachment(&target, FIRST, &other).is_err());
+    assert!(matches!(
+        preview(&mut host, &target, &file, true),
+        Reply::Error { .. }
+    ));
+}
+
+#[test]
+fn sent_attachment_rejects_replaced_bytes_even_at_the_same_size() {
+    let temp = TempDir::new().unwrap();
+    let (mut host, target, file) = sent_file_fixture(&temp, b"private");
+    let path = host.home.join("artifacts/attachments").join(&file);
+    fs::write(&path, b"altered").unwrap();
+    assert!(matches!(
+        preview(&mut host, &target, &file, false),
+        Reply::Error { .. }
+    ));
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(stage(&host), path).unwrap();
+    assert!(matches!(
+        preview(&mut host, &target, &file, false),
+        Reply::Error { .. }
+    ));
+}
