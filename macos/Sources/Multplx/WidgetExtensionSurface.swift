@@ -462,9 +462,10 @@ private final class WidgetBrowser: WKWebView {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard webView === browser, action.sourceFrame.isMainFrame,
-              action.navigationType == .other, !action.shouldPerformDownload,
-              loads.allow(action.request, main: action.targetFrame?.isMainFrame) else { return .cancel }
+        guard webView === browser, let shell, action.navigationType == .other, !action.shouldPerformDownload,
+              loads.allow(action.request, main: action.targetFrame?.isMainFrame,
+                          sourceIsMain: action.sourceFrame.isMainFrame, loadingShell: loaded ? nil : shell)
+        else { return .cancel }
         return .allow
     }
 

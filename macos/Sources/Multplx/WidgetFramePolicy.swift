@@ -70,9 +70,16 @@ struct WidgetFrameLoads {
         responses[url] = nil
     }
 
-    mutating func allow(_ request: URLRequest, main: Bool?) -> Bool {
+    mutating func allow(_ request: URLRequest, main: Bool?, sourceIsMain: Bool, loadingShell: URL?) -> Bool {
         guard request.httpMethod == "GET", let url = request.url, let document = documents[url],
               main == document.main else { return false }
+        if let loadingShell {
+            // WebKit can report a non-main source for the initial native load.
+            // No frame exists yet that can authorize a child navigation.
+            guard document.main, url == loadingShell else { return false }
+        } else {
+            guard !document.main, sourceIsMain else { return false }
+        }
         return approved.insert(url).inserted
     }
 
