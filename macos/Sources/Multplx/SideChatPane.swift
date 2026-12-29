@@ -32,6 +32,9 @@ struct SideChatPane: View {
                 let current = workspace.canOpenSideChat(for: scope)
                 header(source, history: history, local: local, selected: selected, active: active)
                 Divider()
+                if current, active != nil || draft != nil {
+                    WidgetChatPanel(workspace: workspace).id(selected)
+                }
                 if let active {
                     SideConversation(controller: workspace.chat, source: source, parent: scope.target,
                                      agent: active, questions: workspace.chat.questions(for: active),

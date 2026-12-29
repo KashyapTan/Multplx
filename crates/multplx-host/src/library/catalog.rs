@@ -285,6 +285,52 @@ pub(crate) fn approved_for_conversation(
     Ok(result)
 }
 
+/// A widget has its own native grant. Never impersonate a provider or use
+/// a project, conversation, local program or ordinary agent server as Jira.
+/// The dedicated name and exact one-tool allowlist are both required.
+pub(crate) fn widget_jira(root: &Path) -> LibraryResult<(String, String, Server)> {
+    let catalog = disk::load(root)?;
+    let mut matches = catalog
+        .saved
+        .iter()
+        .filter(|(_, r)| r.copy.name == "widget-jira" && r.enabled && r.copy.kind == "mcp");
+    let (id, record) = matches.next().ok_or(INVALID)?;
+    if matches.next().is_some()
+        || record.project.is_some()
+        || record.conversation_id.is_some()
+        || record.copy.disabled
+        || record.copy.blocked.is_some()
+        || record.copy.manual
+        || record.copy.native_conflict(root)
+    {
+        return Err(INVALID.into());
+    }
+    let mut live = fresh(&catalog, root, None, None, &[&record.copy])?
+        .remove(&record.copy.approval_digest()?)
+        .ok_or(STALE)?;
+    envfile::bind(record, &mut live)?;
+    let Some(Payload::Mcp(server)) = live.payload else {
+        return Err(INVALID.into());
+    };
+    let Server::Http {
+        allow: Some(tools),
+        deny,
+        options,
+        ..
+    } = &server
+    else {
+        return Err(INVALID.into());
+    };
+    if tools != &["jira_search"]
+        || deny.iter().any(|tool| tool == "jira_search")
+        || options.approvals.requirement("jira_search").is_some()
+    {
+        return Err(INVALID.into());
+    }
+    mcp::auth_ready(root, id, &record.revision, &server)?;
+    Ok((id.clone(), record.revision.clone(), server))
+}
+
 pub(crate) fn auth_scope(
     root: &Path,
     id: &str,

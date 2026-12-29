@@ -15,8 +15,42 @@ private struct XPCReply: @unchecked Sendable {
     let send: (Data?) -> Void
 }
 
+// Every authenticated XPC connection owns a separate render scope. An app
+// can request release of its own scope without a current chat projection.
+struct WidgetViewerScope: Sendable {
+    let id = UUID()
+
+    func bind(_ data: Data, operation: String?) throws -> Data? {
+        guard operation == "settings" || operation == "release_widget_viewer"
+                || operation == "release_widget_mount" else { return nil }
+        guard var frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              frame["op"] as? String == operation else { throw BridgeFailure.invalid }
+        if operation == "release_widget_mount" {
+            guard Set(frame.keys) == ["v", "id", "op", "token"],
+                  frame["token"] is String else { throw BridgeFailure.invalid }
+            frame["viewer"] = id.uuidString
+        } else if operation == "release_widget_viewer" {
+            guard Set(frame.keys) == ["v", "id", "op"] else { throw BridgeFailure.invalid }
+            frame["viewer"] = id.uuidString
+        } else {
+            guard var action = frame["action"] as? [String: Any],
+                  action["kind"] as? String == "widgets" else { return nil }
+            guard action["viewer"] == nil else { throw BridgeFailure.invalid }
+            action["viewer"] = id.uuidString
+            frame["action"] = action
+        }
+        return try JSONSerialization.data(withJSONObject: frame, options: [.withoutEscapingSlashes])
+    }
+}
+
 final class Viewer: NSObject, HostRPC, @unchecked Sendable {
     private let lock = NSLock()
+    // Relay events can take lock during synchronous admission. Keep the
+    // order of admission and disconnect independent of that event lock.
+    private let widgetOrder = NSLock()
+    private let scope = WidgetViewerScope()
+    private var usedWidgets = false
+    private var detached = false
     private let relay: HostRelay
     private let fingerprint: String
     private weak var connection: NSXPCConnection?
@@ -33,6 +67,7 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
 
     func identify(_ fingerprint: String, reply: @escaping (Bool) -> Void) {
         reply(lock.withLock {
+            guard !detached else { return false }
             greeted = false
             identified = self.fingerprint == fingerprint
             return identified
@@ -44,6 +79,15 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
               lock.withLock({ identified && (greeted || frame.op == "hello") })
         else { return reply(nil) }
         let responder = XPCReply(send: reply)
+        do {
+            if let scoped = try scope.bind(request, operation: frame.op) {
+                return widgetOrder.withLock {
+                    guard lock.withLock({ !detached }) else { return reply(nil) }
+                    usedWidgets = true
+                    relay.exchange(scoped) { responder.send($0) }
+                }
+            }
+        } catch { return reply(nil) }
         relay.exchange(request) { [weak self] data in
             if let self, let data, frame.op == "hello" || frame.isShutdown,
                let response = try? Wire.decode(data, request: false) {
@@ -56,6 +100,24 @@ final class Viewer: NSObject, HostRPC, @unchecked Sendable {
                 }
             }
             responder.send(data)
+        }
+    }
+
+    func detach(_ completed: @escaping @Sendable () -> Void) {
+        widgetOrder.withLock {
+            guard lock.withLock({
+                guard !detached else { return false }
+                detached = true
+                identified = false
+                greeted = false
+                latest = nil
+                return true
+            }) else { return }
+            if usedWidgets {
+                relay.releaseWidgets(scope.id, completed: completed)
+            } else {
+                completed()
+            }
         }
     }
 
@@ -126,8 +188,12 @@ final class ServiceListener: NSObject, NSXPCListenerDelegate {
         connection.exportedInterface = NSXPCInterface(with: HostRPC.self)
         connection.exportedObject = viewer
         connection.remoteObjectInterface = NSXPCInterface(with: ViewerRPC.self)
-        connection.invalidationHandler = { [viewers] in
-            viewers.lock.withLock { viewers.all[key] = nil }
+        connection.invalidationHandler = { [viewers, viewer] in
+            // Hold this viewer's admission until the host has processed its
+            // cleanup or exited. There can be at most eight such requests.
+            viewer.detach {
+                viewers.lock.withLock { viewers.all[key] = nil }
+            }
         }
         connection.interruptionHandler = { [weak viewer] in viewer?.invalidate() }
         connection.resume()

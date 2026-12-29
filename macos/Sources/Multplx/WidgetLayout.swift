@@ -93,7 +93,10 @@ struct WidgetItem: Identifiable, Codable, Equatable {
 struct WidgetLayout: Equatable {
     private(set) var items = WidgetKind.allCases.map(WidgetItem.init)
 
-    init(data: Data = Data(), legacy: Data = Data()) {
+    var custom = WidgetExtensionLayout()
+
+    init(data: Data = Data(), legacy: Data = Data(), custom: Data = Data()) {
+        self.custom = (try? JSONDecoder().decode(WidgetExtensionLayout.self, from: custom)) ?? .init()
         guard let saved = try? JSONDecoder().decode([WidgetItem].self, from: data),
               Set(saved.map(\.id)).count == saved.count, !saved.isEmpty else {
             self[.tasks].placement = .restore(legacy)
@@ -125,6 +128,7 @@ struct WidgetLayout: Equatable {
         item.placement = placement
         // The last manual placement takes priority in collision resolution.
         items.insert(item, at: 0)
+        if !custom.positions.isEmpty { custom.prioritize(.native(id)) }
     }
 
     mutating func resetPositions() {
@@ -142,20 +146,29 @@ struct WidgetLayout: Equatable {
     private let id: String
     @AppStorage private var stored: Data
     @AppStorage private var legacy: Data
+    @AppStorage private var custom: Data
 
     init(_ workspace: Workspace) {
         self.workspace = workspace
         id = workspace.host.snapshot?.homeID ?? "preview"
+        _custom = AppStorage(wrappedValue: Data(), Self.extensionKey(id))
         _stored = AppStorage(wrappedValue: Data(), Self.key(id))
         _legacy = AppStorage(wrappedValue: Data(), "orbit.tasks.layout." + id)
     }
 
     static func key(_ homeID: String) -> String { "orbit.widgets.v1." + homeID }
 
+    static func extensionKey(_ homeID: String) -> String { "orbit.widget-extensions.v1." + homeID }
+
     var wrappedValue: WidgetLayout {
-        get { WidgetLayout(data: stored, legacy: legacy) }
+        get { WidgetLayout(data: stored, legacy: legacy, custom: custom) }
         nonmutating set {
-            guard let encoded = newValue.data else { return }
+            guard (workspace.host.snapshot?.homeID ?? "preview") == id else { return }
+            let previous = wrappedValue
+            if previous.custom != newValue.custom, let encoded = try? JSONEncoder().encode(newValue.custom) {
+                custom = encoded
+            }
+            guard previous.items != newValue.items, let encoded = newValue.data else { return }
             stored = encoded
             workspace.updateWidgets(in: id, layout: newValue)
             // Keep the single-tile fallback current for earlier versions.

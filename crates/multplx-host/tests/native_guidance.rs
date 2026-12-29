@@ -52,7 +52,7 @@ fn inspected_files(path: &Path) -> usize {
 #[test]
 fn private_payload_is_data_only_with_valid_workflows() {
     let root = Path::new(RUNTIME);
-    assert_eq!(inspected_files(root), 8);
+    assert_eq!(inspected_files(root), 9);
     for name in ["new-feature", "upstream-sync"] {
         let file = root.join("workflows").join(format!("{name}.workflow.md"));
         let definition = workflow::parse(&file).unwrap();
@@ -111,7 +111,7 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
     let root = Path::new(RUNTIME).canonicalize().unwrap();
     let catalog = Catalog::private(&root, home.path(), &[], &[]).unwrap();
     assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
-    assert_eq!(catalog.skills.len(), 5);
+    assert_eq!(catalog.skills.len(), 6);
     for role in [
         "orchestrator",
         "coordinator",
@@ -185,6 +185,7 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             .find(|t| t["name"] == "mx_application")
             .unwrap();
         for (action, op) in [
+            ("inspect", "widget_guide"),
             ("inspect", "read_chat_reference"),
             ("inspect", "list_peers"),
             ("invoke", "send_peer"),
@@ -309,6 +310,7 @@ fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
         }
         let startup = tools::instructions(&snapshot, &actor, "Current Inbox").unwrap();
         assert!(startup.contains("have no parent"));
+        assert!(startup.contains("multplx-extension") && startup.contains("widget_guide"));
         assert!(startup.contains("Normally do the work yourself"));
         assert!(startup.contains("Delegate only when useful or requested"));
         assert!(startup.contains("Never send automatic reports"));

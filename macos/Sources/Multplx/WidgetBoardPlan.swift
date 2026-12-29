@@ -1,12 +1,26 @@
 import SwiftUI
 
+protocol WidgetPlannable: Identifiable {
+    var placement: TaskTilePlacement { get }
+    var collapsed: Bool { get }
+    var visible: Bool { get }
+    var needsWebFrame: Bool { get }
+}
+
+extension WidgetItem: WidgetPlannable {
+    var needsWebFrame: Bool { false }
+}
+
+typealias WidgetBoardPlan = BoardPlan<WidgetItem>
+typealias MixedWidgetPlan = BoardPlan<WidgetBoardEntry>
+
 /// Preferred positions never change just because another widget is visible or
 /// the window got smaller. Resolve each side independently of the other.
-struct WidgetBoardPlan {
+struct BoardPlan<Item: WidgetPlannable> {
     struct Slot: Identifiable {
-        let item: WidgetItem
+        let item: Item
         var placement: TaskTilePlacement
-        var id: WidgetKind { item.id }
+        var id: Item.ID { item.id }
     }
 
     let slots: [Slot]
@@ -21,32 +35,75 @@ struct WidgetBoardPlan {
                                  width: max(96, size.width - 2 * inset), height: max(72, size.height - 2 * bottom))
     }
 
-    func including(_ expanded: WidgetKind?, items: [WidgetItem]) -> [Slot] {
+    func including(_ expanded: Item.ID?, items: [Item]) -> [Slot] {
         guard let expanded, !slots.contains(where: { $0.id == expanded }),
               let item = items.first(where: { $0.id == expanded && $0.visible }) else { return slots }
         return slots + [Slot(item: item, placement: area.fitted(item.placement))]
     }
 
-    static func requiresPaging(items: [WidgetItem], area: TaskTileArea) -> Bool {
-        let capacity = max(1, Int((area.size.height - 16) / 80))
-        return [false, true].contains { right in
-            items.filter { $0.visible && $0.placement.right == right }.count > capacity
-        }
+    private static func capacity(in area: TaskTileArea) -> Int {
+        max(1, Int((area.size.height - 16) / 80))
     }
 
-    init(area: TaskTileArea, items: [WidgetItem], page requested: Int) {
+    static func requiresPaging(items: [Item], area: TaskTileArea) -> Bool {
+        let capacity = capacity(in: area)
+        var left = 0, right = 0, web = 0
+        for item in items where item.visible {
+            if item.placement.right { right += 1 } else { left += 1 }
+            if item.needsWebFrame { web += 1 }
+            if max(left, right) > capacity || web > WidgetExtensionSurface.maximumFrames { return true }
+        }
+        return false
+    }
+
+    /// Reserve a fair share on each side and lend unused frames to the other.
+    /// Only live web content uses this budget. Keep native and folded cards in
+    /// the available space, even when earlier web cards spill to the next page.
+    private static func pages(_ lane: [Item], capacity: Int, webLimit: Int) -> [[Item]] {
+        if capacity <= webLimit {
+            return stride(from: 0, to: lane.count, by: capacity).map {
+                Array(lane.dropFirst($0).prefix(capacity))
+            }
+        }
+        var remaining = lane
+        var pages: [[Item]] = []
+        while !remaining.isEmpty {
+            var page: [Item] = []
+            var overflow: [Item] = []
+            var web = 0
+            for item in remaining {
+                if page.count == capacity || (item.needsWebFrame && web == webLimit) {
+                    overflow.append(item)
+                } else {
+                    page.append(item)
+                    if item.needsWebFrame { web += 1 }
+                }
+            }
+            pages.append(page)
+            remaining = overflow
+        }
+        return pages
+    }
+
+    init(area: TaskTileArea, items: [Item], page requested: Int) {
         self.area = area
-        let lanes = [false, true].map { right in items.filter { $0.visible && $0.placement.right == right } }
-        let room = area.size.height - 24
-        let capacity = max(1, Int((room + 8) / 80))
-        let pages = lanes.map { ($0.count + capacity - 1) / capacity }
-        let count = max(1, pages.max() ?? 1)
+        let capacity = Self.capacity(in: area)
+        let left = items.filter { $0.visible && !$0.placement.right }
+        let right = items.filter { $0.visible && $0.placement.right }
+        let limit = WidgetExtensionSurface.maximumFrames
+        let leftShare = min(limit / 2, capacity, left.filter(\.needsWebFrame).count)
+        let rightShare = min(limit - limit / 2, capacity, right.filter(\.needsWebFrame).count)
+        let lanes = [
+            Self.pages(left, capacity: capacity, webLimit: limit - rightShare),
+            Self.pages(right, capacity: capacity, webLimit: limit - leftShare)
+        ]
+        let count = max(1, lanes[0].count, lanes[1].count)
         let current = min(count - 1, max(0, requested))
         pageCount = count
         page = current
         slots = lanes.flatMap { lane -> [Slot] in
-            let start = (current * capacity < lane.count ? current : 0) * capacity
-            let group = lane.dropFirst(start).prefix(capacity)
+            guard !lane.isEmpty else { return [] }
+            let group = lane[current < lane.count ? current : 0]
             let proposed = group.map { item in
                 Slot(item: item, placement: area.fitted(item.placement, collapsed: item.collapsed))
             }
@@ -94,7 +151,7 @@ struct WidgetBoardPlan {
         let folded = ordered.filter { $0.item.collapsed }.count
         var flexible = CGFloat(ordered.count - folded)
         var budget = room - 36 * CGFloat(folded)
-        var heights: [WidgetKind: CGFloat] = [:]
+        var heights: [Item.ID: CGFloat] = [:]
         for slot in ordered.sorted(by: { $0.placement.height < $1.placement.height }) where !slot.item.collapsed {
             let h = min(slot.placement.height, floor(budget / flexible / 4) * 4)
             heights[slot.id] = h

@@ -1,0 +1,59 @@
+<style>
+:root {
+  --paper: #fcfbf8; --ink: #21272b; --grid: #23344024; --muted: #59646e;
+  --panel: #fff; --rule: #1622311a; --blue: #3767dc; --red: #d24441;
+  font: 500 12px/1.4 Montserrat, -apple-system, sans-serif;
+}
+:root[data-theme=dark] {
+  --paper: #1b1d22; --ink: #f0efe9; --grid: #b5bfd12e; --muted: #b2bbc7;
+  --panel: #282c32; --rule: #f8faff20; --blue: #88aaff; --red: #ff8780;
+}
+* { box-sizing: border-box }
+body {
+  height: 100dvh; margin: 0; display: grid; grid-template-rows: auto minmax(0,1fr) auto;
+  color: var(--ink); background: var(--paper); user-select: none;
+}
+header, footer { padding: 7px 11px; display: flex; align-items: center; gap: 5px }
+header { background: var(--panel); border-bottom: 1px solid var(--rule) }
+strong { font-weight: 650; margin-right: 7px; letter-spacing: -.02em }
+.spacer { flex: 1 }
+button {
+  background: none; color: inherit; border: 1px solid transparent; border-radius: 8px;
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0; cursor: pointer;
+}
+button:hover:enabled { background: var(--rule) }
+button:disabled { opacity: .35; cursor: default }
+button[aria-pressed]::before { content: ""; background: var(--color); width: 15px; height: 15px; border-radius: 50% }
+button[aria-pressed=true] { border-color: var(--color); border-radius: 50% }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px }
+canvas {
+  touch-action: none; cursor: crosshair; width: 100%; height: 100%; min-height: 0; display: block;
+  background: radial-gradient(circle, var(--grid) 1px, transparent 1px) center / 17px 17px;
+}
+footer { flex-wrap: wrap; font-size: 11px; color: var(--muted); border-top: 1px solid var(--rule) }
+footer:has(#save:not([hidden])) .hint { display: none }
+#save { width: auto; min-height: 24px; height: auto; color: var(--blue); font: inherit; text-decoration: underline }
+#save[hidden] { display: none }
+@media (width < 480px) { .hint { display: none } }
+@media (width < 265px) { strong { display: none } header, footer { gap: 2px; padding: 4px } }
+</style>
+<header>
+  <strong>Sketch</strong>
+  <button aria-label="Ink" aria-pressed="true" style="--color:var(--ink)"></button>
+  <button aria-label="Blue" aria-pressed="false" style="--color:var(--blue)"></button>
+  <button aria-label="Coral" aria-pressed="false" style="--color:var(--red)"></button>
+  <span class="spacer"></span>
+  <button id="undo" aria-label="Undo" title="Undo (⌘Z)" disabled>
+    <svg width="18" height="18" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="M7 3 2 8l5 5M2 8h9a4 4 0 0 1 4 4v2"/></svg>
+  </button>
+  <button id="redo" aria-label="Redo" title="Redo (⇧⌘Z)" disabled>
+    <svg width="18" height="18" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6"><path d="m11 3 5 5-5 5m5-5H7a4 4 0 0 0-4 4v2"/></svg>
+  </button>
+</header>
+<canvas tabindex="0" aria-label="Whiteboard. Arrow keys move. Space starts and ends a stroke. Escape cancels."></canvas>
+<footer>
+  <span class="hint">Arrows to move · Space to draw · Esc to cancel</span>
+  <span class="spacer"></span>
+  <span id="status" role="status">Opening…</span>
+  <button id="save" aria-describedby="status" hidden>Check and retry</button>
+</footer>

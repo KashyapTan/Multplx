@@ -1,0 +1,46 @@
+<style>
+:root {
+  font: 500 12px/1.35 Montserrat, -apple-system, sans-serif;
+  --ink: #142331; --muted: #526474; --accent: #10654c; --line: #34495926; --panel: #fff;
+}
+:root[data-theme=dark] {
+  --ink: #e9eff4; --muted: #afbed0; --accent: #66dfb3; --line: #a2b6cd2b; --panel: #24282f;
+}
+* { box-sizing: border-box }
+body {
+  --gap: 8px; height: 100dvh; margin: 0; padding: var(--gap); color: var(--ink);
+  display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--gap); font-variant-numeric: tabular-nums;
+}
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; padding: 0 3px; font-size: 11px }
+#stamp { font-weight: 600; overflow-wrap: anywhere }
+#count { margin-left: auto; color: var(--muted) }
+main {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap);
+  container-type: size;
+  align-content: start; overflow: auto; overscroll-behavior: contain;
+}
+main:empty { display: none }
+main:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px }
+article {
+  min-height: calc((100cqh - var(--gap)) / 2);
+  background: var(--panel); padding: 8px 11px; border: 1px solid var(--line); border-radius: 11px;
+  display: grid; align-content: space-between; gap: 3px; overflow-wrap: anywhere;
+}
+article div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; font-weight: 550 }
+b { font-size: 17px; font-weight: 600; letter-spacing: -.025em; line-height: 1.2; white-space: nowrap }
+small { border-top: 1px solid var(--line); padding-top: 5px; color: var(--accent); font-size: 11px }
+[data-stale=true] small { color: var(--muted) }
+@media (width >= 480px) {
+  main { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  article:only-child { grid-column: 1 / -1 }
+}
+@media (width >= 480px) and (height >= 340px) {
+  body { --gap: 13px; font-size: 15px }
+  header { font-size: 13px }
+  article { padding: clamp(12px, 4vh, 22px) 18px; border-radius: 15px; gap: 8px }
+  b { font-size: 22px }
+  small { font-size: 13px; padding-top: 10px }
+}
+</style>
+<header><span id="stamp" role="status">Checking scores…</span><span id="count"></span></header>
+<main aria-label="NBA games" tabindex="0"></main>

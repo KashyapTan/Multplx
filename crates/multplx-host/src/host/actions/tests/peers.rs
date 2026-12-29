@@ -709,6 +709,10 @@ fn individual_thread_accepts_peer_wake_only_after_human_send_without_granting_au
             json!({"items":[{"id":"chain","name":"Chain","role":"researcher","text":"Forward"}]}),
         ),
         ("mx_wait", json!({"trigger":"another-turn"})),
+        (
+            "mx_application",
+            json!({"request":r#"{"action":"invoke","operation":"widget_chunk","arguments":{"text":"new code"}}"#}),
+        ),
     ] {
         assert!(host.call(&worker, name, name, args).is_err());
     }

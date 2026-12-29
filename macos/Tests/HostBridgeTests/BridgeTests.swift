@@ -457,3 +457,114 @@ extension BridgeTests {
         _ = try ModeLock(mode)
     }
 }
+
+extension BridgeTests {
+    @Test func widgetViewerScopeIsListenerOwnedAndPreservesDocumentKeys() throws {
+        let first = WidgetViewerScope()
+        let second = WidgetViewerScope()
+        let text = String(repeating: "\\\"", count: 44 * 1024)
+        let args = #"{"first_key":"\#(text)","firstKey":"other"}"#
+        let action: [String: Any] = ["kind": "widgets", "request": ["action": "call", "args_json": args]]
+        let data = try JSONSerialization.data(withJSONObject: ["op": "settings", "v": 1, "id": "one", "action": action])
+        #expect(data.count > 128 * 1024 && data.count < Wire.limit)
+        func bound(_ scope: WidgetViewerScope) throws -> [String: Any] {
+            let bytes = try #require(try scope.bind(data, operation: "settings"))
+            let object = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            return try #require(object["action"] as? [String: Any])
+        }
+        let initial = try bound(first)
+        #expect(initial["viewer"] as? String == first.id.uuidString)
+        #expect(try bound(second)["viewer"] as? String != first.id.uuidString)
+        #expect((initial["request"] as? [String: Any])?["args_json"] as? String == args)
+        let spoof = try #require(try first.bind(data, operation: "settings"))
+        #expect(throws: BridgeFailure.self) { try second.bind(spoof, operation: "settings") }
+        let release = Data(#"{"v":1,"id":"id","op":"release_widget_viewer"}"#.utf8)
+        let scoped = try #require(try first.bind(release, operation: "release_widget_viewer"))
+        let frame = try #require(try JSONSerialization.jsonObject(with: scoped) as? [String: Any])
+        #expect(frame["viewer"] as? String == first.id.uuidString)
+        #expect(throws: BridgeFailure.self) { try second.bind(scoped, operation: "release_widget_viewer") }
+        let single = Data(#"{"v":1,"id":"hide","op":"release_widget_mount","token":"0123456789abcdef0123456789abcdef"}"#.utf8)
+        let boundSingle = try #require(try first.bind(single, operation: "release_widget_mount"))
+        let hidden = try #require(try JSONSerialization.jsonObject(with: boundSingle) as? [String: Any])
+        #expect(hidden["viewer"] as? String == first.id.uuidString)
+        #expect(hidden["token"] as? String == "0123456789abcdef0123456789abcdef")
+        #expect(throws: BridgeFailure.self) { try second.bind(boundSingle, operation: "release_widget_mount") }
+        let malformed = Data(#"{"v":1,"id":"bad","op":"release_widget_mount"}"#.utf8)
+        #expect(throws: BridgeFailure.self) { try first.bind(malformed, operation: "release_widget_mount") }
+        let legacy = Data(#"{"v":1,"op":"settings","id":"prefs","action":{"kind":"permissions"}}"#.utf8)
+        #expect(try first.bind(legacy, operation: "settings") == nil)
+        #expect(try first.bind(Data(), operation: "hello") == nil)
+    }
+
+    // Withhold every ordinary reply until the disconnect control arrives.
+    // No timer or additional admission slot in the app is needed to release.
+    @Test(.serialized, arguments: [false, true])
+    func widgetDetachFollowsAcceptedRequestsDespiteBackpressureOrClosing(_ closing: Bool) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString).resolvingSymlinksInPath()
+        try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: root) }
+        let peer = root.appending(path: "peer")
+        let script = #"""
+        #!/bin/bash
+        set -eu
+        read -r -t 8 hello
+        echo '{"v":1,"id":"hello","type":"snapshot","snapshot":{"owner_id":"owner"}}'
+        while read -r -t 8 frame; do
+            printf '%s\n' "$frame" >> received
+            case "$frame" in
+                *release_widget_viewer*)
+                    id=${frame#*'"id":"'}
+                    id=${id%%'"'*}
+                    printf '{"v":1,"type":"settings","id":"%s","value":null}\n' "$id"
+                    exit 0
+                    ;;
+            esac
+        done
+        """#
+        try script.write(to: peer, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: peer.path)
+        let stopped = Answer<Bool>()
+        let relay = HostRelay(launch: { HostLaunch(executable: peer, home: root, lease: nil) },
+                              changed: { _, _ in }, lost: { stopped.send(true) })
+        let listener = NSXPCListener.anonymous()
+        let connection = NSXPCConnection(listenerEndpoint: listener.endpoint)
+        defer { connection.invalidate(); listener.invalidate() }
+        let viewer = Viewer(connection: connection, relay: relay, fingerprint: "test")
+        viewer.identify("test") { _ in }
+        let hello = Answer<Data?>()
+        viewer.exchange(Data(#"{"v":1,"id":"hello","op":"hello"}"#.utf8)) { hello.send($0) }
+        #expect(try hello.wait() != nil)
+        let mount = Data(#"{"v":1,"id":"mount","op":"settings","action":{"kind":"widgets","request":{"action":"mount"}}}"#.utf8)
+        viewer.exchange(mount) { _ in }
+        if closing {
+            relay.exchange(Data(#"{"v":1,"id":"quit","op":"quit","target":{"owner_id":"owner"}}"#.utf8)) { _ in }
+        } else {
+            for i in 1..<32 {
+                relay.exchange(Data(#"{"v":1,"id":"pending-\#(i)","op":"health"}"#.utf8)) { _ in }
+            }
+            let full = Answer<Data?>()
+            relay.exchange(Data(#"{"v":1,"id":"excess","op":"health"}"#.utf8)) { full.send($0) }
+            let rejected = try #require(try full.wait())
+            #expect(try Wire.decode(rejected, request: false).type == "error")
+        }
+        let released = Answer<Bool>()
+        viewer.detach { released.send(true) }
+        let reidentify = Answer<Bool>()
+        viewer.identify("test") { reidentify.send($0) }
+        #expect(try reidentify.wait() == false)
+        let late = Answer<Data?>()
+        viewer.exchange(mount) { late.send($0) }
+        #expect(try late.wait() == nil)
+        #expect(try released.wait())
+        #expect(try stopped.wait())
+        let lines = try String(contentsOf: root.appending(path: "received"), encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == (closing ? 3 : 33))
+        let frames = try lines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        let scope = try #require((frames.first?["action"] as? [String: Any])?["viewer"] as? String)
+        #expect(frames.last?["op"] as? String == "release_widget_viewer")
+        #expect(frames.last?["viewer"] as? String == scope)
+    }
+}

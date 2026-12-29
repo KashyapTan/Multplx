@@ -182,7 +182,7 @@ fn resolve_git() -> R<(Git, PathBuf)> {
     )
 }
 
-fn git() -> R<Git> {
+pub(crate) fn git() -> R<Git> {
     resolve_git().map(|(program, _)| program)
 }
 
@@ -228,7 +228,7 @@ fn inspect(root: &Path, path: &Path, git: &Git) -> R<ProjectBinding> {
 }
 
 // Local filters and external monitors must never execute implicitly during setup.
-fn local_only(git: &Git, path: &Path) -> R<()> {
+pub(crate) fn local_only(git: &Git, path: &Path) -> R<()> {
     let keys = git
         .run(path, &["config", "--null", "--name-only", "--list"])
         .map_err(|_| "Cannot verify this checkout's Git settings.")?;

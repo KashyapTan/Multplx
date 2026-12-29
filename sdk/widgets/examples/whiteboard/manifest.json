@@ -1,0 +1,7 @@
+{
+  "id": "whiteboard",
+  "name": "Whiteboard",
+  "sdkVersion": 1,
+  "surfaces": ["widget", "expanded", "sidebar", "window", "workspace"],
+  "permissions": ["storage"]
+}

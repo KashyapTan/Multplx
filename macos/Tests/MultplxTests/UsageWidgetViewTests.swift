@@ -139,13 +139,13 @@ private actor UsageWidgetPeer: NativeHostTransport {
     let area: TaskTileArea
     let size: CGSize
     let expanded: Bool
-    @State private var item = WidgetItem(.usage)
+    @State private var item = WidgetBoardEntry(WidgetItem(.usage))
 
     var body: some View {
         let placement = TaskTilePlacement(inset: 12, bottom: 12, width: size.width, height: item.collapsed ? 36 : size.height)
-        let slot = WidgetBoardPlan.Slot(item: item, placement: placement)
+        let slot = MixedWidgetPlan.Slot(item: item, placement: placement)
         WidgetFrame(slot: slot, area: area, workspace: workspace, update: { changed, _ in item = changed },
-                    resizing: .constant(nil), expanded: expanded, toggleExpansion: {}) { available in
+                    manipulation: .constant(nil), expanded: expanded, toggleExpansion: {}) { available in
             UsageWidget(context: WidgetContext(workspace: workspace, snapshot: snapshot, size: available,
                                                collapsed: item.collapsed, stale: false, expanded: expanded))
         }

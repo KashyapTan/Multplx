@@ -96,6 +96,7 @@ final class HostRelay: @unchecked Sendable {
     private var lease: ModeLock?
     private var input: FileHandle?
     private var pending = [String: Call]()
+    private var releases = [String: @Sendable () -> Void]()
     private var bytes = 0
     private var owner: String?
     private var closing = false
@@ -115,7 +116,7 @@ final class HostRelay: @unchecked Sendable {
             guard !closing, let frame = try? Wire.decode(request, request: true), let id = frame.id
             else { return reply(nil) }
             let policy = HostOperation(frame.op, ordinary: 20, request: request)
-            guard pending[id] == nil else { return reply(Wire.rejected(id, duplicate: true)) }
+            guard pending[id] == nil, releases[id] == nil else { return reply(Wire.rejected(id, duplicate: true)) }
             guard pending.count < policy.capacity, bytes + request.count <= 4 * Wire.limit
             else { return reply(Wire.rejected(id)) }
             if child == nil {
@@ -131,6 +132,22 @@ final class HostRelay: @unchecked Sendable {
             bytes += request.count
             writer.async { [weak self] in
                 do { try input.write(contentsOf: request + [10]) }
+                catch { self?.fail(input) }
+            }
+        }
+    }
+
+    // Only the listener submits these tiny control frames, at most one per
+    // retained XPC viewer. Serialize behind accepted mounts even when normal
+    // admission is full or shutdown may still be rejected by the owner.
+    func releaseWidgets(_ viewer: UUID, completed: @escaping @Sendable () -> Void) {
+        io.async { [self] in
+            guard let input else { return completed() }
+            let id = UUID().uuidString
+            let bytes = Data(#"{"v":1,"op":"release_widget_viewer","id":"\#(id)","viewer":"\#(viewer.uuidString)"}"#.utf8)
+            releases[id] = completed
+            writer.async { [weak self] in
+                do { try input.write(contentsOf: bytes + [10]) }
                 catch { self?.fail(input) }
             }
         }
@@ -192,7 +209,12 @@ final class HostRelay: @unchecked Sendable {
             changed(owner, cursor)
             return true
         }
-        guard let id = frame.id, let call = pending.removeValue(forKey: id) else { return false }
+        guard let id = frame.id else { return false }
+        if let completed = releases.removeValue(forKey: id) {
+            completed()
+            return true
+        }
+        guard let call = pending.removeValue(forKey: id) else { return false }
         bytes -= call.size
         if frame.type == "snapshot" { owner = frame.snapshot?.owner_id }
         if let target = call.shutdownOwner, frame.type == "receipt" {
@@ -234,6 +256,8 @@ final class HostRelay: @unchecked Sendable {
             call.reply(call.shutdownOwner == nil ? Wire.rejected(id, status: status, signal: signal) : nil)
         }
         pending.removeAll()
+        for completed in releases.values { completed() }
+        releases.removeAll()
         bytes = 0
         if let (reply, receipt) = shutdown, !signal, status == 0 {
             reply(receipt)

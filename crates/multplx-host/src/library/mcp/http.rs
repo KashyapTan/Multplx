@@ -153,6 +153,16 @@ pub(crate) fn https_agent() -> Result<Agent, String> {
 
 fn agent(https: bool) -> Result<Agent, String> {
     let (proxy, tls) = network::settings(https)?;
+    Ok(build_agent(https, proxy, tls))
+}
+
+/// Widget-defined destinations must always use direct, publicly resolved
+/// HTTPS. Do not delegate DNS to a proxy or send any proxy credentials.
+pub(crate) fn widget_agent() -> Agent {
+    build_agent(true, None, ureq::tls::TlsConfig::default())
+}
+
+fn build_agent(https: bool, proxy: Option<ureq::Proxy>, tls: ureq::tls::TlsConfig) -> Agent {
     let config = Agent::config_builder()
         .https_only(https)
         .http_status_as_error(false)
@@ -164,11 +174,7 @@ fn agent(https: bool) -> Result<Agent, String> {
         .timeout_connect(Some(Duration::from_secs(4)))
         .timeout_global(Some(Duration::from_secs(20)))
         .build();
-    Ok(Agent::with_parts(
-        config,
-        DefaultConnector::default(),
-        Addresses,
-    ))
+    Agent::with_parts(config, DefaultConnector::default(), Addresses)
 }
 
 pub(super) struct Session<'a> {

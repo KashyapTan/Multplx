@@ -248,9 +248,15 @@ fn reviewed_project_skill_supersedes_legacy_handles_and_launch_hints() {
     assert_eq!(current["skills"][0]["source"], "library");
     assert!(settings::resolve_skills(&workspace, Some(&project), &[legacy]).is_err());
     assert!(
-        !settings::checkout_guidance(&workspace, "implementer", Some(&worker), Some(&project))
-            .unwrap()
-            .contains("reviewed")
+        !settings::checkout_guidance(
+            &workspace,
+            "implementer",
+            Some(&worker),
+            Some(&project),
+            false
+        )
+        .unwrap()
+        .contains("reviewed")
     );
     assert_eq!(
         library::approved(&workspace, Some(&project), "codex", "researcher")

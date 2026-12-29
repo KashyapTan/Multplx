@@ -1007,10 +1007,16 @@ impl Host {
                 provider.account_display = None;
                 provider.usage = None;
             }
+            let brief = state.tree.brief(target)?;
+            let widget_task = tools::widget_task(&brief)
+                || chat
+                    .queue
+                    .active()
+                    .is_some_and(|turn| tools::widget_task(&turn.message.text));
             let mut instructions = tools::launch_for_inventory(
                 &snapshot,
                 target,
-                &state.tree.brief(target)?,
+                &brief,
                 checkout.as_ref(),
                 inventory,
             )?;
@@ -1025,6 +1031,7 @@ impl Host {
                 role,
                 project,
                 registered.as_deref(),
+                widget_task,
             )?);
             instructions.push_str(&format!(
                 "\nHost settings for new delegations (JSON)\n{}",
@@ -1810,6 +1817,7 @@ impl Host {
         }
         if before != self.store.cursor() {
             self.prune_suggestions();
+            self.widgets.reconcile(self.store.state());
         }
         if self.schedule && !self.quitting {
             self.dispatch()?;
@@ -1848,6 +1856,7 @@ impl Host {
 
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
+        self.widgets.shutdown();
         self.prune_suggestions();
         self.drain_library()?;
         let mut next = self.store.state().clone();

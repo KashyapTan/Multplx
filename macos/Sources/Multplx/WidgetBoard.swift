@@ -5,42 +5,44 @@ import SwiftUI
 struct OrbitTaskTile: View {
     let workspace: Workspace
     let snapshot: PortfolioSnapshot
-    @Binding var expanded: WidgetKind?
+    @Binding var expanded: WidgetBoardID?
     @Binding var inspector: WidgetInspector?
     @WidgetPreferences private var layout: WidgetLayout
     @State private var page = 0
-    @State private var resizing: WidgetKind?
+    @State private var manipulation: WidgetManipulation?
+    private let covered: Bool
 
-    init(workspace: Workspace, snapshot: PortfolioSnapshot, expanded: Binding<WidgetKind?> = .constant(nil),
-         inspector: Binding<WidgetInspector?> = .constant(nil)) {
+    init(workspace: Workspace, snapshot: PortfolioSnapshot, expanded: Binding<WidgetBoardID?> = .constant(nil),
+         inspector: Binding<WidgetInspector?> = .constant(nil), covered: Bool = false) {
         self.workspace = workspace
         self.snapshot = snapshot
+        self.covered = covered
         _expanded = expanded
         _inspector = inspector
         _layout = WidgetPreferences(workspace)
     }
 
     var body: some View {
-        let items = layout.visible
+        let items = layout.board(workspace.widgets.extensions.items)
         GeometryReader { proxy in
             if !items.isEmpty {
                 let rails = TaskTileArea(proxy.size)
                 let bounds = rails ?? TaskTileArea(overlay: proxy.size)
-                let crowded = WidgetBoardPlan.requiresPaging(items: items, area: bounds)
+                let crowded = MixedWidgetPlan.requiresPaging(items: items, area: bounds)
                 let reduced = CGSize(width: proxy.size.width, height: proxy.size.height - 36)
                 let area = crowded ? TaskTileArea(reduced) ?? bounds : bounds
                 let compact = rails == nil || (crowded && reduced.height < 96)
-                let plan = WidgetBoardPlan(area: area, items: compact ? [] : items, page: page)
+                let plan = MixedWidgetPlan(area: area, items: compact ? [] : items, page: page)
                 let mounted = plan.including(expanded, items: items)
                 ZStack(alignment: .topLeading) {
-                    if resizing != nil && expanded == nil && !compact {
+                    if manipulation?.resizing == true && expanded == nil && !compact {
                         WidgetResizeGrid(area: area)
                             .offset(y: proxy.size.height - area.size.height)
                     }
                     if compact && expanded == nil {
                         AstraMenu("Widgets", items: items.map { item in
-                            AstraMenuItem(item.id.title, id: "widget-open-" + item.id.rawValue) {
-                                if layout[item.id].visible { expanded = item.id }
+                            AstraMenuItem(item.title, id: "widget-open-" + item.id.rawValue) {
+                                expanded = item.id
                             }
                         })
                         .accessibilityIdentifier("widget-chooser")
@@ -55,37 +57,39 @@ struct OrbitTaskTile: View {
                         let enlarged = slot.id == expanded
                         let active = (expanded == nil || enlarged) && inspector == nil
                         let container = enlarged ? bounds : area
-                        WidgetFrame(slot: slot, area: container, workspace: workspace, update: apply, resizing: $resizing,
+                        WidgetFrame(slot: slot, area: container, workspace: workspace, update: apply, manipulation: $manipulation,
                                     expanded: enlarged, toggleExpansion: { expanded = enlarged ? nil : slot.id }) { available in
-                            let context = WidgetContext(
-                                workspace: workspace, snapshot: snapshot, size: available, collapsed: !enlarged && slot.item.collapsed,
-                                stale: !workspace.store.hasLiveProjection || snapshot.freshness.partial, expanded: enlarged,
-                                present: { detail in
-                                    if let selected = workspace.host.snapshot?.workspaceSessionID,
-                                       snapshot.primary?.nativeTarget?.conversationID != selected { return }
-                                    inspector = WidgetInspector(kind: slot.id, detail: detail)
-                                }
-                            )
-                            content(slot.id, context)
+                            tile(slot.item, size: available, enlarged: enlarged, active: active)
                         }
                         .frame(width: container.size.width, height: container.size.height)
                         .offset(y: proxy.size.height - container.size.height)
                         .disabled(!active)
                         .allowsHitTesting(active)
                         .accessibilityHidden(!active)
-                        .zIndex(enlarged ? 3 : slot.id == resizing ? 1 : 0)
+                        .zIndex(enlarged ? 3 : slot.id == manipulation?.id ? 1 : 0)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .overlayPreferenceValue(WidgetBoardAnchors.self) { anchors in
+                    if !covered && inspector == nil && !anchors.isEmpty && workspace.widgetSurfacesAvailable {
+                        GeometryReader { geometry in
+                            let slots = WidgetBoardAnchors.resolve(anchors, size: geometry.size) { geometry[$0] }
+                            if !slots.isEmpty {
+                                WidgetExtensionCanvas(registry: workspace.widgets.extensions, slots: slots)
+                                    .frame(width: geometry.size.width, height: geometry.size.height)
+                            }
+                        }
+                    }
+                }
                 .onChange(of: mounted.map(\.id), initial: true) { _, ids in
-                    if let inspector, !ids.contains(inspector.kind) { self.inspector = nil }
+                    if let inspector, !ids.contains(.native(inspector.kind)) { self.inspector = nil }
                 }
             }
         }
         .onChange(of: items.map(\.id), initial: true) { _, ids in
-            workspace.resumePointsEnabled = ids.contains(.resumePoints)
+            workspace.resumePointsEnabled = ids.contains(.native(.resumePoints))
             if let expanded, !ids.contains(expanded) { self.expanded = nil }
-            if let inspector, !ids.contains(inspector.kind) { self.inspector = nil }
+            if let inspector, !ids.contains(.native(inspector.kind)) { self.inspector = nil }
         }
         .onDisappear {
             workspace.resumePointsEnabled = false
@@ -94,7 +98,7 @@ struct OrbitTaskTile: View {
         }
     }
 
-    private func pager(_ plan: WidgetBoardPlan) -> some View {
+    private func pager(_ plan: MixedWidgetPlan) -> some View {
         Button {
             page = (plan.page + 1) % plan.pageCount
         } label: {
@@ -113,14 +117,38 @@ struct OrbitTaskTile: View {
         .help("Show next widgets")
     }
 
-    private func apply(_ item: WidgetItem, priority: Bool) {
-        var next = layout
-        next[item.id] = item
-        if priority {
-            next.place(item.id, at: item.placement)
-            page = 0
+    private func apply(_ item: WidgetBoardEntry, priority: Bool) {
+        if let registration = item.registration, item.hidden {
+            Task { await workspace.widgets.extensions.perform(registration.onBoard(false), on: registration) }
+            return
         }
-        layout = next
+        if priority { page = 0 }
+        layout.update(item, priority: priority)
+    }
+
+    @ViewBuilder private func tile(_ item: WidgetBoardEntry, size: CGSize, enlarged: Bool, active: Bool) -> some View {
+        if let kind = item.native {
+            let context = WidgetContext(
+                workspace: workspace, snapshot: snapshot, size: size, collapsed: !enlarged && item.collapsed,
+                stale: !workspace.store.hasLiveProjection || snapshot.freshness.partial, expanded: enlarged,
+                present: { detail in
+                    if let selected = workspace.host.snapshot?.workspaceSessionID,
+                       snapshot.primary?.nativeTarget?.conversationID != selected { return }
+                    inspector = WidgetInspector(kind: kind, detail: detail)
+                }
+            )
+            content(kind, context)
+        } else if !enlarged && item.collapsed {
+            Text(verbatim: item.title).font(.astra(.caption, weight: .medium))
+        } else if active, let placement = item.placementName(expanded: enlarged) {
+            Color.clear
+                .anchorPreference(key: WidgetBoardAnchors.self, value: .bounds) {
+                    [.content(item.id, placement, $0)]
+                }
+                // Keep both native corner handles clear, even on the smallest card.
+                .padding(.bottom, enlarged ? 0 : 8)
+                .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder private func content(_ kind: WidgetKind, _ context: WidgetContext) -> some View {

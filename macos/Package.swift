@@ -18,6 +18,8 @@ let package = Package(
         .executableTarget(name: "Multplx", dependencies: ["HostBridge", "PowerLease", "ScrollChrome"], resources: [
             .copy("Resources/Multplx-Horizontal-White.svg"),
             .copy("Resources/Multplx-White.svg"),
+            .copy("Resources/WidgetShell.js"),
+            .copy("Resources/WidgetSDK.js"),
             .copy("Resources/Fonts"),
             .copy("Resources/NativeKit"),
             .copy("Resources/Reservoir")

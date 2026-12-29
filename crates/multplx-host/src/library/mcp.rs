@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(crate) use http::https_agent;
+pub(crate) use http::{https_agent, widget_agent};
 #[cfg(test)]
 use pin::stdio_digest;
 pub(crate) use pin::{resolve, stdio_digest_at, working_directory};
@@ -323,6 +323,8 @@ pub(crate) enum Request<'a> {
         query: Option<&'a str>,
         cursor: Option<&'a str>,
     },
+    // Restrict discovery before binding a widget call to its schema digest.
+    ReadOnlyList(&'a str),
     Call(&'a str, &'a Value, &'a str),
 }
 

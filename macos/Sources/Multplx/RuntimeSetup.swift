@@ -90,7 +90,8 @@ struct RuntimeSetup: View {
         } else {
             hidden.formUnion(["chat.model", "chat.effort", "chat.permissions", "chat.busy"])
         }
-        return SettingsRegistry(demo: workspace.demo, hidden: hidden, options: controls, efforts: efforts)
+        return SettingsRegistry(demo: workspace.demo, hidden: hidden, options: controls, efforts: efforts,
+                                widgets: workspace.widgets.extensions.items)
     }
 
     static func size(on display: CGSize?, scale: CGFloat) -> CGSize {
@@ -103,6 +104,7 @@ struct RuntimeSetup: View {
     var body: some View {
         let size = Self.size(on: displayLimit, scale: workspace.zoom.scale)
         let margin = SettingsLayout.margin(for: size.width)
+        let covered = workspace.widgetOverlay != nil
         HStack(alignment: .top, spacing: 0) {
             SettingsSidebar(section: section, registry: registry,
                             width: SettingsLayout.sidebarWidth(for: size.width), height: size.height,
@@ -118,8 +120,10 @@ struct RuntimeSetup: View {
         .frame(width: size.width, height: size.height)
         .astraPanel()
         .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings-window")
+        .accessibilityElement(children: covered ? .ignore : .contain)
+        .accessibilityIdentifier(covered ? "" : "settings-window")
+        .accessibilityHidden(covered)
+        .accessibilitySortPriority(covered ? 0 : 1)
         .workspaceScale(workspace.zoom.scale)
         .disabled(workspace.widgets.quitting)
         .interactiveDismissDisabled(locked || instructions.hasUnsavedChanges)
@@ -244,6 +248,9 @@ struct RuntimeSetup: View {
         .disabled(locked)
         .accessibilityLabel("Done").help("Close settings (Esc)")
         .accessibilityIdentifier("settings-close")
+        // At fractional zoom the pane's accessibility group can claim
+        // the pinned button's center even with room reserved in the header.
+        .accessibilitySortPriority(1)
     }
 
     private func cancel() {

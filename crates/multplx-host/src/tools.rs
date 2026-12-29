@@ -13,7 +13,7 @@ pub use images::{ImageInput, ImageRequest};
 pub use mcp::{Mcp, McpEvent, mcp_result};
 pub use schema::schemas;
 pub use scope::{instructions, launch_instructions};
-pub(crate) use scope::{launch_for_inventory, outcome_targets};
+pub(crate) use scope::{launch_for_inventory, outcome_targets, widget_task};
 
 use crate::protocol::{BatchItem, MAX_FRAME_BYTES, Question, Snapshot, Target};
 use scope::Scope;

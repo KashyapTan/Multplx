@@ -1,0 +1,429 @@
+import Foundation
+import Observation
+
+/// Home-wide metadata only. The visible canvas owns its live documents and
+/// the preview queue keeps at most one transient candidate.
+@MainActor @Observable final class WidgetExtensionRegistry {
+    private(set) var items: [WidgetExtensionItem] = []
+    private var notice: String?
+    var error: String? {
+        if let notice { return notice }
+        // A successful edit can clear its notice without hiding the
+        // existing Refresh action for another interrupted candidate.
+        guard attempted.values.contains(where: \.interrupted) else { return nil }
+        return "Couldn’t verify the widget update. Refresh to check its status."
+    }
+    private var changes: [String: (item: WidgetExtensionItem, action: WidgetExtensionAction)] = [:]
+    var busy: Set<String> { Set(changes.keys) }
+    private(set) var binding: WidgetExtensionScope?
+    private(set) var proposal: WidgetExtensionProposal?
+    private(set) var retry = UUID()
+    private var verified = false
+    var catalogLoaded: Bool { available && verified }
+
+    @ObservationIgnored private var gateway: WidgetExtensionHost?
+    @ObservationIgnored private var loaded: UInt64 = 0
+    @ObservationIgnored private var requested: UInt64 = 0
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var readAgain = false
+    @ObservationIgnored private var catalogEpoch = UUID()
+    @ObservationIgnored private var startupError: String?
+    @ObservationIgnored private var mainVisible = false
+    @ObservationIgnored private var canvases: Set<UUID> = []
+    private var visible: Bool { mainVisible || !canvases.isEmpty }
+    @ObservationIgnored private var preview: Task<Void, Never>?
+    @ObservationIgnored private var validating: WidgetExtensionItem?
+    private var attempted: [String: (revision: UInt64, interrupted: Bool)] = [:]
+    @ObservationIgnored private var pending: WidgetExtensionReview?
+    @ObservationIgnored private var reviewAfter = ContinuousClock.now
+    @ObservationIgnored private var remountAfter = ContinuousClock.now
+    @ObservationIgnored private let validate: @MainActor (WidgetExtensionSession) async throws -> Void
+
+    init(validate: @escaping @MainActor (WidgetExtensionSession) async throws -> Void = {
+        try await WidgetExtensionSurface.validate($0)
+    }) {
+        self.validate = validate
+    }
+
+    func bind(_ host: NativeHostStore, handoff: WidgetHandoff, allowed: @escaping @MainActor () -> Bool) {
+        gateway = WidgetExtensionHost(host, handoff: handoff, allowed: allowed)
+        host.addObserver { [weak self, weak host] snapshot in
+            guard let self, let host else { return }
+            observe(WidgetExtensionScope(host), revision: snapshot.widgetRevision ?? 0, failure: snapshot.widgetError)
+        }
+    }
+
+    var available: Bool { binding != nil && gateway?.available == true }
+
+    private func observe(_ scope: WidgetExtensionScope?, revision: UInt64, failure: String?) {
+        if binding != scope {
+            loading?.cancel()
+            loading = nil
+            cancelPreview()
+            finishReview(false)
+            requested = 0
+            loaded = 0
+            attempted = [:]
+            changes = [:]
+            items = []
+            notice = nil
+            startupError = nil
+            verified = scope != nil && revision == 0 && failure == nil
+            binding = scope
+        }
+        guard scope != nil else { return }
+        if failure != startupError {
+            startupError = failure
+            if let failure {
+                catalogEpoch = UUID()
+                verified = false
+                notice = failure
+                replaceItems([])
+                return
+            }
+            notice = nil
+            requested = revision
+            scheduleRead()
+            return
+        }
+        guard failure == nil, revision > loaded, revision > requested else { return }
+        requested = revision
+        scheduleRead()
+    }
+
+    func refresh() async {
+        notice = nil
+        attempted = validating.map { [$0.id: ($0.revision, false)] } ?? [:]
+        retry = UUID()
+        scheduleRead()
+        await loading?.value
+    }
+
+    // An edit may race with a read already past the host's snapshot boundary.
+    // Join that read, then issue one follow-up for the entire burst.
+    private func scheduleRead() {
+        guard let gateway, let binding, binding == gateway.scope else { return }
+        verified = false
+        readAgain = true
+        guard loading == nil else { return }
+        loading = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { loading = nil } }
+            while readAgain && !Task.isCancelled {
+                readAgain = false
+                let epoch = catalogEpoch
+                do {
+                    guard let catalog = try await gateway.send(.init(action: "catalog"), in: binding,
+                                                               as: WidgetExtensionCatalog.self),
+                          catalog.revision >= loaded, catalog.items.count <= 128,
+                          Set(catalog.items.map(\.id)).count == catalog.items.count
+                    else { throw NativeHostError.invalidFrame }
+                    guard !Task.isCancelled, self.binding == binding else { return }
+                    guard epoch == catalogEpoch else { continue }
+                    if catalog.revision < requested {
+                        if readAgain { continue }
+                        throw NativeHostError.stale
+                    }
+                    loaded = catalog.revision
+                    verified = !readAgain
+                    replaceItems(catalog.items)
+                    if let warning = catalog.warning { self.notice = warning }
+                    stageNext()
+                } catch {
+                    guard !Task.isCancelled, self.binding == binding else { return }
+                    guard epoch == catalogEpoch else { continue }
+                    verified = false
+                    replaceItems([])
+                    self.notice = "Couldn’t refresh widgets. Check the workspace connection and try again."
+                }
+            }
+        }
+    }
+
+    private func replaceItems(_ entries: [WidgetExtensionItem]) {
+        if items != entries {
+            items = entries
+            attempted = attempted.filter { id, attempt in
+                items.contains { $0.id == id && $0.revision == attempt.revision && $0.enabled && $0.state == "staging" }
+            }
+        }
+        if let pending, !pending.session.current { finishReview(false) }
+        if let validating, !items.contains(validating) { cancelPreview() }
+    }
+
+    /// Invalidate reads already past the commit boundary. Drop uncertain
+    /// entries immediately, especially on revoke, removal and disable.
+    private func reconcile(_ item: WidgetExtensionItem, receipt: WidgetExtensionItem?) async {
+        catalogEpoch = UUID()
+        verified = false
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            var entries = items
+            if let receipt {
+                if receipt.revision >= entries[index].revision { entries[index] = receipt }
+            } else if entries[index].revision <= item.revision {
+                entries.remove(at: index)
+            }
+            replaceItems(entries)
+        }
+        scheduleRead()
+        await loading?.value
+    }
+
+    func canRetainWindow(_ item: WidgetExtensionItem) -> Bool {
+        guard let change = changes[item.id] else { return true }
+        switch change.action {
+        case .approve, .reject, .rollback, .share:
+            return item.retainsMount(of: change.item, on: "window")
+        case .regrant, .disable, .enable, .remove, .revoke, .place:
+            return false
+        }
+    }
+
+    @discardableResult
+    func perform(_ action: WidgetExtensionAction, on item: WidgetExtensionItem) async -> Bool {
+        guard let gateway, let binding, available, items.contains(item), changes[item.id] == nil else { return false }
+        changes[item.id] = (item, action)
+        defer { if self.binding == binding { changes[item.id] = nil } }
+        notice = nil
+        do {
+            let change = try action.change(for: item)
+            let result = try await gateway.send(.init(action: "manage", request: change),
+                                                in: binding, as: WidgetExtensionItem.self) {
+                self.items.contains(item)
+            }
+            guard self.binding == binding else { return false }
+            guard action == .remove ? result == nil : result?.id == item.id else { throw NativeHostError.invalidFrame }
+            await reconcile(item, receipt: result)
+            guard !Task.isCancelled, self.binding == binding, catalogLoaded else { return false }
+            return items.first(where: { $0.id == item.id }) == result
+        } catch {
+            guard self.binding == binding else { return false }
+            self.notice = (error as? WidgetExtensionFailure)?.message ??
+                "The widget change is unconfirmed. Review the latest settings before trying again."
+            await reconcile(item, receipt: nil)
+            return false
+        }
+    }
+
+    func jiraReview() async throws -> WidgetExtensionJiraReview {
+        struct Review: Decodable, Sendable {
+            let pin, destination, name, identity, error: String?
+            let retry_after_ms: Int?
+        }
+        guard let gateway, let binding, available else { throw NativeHostError.stale }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            guard let review = try await gateway.send(.init(action: "jira_review"), in: binding, as: Review.self),
+                  binding == self.binding else { throw NativeHostError.stale }
+            if let failure = review.error { throw WidgetExtensionFailure(message: failure) }
+            if let delay = review.retry_after_ms {
+                try await Task.sleep(for: .milliseconds(max(100, min(2000, delay))))
+                continue
+            }
+            guard let pin = review.pin, pin.utf8.count == 64, pin.allSatisfy(\.isHexDigit),
+                  let destination = review.destination, !destination.isEmpty else { throw NativeHostError.invalidFrame }
+            return WidgetExtensionJiraReview(pin: pin, destination: destination, name: review.name, identity: review.identity)
+        }
+        throw WidgetExtensionFailure(message: "Couldn’t verify the Jira connector in time. Try again.")
+    }
+
+    func workspaceVisible(_ value: Bool) {
+        mainVisible = value
+        reconcileVisibility()
+    }
+
+    func canvas(_ id: UUID, visible: Bool) {
+        if visible { canvases.insert(id) } else { canvases.remove(id) }
+        reconcileVisibility()
+    }
+
+    private func reconcileVisibility() {
+        guard visible else { cancelPreview(); return }
+        if requested > loaded && loading == nil { scheduleRead() }
+        stageNext()
+    }
+
+    private func cancelPreview() {
+        if let validating { attempted.removeValue(forKey: validating.id) }
+        preview?.cancel()
+        // Retain the task until the renderer has torn down the document.
+    }
+
+    private func stageNext() {
+        guard visible, catalogLoaded, preview == nil, let gateway, let binding,
+              let item = items.first(where: { $0.enabled && $0.state == "staging" && attempted[$0.id]?.revision != $0.revision }),
+              let surface = item.candidate?.manifest.surfaces.first else { return }
+        attempted[item.id] = (item.revision, false)
+        validating = item
+        preview = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                validating = nil
+                preview = nil
+                stageNext()
+            }
+            do {
+                let session = try await mount(item, on: surface, preview: true)
+                var consumed = false
+                defer { if !consumed { release(session, failed: false) } }
+                var success = false
+                do {
+                    try await validate(session)
+                    success = session.initialized
+                } catch { /* Only the fixed failure category crosses the host boundary. */ }
+                session.disposed()
+                guard !Task.isCancelled, self.binding == binding, visible, items.contains(item) else { return }
+                guard !session.startupInterrupted else { throw NativeHostError.stale }
+                guard let result = try await gateway.send(
+                    .init(action: "preview_result", token: session.token, ok: success),
+                    in: binding, as: WidgetExtensionItem.self,
+                    current: { self.visible && self.items.contains(item) }
+                ), result.id == item.id else { throw NativeHostError.invalidFrame }
+                consumed = true
+                scheduleRead()
+            } catch {
+                guard !Task.isCancelled, self.binding == binding, items.contains(item) else { return }
+                attempted[item.id]?.interrupted = true
+                scheduleRead()
+            }
+        }
+    }
+
+    func mount(_ item: WidgetExtensionItem, on surface: String, preview: Bool = false) async throws -> WidgetExtensionSession {
+        guard let gateway, let binding, available, item.enabled, items.contains(item),
+              let release = preview ? item.candidate : item.active,
+              preview ? item.state == "staging" && release.manifest.surfaces.contains(surface) : item.mounted(on: surface)
+        else { throw NativeHostError.stale }
+        let request = WidgetExtensionHost.Request(action: "mount", id: item.id, revision: item.revision,
+                                                   surface: surface, preview: preview)
+        guard let artifact = try await gateway.send(request, in: binding, as: WidgetExtensionArtifact.self,
+                                                   current: { self.items.contains(item) })
+        else { throw NativeHostError.invalidFrame }
+        let session = WidgetExtensionSession(registry: self, gateway: gateway, binding: binding, item: item,
+                                             placement: surface, artifact: artifact)
+        guard !Task.isCancelled, !artifact.token.isEmpty, artifact.id == item.id,
+              artifact.generation == item.generation, artifact.revision == item.revision,
+              artifact.version == release.version, artifact.manifest == release.manifest,
+              artifact.preview == preview, artifact.html.utf8.count <= 192 * 1024,
+              preview || Set(artifact.grants) == Set(item.grants), session.current else {
+            self.release(session, failed: false)
+            throw NativeHostError.stale
+        }
+        return session
+    }
+
+    func interruptedStartup(_ session: WidgetExtensionSession) {
+        guard session.authorized else { return }
+        notice = "Couldn’t confirm widget startup. Refresh to try again."
+        scheduleRead()
+    }
+
+    func unconfirmedSave(in scope: WidgetExtensionScope) {
+        guard binding == scope else { return }
+        notice = "Couldn’t confirm a widget save. Check your changes before trying again."
+    }
+
+    func dismissReview(for session: WidgetExtensionSession) {
+        if pending?.session === session {
+            // Dismantling NSViewRepresentable may be inside a SwiftUI update.
+            Task { [weak self] in
+                if self?.pending?.session === session { self?.finishReview(false) }
+            }
+        }
+    }
+
+    func release(_ session: WidgetExtensionSession, failed: Bool) {
+        Task { [weak self] in
+            let gateway = session.gateway
+            let binding = session.binding
+            if failed && session.authorized {
+                do {
+                    try await gateway.reportFailure(session)
+                    guard let self, self.binding == binding else { return }
+                    notice = "A widget stopped responding. Check its status in Settings."
+                    scheduleRead()
+                    return
+                } catch {
+                    if let self, self.binding == binding {
+                        self.notice = "Couldn’t confirm recovery after a widget stopped. Check its status in Settings."
+                        scheduleRead()
+                    }
+                }
+            }
+            do {
+                try await gateway.releaseMount(session.token, in: binding)
+            } catch {
+                if let self, self.binding == binding {
+                    self.notice = "Couldn’t confirm that the widget stopped. Reconnect the workspace."
+                }
+            }
+        }
+    }
+
+    func expired(_ session: WidgetExtensionSession) {
+        guard session.current else { return }
+        guard ContinuousClock.now >= remountAfter else { session.failed(); return }
+        remountAfter = ContinuousClock.now.advanced(by: .seconds(30))
+        session.disposed()
+        retry = UUID()
+    }
+
+    var mayReview: Bool { pending == nil && ContinuousClock.now >= reviewAfter }
+
+    func review(_ session: WidgetExtensionSession, method: String, data: Data) async throws -> Bool {
+        guard mayReview, session.current else { throw NativeHostError.overloaded }
+        let text = try JSONDecoder().decode(WidgetExtensionReview.Arguments.self, from: data).text
+        let request = WidgetExtensionProposal(id: UUID(), item: session.item, method: method,
+                                              text: text, placement: session.placement)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending = WidgetExtensionReview(session, data, continuation)
+                proposal = request
+                pending?.timeout = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                    if self?.proposal == request { self?.finishReview(false) }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if self?.proposal == request { self?.finishReview(false) }
+            }
+        }
+    }
+
+    func resolve(_ proposal: WidgetExtensionProposal, accepted: Bool, apply: @MainActor () -> Bool = { true }) async -> Bool {
+        guard self.proposal == proposal, let pending else { return false }
+        guard accepted, pending.session.current else { finishReview(false); return false }
+        guard !pending.resolving else { return false }
+        pending.resolving = true
+        let response = try? await pending.session.call(proposal.method, arguments: String(decoding: pending.data, as: UTF8.self))
+        guard self.pending === pending else { return false }
+        pending.applying = response == pending.data && pending.session.current && !Task.isCancelled
+        let result = pending.applying && apply()
+        finishReview(result)
+        return result
+    }
+
+    /// Only the confirmed native effect can capture this check. Delivery
+    /// may run after a source review changes the catalog revision.
+    func notificationCheck(_ reviewed: WidgetExtensionProposal, target: NativeTarget) -> (@MainActor () -> Bool)? {
+        guard proposal == reviewed, pending?.applying == true, let binding, gateway?.current(target) == true,
+              reviewed.method == "notifications.propose", reviewed.item.grants.contains(reviewed.method),
+              reviewed.item.active?.manifest.permissions.contains(reviewed.method) == true else { return nil }
+        return { [weak self] in
+            guard let self, self.binding == binding, self.gateway?.scope == binding, self.catalogLoaded,
+                  self.gateway?.current(target) == true,
+                  let entry = self.items.first(where: { $0.id == reviewed.item.id }) else { return false }
+            return entry.retainsMount(of: reviewed.item, on: reviewed.placement)
+        }
+    }
+
+    private func finishReview(_ accepted: Bool) {
+        guard let pending else { return }
+        self.pending = nil
+        reviewAfter = ContinuousClock.now.advanced(by: .seconds(accepted ? 2 : 30))
+        proposal = nil
+        pending.timeout?.cancel()
+        pending.continuation.resume(returning: accepted)
+    }
+}

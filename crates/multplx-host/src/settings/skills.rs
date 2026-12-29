@@ -304,7 +304,7 @@ pub fn file_refs(
 }
 
 pub fn skill_guidance(root: &Path, role: &str, project: Option<&Path>) -> Result<String, String> {
-    checkout_guidance(root, role, project, project)
+    checkout_guidance(root, role, project, project, false)
 }
 
 pub(crate) fn checkout_guidance(
@@ -312,15 +312,16 @@ pub(crate) fn checkout_guidance(
     role: &str,
     project: Option<&Path>,
     registered: Option<&Path>,
+    widget_task: bool,
 ) -> Result<String, String> {
     let home = workspace(root, false)?;
     let projects = project.map(Path::to_path_buf);
     let mut catalog = catalog(root, &home, projects.as_slice())?;
     library::skills::apply_legacy_policy(root, &mut catalog.skills, registered, project);
-    guidance(&catalog, role)
+    guidance(&catalog, role, widget_task)
 }
 
-fn guidance(catalog: &Catalog, role: &str) -> Result<String, String> {
+fn guidance(catalog: &Catalog, role: &str, widget_task: bool) -> Result<String, String> {
     let mut result = String::new();
     let mut optional = Vec::new();
     for row in catalog
@@ -329,8 +330,13 @@ fn guidance(catalog: &Catalog, role: &str) -> Result<String, String> {
         .filter(|row| row.enabled && row.available && !row.explicit_only)
     {
         if row.source == "builtin" {
-            // Bundled skills describe managed assignments and their parent routes.
-            if role == "worker" || (primary(role) && row.name == "task-delivery") {
+            // Extension guidance applies to direct threads too. The other
+            // bundled skills describe managed assignments and parent routes.
+            if row.name == "multplx-extension" {
+                if !widget_task {
+                    continue;
+                }
+            } else if role == "worker" || (primary(role) && row.name == "task-delivery") {
                 continue;
             }
             let bytes = read_bounded_regular(&row.path, 8192).map_err(|_| UNAVAILABLE)?;
@@ -361,13 +367,58 @@ mod tests {
     use super::*;
     use std::fs;
     #[test]
+    fn packaged_widget_guidance_fits_each_role_and_respects_disabled_skills() {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../macos/Runtime")
+            .canonicalize()
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("config")).unwrap();
+        let read = || Catalog::private(&runtime, home.path(), &[], &[]).unwrap();
+        let mut catalog = read();
+        let relevant = crate::tools::widget_task("Add a counter to my Home screen");
+        let ordinary = crate::tools::widget_task("Summarize my meeting notes");
+        for role in [
+            "orchestrator",
+            "coordinator",
+            "sub-orchestrator",
+            "researcher",
+            "reviewer",
+            "implementer",
+            "worker",
+        ] {
+            let launch = guidance(&catalog, role, relevant).unwrap();
+            assert_eq!(launch.matches("multplx-extension").count(), 1, "{role}");
+            assert!(launch.contains("multplx.on('ready'"));
+            assert!(launch.contains("outstanding review or startup"));
+            assert!(
+                !guidance(&catalog, role, ordinary)
+                    .unwrap()
+                    .contains("widget_stage")
+            );
+            if role == "worker" {
+                assert!(!launch.contains("task-dispatch"));
+                assert!(!launch.contains("task-delivery"));
+            }
+        }
+        let skill = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "multplx-extension")
+            .unwrap();
+        let id = skill.id.clone();
+        catalog.set_enabled(home.path(), &id, false).unwrap();
+        assert!(guidance(&read(), "worker", relevant).unwrap().is_empty());
+    }
+
+    #[test]
     fn only_enabled_role_appropriate_bundled_instructions_reach_launch() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let runtime = root.join("Runtime");
         let home = root.join("settings");
         fs::create_dir_all(home.join("config")).unwrap();
-        for name in ["task-dispatch", "task-delivery"] {
+        for name in ["task-dispatch", "task-delivery", "multplx-extension"] {
             let skill = runtime.join(".agents/skills").join(name);
             fs::create_dir_all(&skill).unwrap();
             fs::write(
@@ -378,12 +429,45 @@ mod tests {
         }
         let read = || Catalog::private(&runtime, &home, &[], &[]).unwrap();
         let mut catalog = read();
-        let root = guidance(&catalog, "orchestrator").unwrap();
+        for role in [
+            "orchestrator",
+            "coordinator",
+            "sub-orchestrator",
+            "implementer",
+            "reviewer",
+            "researcher",
+            "worker",
+        ] {
+            assert!(
+                !guidance(&catalog, role, false)
+                    .unwrap()
+                    .contains("multplx-extension")
+            );
+            assert!(
+                guidance(&catalog, role, true)
+                    .unwrap()
+                    .contains("Body for multplx-extension")
+            );
+        }
+        let extension = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "multplx-extension")
+            .unwrap()
+            .id
+            .clone();
+        catalog.set_enabled(&home, &extension, false).unwrap();
+        assert!(
+            !guidance(&read(), "worker", true)
+                .unwrap()
+                .contains("multplx-extension")
+        );
+        let root = guidance(&catalog, "orchestrator", false).unwrap();
         assert!(root.contains("Body for task-dispatch"));
         assert!(!root.contains("task-delivery"));
-        assert!(guidance(&catalog, "worker").unwrap().is_empty());
+        assert!(guidance(&catalog, "worker", false).unwrap().is_empty());
         assert!(
-            guidance(&catalog, "implementer")
+            guidance(&catalog, "implementer", false)
                 .unwrap()
                 .contains("Body for task-delivery")
         );
@@ -396,7 +480,7 @@ mod tests {
             .clone();
         catalog.set_enabled(&home, &id, false).unwrap();
         assert!(
-            !guidance(&read(), "implementer")
+            !guidance(&read(), "implementer", false)
                 .unwrap()
                 .contains("task-delivery")
         );

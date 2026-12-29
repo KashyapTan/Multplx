@@ -87,6 +87,8 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     var applicationRevision: UInt64?
     var nativeRevision: UInt64?
     var usageRevision: UInt64?
+    var widgetRevision: UInt64?
+    var widgetError: String?
     var promptSuggestionsEnabled: Bool?
     @NativeList var sessionPullRequests: [SessionPullRequest] = []
     var sessionPullRequestCount: Int?
@@ -104,7 +106,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case workspaceBackgroundActiveCount = "workspace_background_active_count"
         case workspaceBackgroundPendingCount = "workspace_background_pending_count"
         case applicationRevision = "application_revision", nativeRevision = "native_revision"
-        case usageRevision = "usage_revision"
+        case usageRevision = "usage_revision", widgetRevision = "widget_revision", widgetError = "widget_error"
         case promptSuggestionsEnabled = "prompt_suggestions_enabled"
         case sessionPullRequests = "session_pull_requests"
         case sessionPullRequestCount = "session_pull_request_count"

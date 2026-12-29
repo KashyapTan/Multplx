@@ -1,0 +1,7 @@
+{
+  "id": "courtside",
+  "name": "Courtside",
+  "sdkVersion": 1,
+  "surfaces": ["widget", "expanded", "sidebar", "window"],
+  "permissions": ["nba.liveScores"]
+}

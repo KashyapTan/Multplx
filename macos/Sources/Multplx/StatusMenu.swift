@@ -58,6 +58,12 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     func register(window: OpenWindowAction) { openWorkspace = window }
 
+    // macOS may restore only the widget if Home was closed before Quit.
+    // A later main-window registration always takes precedence.
+    func registerFallback(window: OpenWindowAction) {
+        if openWorkspace == nil { openWorkspace = window }
+    }
+
     @objc private func revalidateConnection(_ note: Notification) {
         guard !workspace.demo else { return }
         workspace.widgets.recoverSleepIfNeeded(demo: workspace.demo)
@@ -80,17 +86,20 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if MacAppUpdateLaunch.handingOff { return .terminateNow }
         if MacAppUpdateLaunch.installing { return .terminateCancel }
+        if workspace.widgets.handoff.extensionWrites > 0 { return waitForSave("A widget") }
         return workspace.widgets.handoff.requestQuit { reviewQuit(sender) }
     }
 
+    private func waitForSave(_ name: String) -> NSApplication.TerminateReply {
+        let alert = NSAlert()
+        alert.messageText = name + " is still saving"
+        alert.informativeText = "Wait for saving to finish, then quit again."
+        alert.runModal(outsideCancel: .alertFirstButtonReturn)
+        return .terminateCancel
+    }
+
     private func reviewQuit(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if workspace.copyTrayWrites.busy {
-            let alert = NSAlert()
-            alert.messageText = "Copy Tray is still saving"
-            alert.informativeText = "Wait for saving to finish, then quit again."
-            alert.runModal(outsideCancel: .alertFirstButtonReturn)
-            return .terminateCancel
-        }
+        if workspace.copyTrayWrites.busy { return waitForSave("Copy Tray") }
         guard workspace.widgetNotes.confirmQuit() else { return .terminateCancel }
         let host = workspace.host
         guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return finishQuit(sender) }
@@ -128,7 +137,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
 
     private func finishQuit(_ sender: NSApplication,
                             stopHost: (@MainActor () async throws -> Void)? = nil) -> NSApplication.TerminateReply {
-        if stopHost == nil && !workspace.widgets.awake.needsCleanup {
+        if stopHost == nil && !workspace.widgets.awake.needsCleanup && !workspace.host.hasWidgetMounts {
             workspace.host.finishSession()
             return .terminateNow
         }
@@ -147,6 +156,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
                 }
             }
             do {
+                if stopHost == nil { await workspace.host.releaseWidgetViewer() }
                 try await stopHost?()
                 workspace.host.finishSession()
                 sender.reply(toApplicationShouldTerminate: true)
@@ -213,7 +223,10 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag, openWorkspace != nil else { return true }
+        // Another visible window can belong to a widget. Only the main
+        // workspace installs this focus anchor.
+        let main = workspace.overlayFocus.anchor?.window
+        guard openWorkspace != nil, !flag || main?.isVisible != true || main?.isMiniaturized == true else { return true }
         showWorkspace()
         return false
     }

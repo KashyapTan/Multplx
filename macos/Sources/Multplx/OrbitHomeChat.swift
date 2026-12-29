@@ -115,6 +115,9 @@ struct OrbitHomeChat: View {
         .id(controller.main?.id)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-home-chat")
+        // The shared widget browser also spans the transparent gap over
+        // Home chat. Give these controls priority within their own bounds.
+        .accessibilitySortPriority(1)
         // The tray overlaps the native graph. Keep it outside the dock's
         // accessibility group so only its own bounds take priority there.
         .chatMessageSurface(compact: true)

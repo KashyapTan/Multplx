@@ -10,6 +10,8 @@ struct AgentThreadRail: View {
     var covered = false
     let close: () -> Void
 
+    @State private var selectedWidget: String?
+
     private var stale: Bool {
         !workspace.store.hasLiveProjection || scope.snapshot.freshness.partial ||
             scope.snapshot.primary?.nativeTarget?.conversationID != workspace.displayedSessionID
@@ -17,12 +19,15 @@ struct AgentThreadRail: View {
 
     var body: some View {
         let tasks = AgentRailTask.rows(scope: scope, state: workspace.host.snapshot)
+        let widgets = stale || scope.readOnly ? [] : workspace.conversationWidgets(.sidebar)
+        let showingWidget = widgets.contains { $0.id == selectedWidget }
         GeometryReader { proxy in
             let compact = proxy.size.height < 460
             let height = min(proxy.size.height * 0.55, max(compact ? 104 : 140,
                              CGFloat(tasks.count) * 61 + (compact ? 62 : 87)))
             VStack(spacing: 0) {
-                AgentRailTasks(tasks: tasks, stale: stale, compact: compact, select: select, close: close)
+                AgentRailTasks(tasks: tasks, stale: stale, compact: compact, widgets: widgets,
+                               selectedWidget: $selectedWidget, select: select, close: close)
                     .frame(height: height)
                 Divider()
                 GeometryReader { area in
@@ -38,7 +43,19 @@ struct AgentThreadRail: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
             }
+            .disabled(showingWidget)
+            .allowsHitTesting(!showingWidget)
+            .accessibilityHidden(showingWidget)
+            .opacity(showingWidget ? 0 : 1)
+            .overlay {
+                if showingWidget, !covered {
+                    WidgetConversationPanel(workspace: workspace, placement: .sidebar, items: widgets,
+                                            selection: $selectedWidget) { selectedWidget = nil }
+                }
+            }
         }
+        .onChange(of: scope.target.conversationID) { selectedWidget = nil }
+        .onChange(of: showingWidget) { if !showingWidget { selectedWidget = nil } }
         .background(AstraStyle.rail)
         .agentPanelCovered(covered, identifier: "agent-thread-rail")
     }
@@ -100,6 +117,8 @@ private struct AgentRailTasks: View {
     let tasks: [AgentRailTask]
     let stale: Bool
     let compact: Bool
+    let widgets: [WidgetExtensionItem]
+    @Binding var selectedWidget: String?
     let select: (NativeTarget) -> Void
     let close: () -> Void
 
@@ -125,6 +144,9 @@ private struct AgentRailTasks: View {
                 .help("Filter tasks")
                 .accessibilityIdentifier("agent-rail-tasks-filter")
                 Spacer(minLength: 0)
+                if !widgets.isEmpty {
+                    WidgetConversationPicker(items: widgets, placement: .sidebar, selection: $selectedWidget)
+                }
                 AstraIconButton("Close Tasks and Git", icon: "panel-left", size: 16, action: close)
                     .scaleEffect(x: -1, y: 1)
                     .accessibilityIdentifier("agent-rail-close")
