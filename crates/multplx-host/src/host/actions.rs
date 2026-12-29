@@ -1021,9 +1021,8 @@ impl Host {
             let result = state.perform(&self.home, actor, &invocation.id, invocation.action);
             if image_status.is_some()
                 && let Err(reason) = &result
-                && reason == images::INVALID_FORMAT
             {
-                self.note_invalid_image(actor)?;
+                self.note_invalid_image(actor, reason)?;
             }
             result?
         };

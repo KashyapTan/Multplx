@@ -373,9 +373,10 @@ struct ChatMessageRows<Actions: View>: View {
 
     @ViewBuilder private func content(_ group: ChatMessageGroup) -> some View {
         let handoff = group.first.role == .handoff
+        let imageFailure = group.first.role == .imageFailure
         if case .peer(let peer) = group.first.role {
             PeerMessageRow(peer: peer, text: group.first.text, timestamp: group.first.timestamp)
-        } else if handoff || (group.first.role == .recovery && group.first.status == "interrupted") {
+        } else if handoff || imageFailure || (group.first.role == .recovery && group.first.status == "interrupted") {
             let warning = !handoff || group.first.status == "failed"
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 AstraIcon(warning ? "circle-alert" : "handoff", size: 14)
@@ -384,7 +385,8 @@ struct ChatMessageRows<Actions: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(handoff ? "chat-handoff-notice" : "chat-command-denied")
+            .accessibilityIdentifier(imageFailure ? "chat-image-failure" :
+                (handoff ? "chat-handoff-notice" : "chat-command-denied"))
         } else if group.first.role == .recovery {
             VStack(alignment: .leading, spacing: 6) {
                 AstraLabel(group.first.status == "held" ? "Previous input held" : "Previous action unverified",

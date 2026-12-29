@@ -145,8 +145,7 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     assert_eq!(displayed(&host, &next), originals[1..]);
 }
 
-#[test]
-fn compressed_png_with_ancillary_and_split_data_chunks_is_shown_once() {
+fn solid_png(width: u32, height: u32) -> Vec<u8> {
     use flate2::{Compression, Crc, write::ZlibEncoder};
     use std::io::Write;
 
@@ -160,18 +159,26 @@ fn compressed_png_with_ancillary_and_split_data_chunks_is_shown_once() {
         png.extend(data);
         png.extend(crc.sum().to_be_bytes());
     };
-    let mut header = 1536u32.to_be_bytes().to_vec();
-    header.extend(960u32.to_be_bytes());
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend(height.to_be_bytes());
     header.extend([8, 2, 0, 0, 0]);
     chunk(b"IHDR", &header);
     chunk(b"sRGB", &[0]);
     let mut encoder = ZlibEncoder::new(vec![], Compression::best());
-    encoder.write_all(&vec![0; (1 + 1536 * 3) * 960]).unwrap();
+    let row = vec![0; 1 + width as usize * 3];
+    for _ in 0..height {
+        encoder.write_all(&row).unwrap();
+    }
     let data = encoder.finish().unwrap();
     chunk(b"IDAT", &data[..1]);
     chunk(b"IDAT", &data[1..]);
     chunk(b"IEND", &[]);
+    png
+}
 
+#[test]
+fn compressed_png_with_ancillary_and_split_data_chunks_is_shown_once() {
+    let png = solid_png(1536, 960);
     let (_tmp, mut host, actor) = fixture();
     let cwd = pin(&mut host, &actor);
     fs::write(cwd.join("calibration.png"), &png).unwrap();
@@ -183,6 +190,58 @@ fn compressed_png_with_ancillary_and_split_data_chunks_is_shown_once() {
     let images = displayed(&host, &actor);
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].size, png.len() as u64);
+}
+
+#[test]
+fn local_jpeg_and_webp_keep_their_original_formats() {
+    // One gray JPEG pixel and the red/green WebP from ChatImageTests.
+    const JPEG: &str = "/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=";
+    const WEBP: &str = "UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAAA+w//Mf8x8VMqL/AQA=";
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    fs::write(cwd.join("sample.jpg"), STANDARD.decode(JPEG).unwrap()).unwrap();
+    fs::write(cwd.join("sample.webp"), STANDARD.decode(WEBP).unwrap()).unwrap();
+    let show = json!({"action":"show","images":[{"path":"sample.jpg"},{"path":"sample.webp"}]});
+    let saved = replay(&mut host, &actor, "show", "mx_images", show);
+    assert_eq!(saved["images"][0]["mime"], "image/jpeg");
+    assert_eq!(saved["images"][1]["mime"], "image/webp");
+    assert_eq!(displayed(&host, &actor).len(), 2);
+}
+
+#[test]
+fn png_viewer_dimensions_are_checked_before_any_shown_receipt() {
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    let path = cwd.join("wide.png");
+    let show = json!({"action":"show","images":[{"path":"wide.png"}]});
+    fs::write(&path, solid_png(16_385, 1)).unwrap();
+    let before = host.store.cursor();
+    for call in ["wide", "again"] {
+        let Err(Fault("invalid_state", reason)) =
+            host.call(&actor, call, "mx_images", show.clone())
+        else {
+            panic!("expected a PNG dimension error")
+        };
+        assert!(reason.contains("16,384") && reason.contains("40 million"));
+    }
+    assert!(displayed(&host, &actor).is_empty());
+    assert_eq!(host.store.cursor(), before + 1);
+    let snapshot = host.snapshot();
+    let rows = &snapshot.agents[0].messages;
+    let note = rows
+        .iter()
+        .find(|row| row.id.ends_with(":image-dimensions"))
+        .unwrap();
+    assert_eq!(note.role, "system");
+    assert_eq!(note.status, "failed");
+    assert!(!note.text.contains("wide.png"));
+
+    fs::write(&path, solid_png(16_384, 1)).unwrap();
+    assert_eq!(
+        replay(&mut host, &actor, "fixed", "mx_images", show)["status"],
+        "shown"
+    );
+    assert_eq!(displayed(&host, &actor).len(), 1);
 }
 
 #[test]
