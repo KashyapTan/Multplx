@@ -72,6 +72,50 @@ fn context(state: &State, target: &Target) -> Result<String, String> {
 }
 
 #[test]
+fn delegated_writing_reaches_main_in_the_artifact_before_acceptance() {
+    let (_tmp, mut host, main) = fixture_with_message("Delegate a numbered list of 48 clouds");
+    call(
+        &mut host,
+        &main,
+        "writing",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"atlas","name":"Atlas","role":"researcher","text":"Write 48 entries"}
+        ]}),
+    );
+    let body = (1..=48)
+        .map(|i| format!("{i}. Cloud {i} — a patch of sunlit mist."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(body.len() > 1024);
+    let proof = complete(&mut host, "atlas", &body);
+    let writer = child(&host, "atlas");
+    let state = host.store.state();
+    let task = state.tree.item(&writer).unwrap().unwrap();
+    assert!(task.project_id.is_none());
+    assert_eq!(state.chats[MAIN].queue.items().len(), 1);
+    assert!(!state.chats[MAIN].queue.items()[0].text.contains(&body));
+    let token = binding(&mut host, &main, "inspect", "atlas");
+    let read = call(
+        &mut host,
+        &main,
+        "read",
+        "mx_read_evidence",
+        json!({"binding":token,"evidence_id":proof}),
+    );
+    assert!(read["artifact"].as_str().unwrap().ends_with(&body));
+    assert!(!host.store.state().tree.delivered(&writer).unwrap());
+    call(
+        &mut host,
+        &main,
+        "accept",
+        "mx_deliver",
+        json!({"binding":token,"text":"Checked all entries"}),
+    );
+    assert!(host.store.state().tree.delivered(&writer).unwrap());
+}
+
+#[test]
 fn direct_reports_reach_the_project_free_dependent_and_survive_resume() {
     let (tmp, mut host, main) = fixture();
     let a = project(&tmp, &mut host, "private-a");
