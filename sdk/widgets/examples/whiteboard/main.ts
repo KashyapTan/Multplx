@@ -1,4 +1,4 @@
-import type { JSONValue } from "../../index";
+import type { JSONValue, Stored } from "../../index";
 
 type Point = [number, number];
 type Stroke = { pen: number; points: Point[] };
@@ -33,7 +33,7 @@ function restore(value: JSONValue): Stroke[] {
 
 multplx.initialize(async ({preview}) => {
     const doc = await multplx.storage.read();
-    let revision = doc.revision, ready = false;
+    let revision = doc.revision, notified = revision, ready = false;
     const strokes = restore(doc.value);
     const redo: Stroke[] = [];
     const canvas = document.querySelector("canvas")!;
@@ -44,7 +44,7 @@ multplx.initialize(async ({preview}) => {
     const forward = document.querySelector<HTMLButtonElement>("#redo")!;
     const palette = [...document.querySelectorAll<HTMLButtonElement>("[aria-pressed]")];
     let pen = 0, paint = 0, changes = 0, saved = 0, saving = false, paused = false;
-    let recovery: "check" | "discard" | undefined;
+    let recovery: "check" | "discard" | "reload" | undefined;
     let active: Stroke | undefined, pointer: number | undefined, cursor: Point | undefined;
     let count = strokes.reduce((n, line) => n + line.points.length, 0);
     const actions = new AbortController();
@@ -100,6 +100,17 @@ multplx.initialize(async ({preview}) => {
         if (!paint && !paused) paint = requestAnimationFrame(draw);
     }
 
+    function replace(latest: Stored) {
+        const replacement = restore(latest.value);
+        strokes.splice(0, strokes.length, ...replacement);
+        redo.length = 0;
+        count = strokes.reduce((n, line) => n + line.points.length, 0);
+        revision = latest.revision;
+        saved = changes;
+        status.textContent = "Saved";
+        invalidate();
+    }
+
     function unsaved(step: "check" | "discard" = "check") {
         recovery = step;
         status.textContent = step === "check" ? "Unsaved" : "Unsaved · Board changed";
@@ -112,21 +123,19 @@ multplx.initialize(async ({preview}) => {
     async function recover(event: MouseEvent) {
         // A double-click on Check must not also confirm a newly offered discard.
         if (event?.detail > 1 || !recovery || saving || paused || active) return;
+        if (recovery === "reload") {
+            recovery = undefined;
+            return sync();
+        }
         const before = changes;
         saving = retry.disabled = true;
         try {
             const latest = await multplx.storage.read();
             if (actions.signal.aborted || paused) return;
+            if (latest.revision < Math.max(notified, revision)) return unsaved();
             if (latest.revision !== revision || recovery === "discard") {
                 if (recovery !== "discard" || changes !== before || active) return unsaved("discard");
-                const replacement = restore(latest.value);
-                strokes.splice(0, strokes.length, ...replacement);
-                redo.length = 0;
-                count = strokes.reduce((n, line) => n + line.points.length, 0);
-                revision = latest.revision;
-                saved = changes;
-                status.textContent = "Saved";
-                invalidate();
+                replace(latest);
             }
             retry.hidden = true;
             recovery = undefined;
@@ -135,16 +144,29 @@ multplx.initialize(async ({preview}) => {
         } finally {
             saving = retry.disabled = false;
         }
-        if (!recovery) void save();
+        if (!recovery) void sync();
     }
 
-    // Serialize compare-and-swap writes. Concurrent edits never silently overwrite another window.
-    async function save() {
+    // Serialize reads and writes. A notification never advances the base of a local edit.
+    async function sync() {
         if (!ready || saving || recovery || paused || preview || actions.signal.aborted) return;
         saving = true;
         retry.hidden = true;
         try {
-            while (saved !== changes && !paused && !actions.signal.aborted) {
+            while (!paused && !actions.signal.aborted) {
+                if (notified > revision) {
+                    if (saved !== changes) return unsaved("discard");
+                    status.textContent = "Board changed";
+                    if (active) return;
+                    const target = notified;
+                    const latest = await multplx.storage.read();
+                    if (paused || actions.signal.aborted || active) return;
+                    if (saved !== changes) return unsaved("discard");
+                    if (latest.revision < target) throw new Error("Older saved board");
+                    if (latest.revision >= notified) replace(latest);
+                    continue;
+                }
+                if (saved === changes) return;
                 status.textContent = "Saving…";
                 const batch = changes;
                 const next = await multplx.storage.write(revision, {format: 1, strokes});
@@ -153,7 +175,13 @@ multplx.initialize(async ({preview}) => {
                 status.textContent = "Saved";
             }
         } catch {
-            unsaved();
+            if (saved !== changes) unsaved();
+            else if (!paused && !actions.signal.aborted) {
+                recovery = "reload";
+                status.textContent = "Board changed";
+                retry.textContent = "Reload board";
+                retry.hidden = false;
+            }
         } finally {
             saving = false;
         }
@@ -163,7 +191,7 @@ multplx.initialize(async ({preview}) => {
         changes++;
         if (recovery) unsaved();
         invalidate();
-        void save();
+        void sync();
     }
 
     function history(undo: boolean) {
@@ -201,6 +229,7 @@ multplx.initialize(async ({preview}) => {
         }
         active = undefined;
         pointer = undefined;
+        if (!commit && notified > revision) void sync();
         invalidate();
     }
 
@@ -219,7 +248,11 @@ multplx.initialize(async ({preview}) => {
     multplx.on("ready", () => {
         ready = true;
         if (!changes) status.textContent = "Saved";
-        void save();
+        void sync();
+    });
+    multplx.storage.onChange(next => {
+        notified = Math.max(notified, next);
+        void sync();
     });
     palette.forEach((button, index) => button.addEventListener("click", () => {
         pen = index;
@@ -293,7 +326,7 @@ multplx.initialize(async ({preview}) => {
         paused = false;
         observer.observe(canvas);
         invalidate();
-        void save();
+        void sync();
     });
     multplx.on("destroy", () => {
         actions.abort();

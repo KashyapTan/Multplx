@@ -411,14 +411,23 @@ extension ChatReaderTests {
                 return clip.bounds.width != before
             }
             try await afterLayout(view)
+            // Layout can enqueue the reader's paragraph correction. Let it run
+            // before measuring the clip or computing the next wheel delta.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
         }
         func scrollTo(_ target: CGFloat) async throws {
+            let start = clip.bounds.minY
             // Send a real wheel delta only to this hidden scroll view.
             let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                             wheel1: Int32(clip.bounds.minY - target), wheel2: 0, wheel3: 0))
+                                             wheel1: Int32(start - target), wheel2: 0, wheel3: 0))
             scroll.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
-            try await view.wait(for: "wheel position") { abs(clip.bounds.minY - target) < 2 }
+            try await view.wait(for: "wheel from \(start) to \(target) at width \(clip.bounds.width)") {
+                abs(clip.bounds.minY - target) < 2
+            }
             try await afterLayout(view)
+            #expect(abs(clip.bounds.minY - target) < 2)
         }
         func read(_ index: Int) async throws {
             let row = try #require(plot(index))
@@ -455,7 +464,9 @@ extension ChatReaderTests {
             #expect(abs(clip.bounds.minY - origin) < 1)
         }
         try await resize(696)
+        #expect(crossesTop(15))
         try await read(10)
+        #expect(crossesTop(10))
         try await resize(width)
         #expect(crossesTop(10))
 

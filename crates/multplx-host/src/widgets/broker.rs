@@ -2,7 +2,6 @@
 //! and mount on *every* read, including cache hits. Readers renew only while
 //! visible. No timers, queued network requests or permanent worker threads.
 mod git;
-mod jira;
 #[cfg(test)]
 mod tests;
 mod web;
@@ -13,7 +12,6 @@ use multplx_domain::project_registry::ProjectBinding;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -28,7 +26,6 @@ const MAX_READERS: usize = 128;
 const RETAIN: Duration = Duration::from_secs(900);
 const BUSY: &str = "Widget reads are busy. Try again shortly.";
 const UNAVAILABLE: &str = "This widget source is unavailable.";
-const CHANGED: &str = "The Jira connection changed. Review the new connection in Widgets settings.";
 const FAILED: &str = "This source could not complete a safe read.";
 
 #[derive(Clone, Copy, Debug)]
@@ -58,8 +55,8 @@ impl Failure {
 /// The fetcher returns a projected response and the minimum interval in seconds.
 type Refresh = Result<(Value, u64), Failure>;
 
-// Submitted starts at the last authorization check before a GET or
-// tools/call. A disconnect after this point has an uncertain outcome.
+// Submitted starts at the final cancellation check before a GET.
+// A disconnect after this point has an uncertain outcome.
 #[derive(Clone, Copy)]
 enum Dispatch {
     Checking,
@@ -68,30 +65,26 @@ enum Dispatch {
 
 #[derive(Clone, Eq, PartialEq)]
 enum Source {
-    Scores,
     Public(String),
     Git(ProjectBinding),
-    Jira(String),
 }
 
 impl Source {
     fn interval(&self) -> u64 {
         match self {
-            Self::Scores => 30,
             Self::Git(_) => 15,
-            Self::Public(_) | Self::Jira(_) => 300,
+            Self::Public(_) => 300,
         }
     }
 
     fn private(&self) -> bool {
-        matches!(self, Self::Git(_) | Self::Jira(_))
+        matches!(self, Self::Git(_))
     }
 
     /// Every request for a private snapshot renews the source check on a
     /// worker. Existing data never authorizes a new reader by itself.
     fn run(
         &self,
-        home: &Path,
         cached: bool,
         cancelled: &dyn Fn() -> bool,
         dispatch: &Cell<Dispatch>,
@@ -100,34 +93,16 @@ impl Source {
             return Err(Failure::retry(UNAVAILABLE));
         }
         match self {
-            Self::Scores => Ok((Some(web::fetch(None, cancelled, dispatch)?), None)),
-            Self::Public(url) => Ok((Some(web::fetch(Some(url), cancelled, dispatch)?), None)),
+            Self::Public(url) => web::fetch(url, cancelled, dispatch).map(Some),
             Self::Git(project) => {
                 if !project.at_registered_location() {
                     return Err(Failure::retry(git::UNAVAILABLE));
                 }
-                let data = if cached {
-                    None
+                if cached {
+                    Ok(None)
                 } else {
-                    Some(git::fetch(project, cancelled)?)
-                };
-                Ok((data, None))
-            }
-            Self::Jira(pin) => {
-                let review = jira::Review::resolve(home).map_err(Failure::stop)?;
-                if &review.pin != pin {
-                    return Err(Failure::stop(CHANGED));
+                    git::fetch(project, cancelled).map(Some)
                 }
-                let data = if cached {
-                    None
-                } else {
-                    Some(review.binding.fetch(
-                        home,
-                        &|| cancelled() || !review.current(home),
-                        dispatch,
-                    )?)
-                };
-                Ok((data, Some(review)))
             }
         }
     }
@@ -135,22 +110,16 @@ impl Source {
 
 // A missing payload is a successful verification of a retained projection.
 // The private source check is single-use per requesting mount.
-type Outcome = Result<(Option<(Value, u64)>, Option<jira::Review>), Failure>;
+type Outcome = Result<Option<(Value, u64)>, Failure>;
 
 struct Permit {
     issued: Instant,
     readers: Vec<Weak<AtomicBool>>,
-    jira: Option<jira::Review>,
 }
 
 impl Permit {
-    fn take(&mut self, home: &Path, now: Instant, live: &Arc<AtomicBool>) -> bool {
-        if now.saturating_duration_since(self.issued) > Duration::from_secs(3)
-            || self
-                .jira
-                .as_ref()
-                .is_some_and(|review| !review.current(home))
-        {
+    fn take(&mut self, now: Instant, live: &Arc<AtomicBool>) -> bool {
+        if now.saturating_duration_since(self.issued) > Duration::from_secs(3) {
             return false;
         }
         if let Some(index) = self
@@ -165,8 +134,23 @@ impl Permit {
     }
 }
 
-fn unavailable(message: &str, retry_ms: u64) -> Value {
-    json!({"version":0,"asOf":null,"stale":true,"data":null,"error":message,"retry_after_ms":retry_ms})
+// Only host-defined codes and fixed copy can cross the bridge. No connector
+// diagnostics, source destinations, session identity or project paths.
+fn unavailable(message: &'static str, retry_ms: u64) -> Value {
+    let reason = match message {
+        git::UNAVAILABLE => "project",
+        _ => "unavailable",
+    };
+    json!({"version":0,"asOf":null,"stale":true,"data":null,
+           "error":message,"reason":reason,"retry_after_ms":retry_ms})
+}
+
+pub(crate) fn unknown_source() -> Value {
+    unavailable(UNAVAILABLE, 300_000)
+}
+
+pub(crate) fn missing_project() -> Value {
+    unavailable(git::UNAVAILABLE, 15_000)
 }
 
 struct Snapshot {
@@ -350,7 +334,7 @@ impl Entry {
             self.cancellations = 0;
             match result {
                 Err(error) => self.finish(Err(error), completed),
-                Ok((payload, jira)) => {
+                Ok(payload) => {
                     if let Some(payload) = payload {
                         self.finish(Ok(payload), completed);
                     }
@@ -363,7 +347,6 @@ impl Entry {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .clone(),
-                            jira,
                         });
                     }
                 }
@@ -405,7 +388,7 @@ impl Entry {
             || (visible && now.duration_since(self.used) < RETAIN)
     }
 
-    fn read(&mut self, home: &Path, now: Instant, live: &Arc<AtomicBool>, capacity: bool) -> Value {
+    fn read(&mut self, now: Instant, live: &Arc<AtomicBool>, capacity: bool) -> Value {
         if !self.viewers.admit(live) {
             return unavailable(BUSY, 5000);
         }
@@ -419,7 +402,7 @@ impl Entry {
             && !self
                 .permit
                 .as_mut()
-                .is_some_and(|permit| permit.take(home, now, live));
+                .is_some_and(|permit| permit.take(now, live));
         if refresh || check {
             if !capacity {
                 return unavailable(BUSY, 2000);
@@ -431,7 +414,6 @@ impl Entry {
                 }
                 return json!({"retry_after_ms":delay});
             }
-            let home = home.to_owned();
             let source = self.source.clone();
             // Cancellation is scoped to the readers of this operation,
             // independently of any earlier reads on another visible mount.
@@ -445,7 +427,7 @@ impl Entry {
                 .name("widget-read".into())
                 .spawn(move || {
                     let dispatch = Cell::new(Dispatch::Checking);
-                    let result = source.run(&home, !refresh, &|| !viewers.any(), &dispatch);
+                    let result = source.run(!refresh, &|| !viewers.any(), &dispatch);
                     let result = if viewers.any() {
                         result
                     } else {
@@ -477,104 +459,17 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Broker {
-    home: PathBuf,
     entries: Vec<Entry>,
-    review_job: Option<JoinHandle<Result<jira::Review, &'static str>>>,
-    reviewed: Option<jira::Review>,
 }
 
 impl Broker {
-    pub(crate) fn new(home: &Path) -> Self {
-        Self {
-            home: home.to_owned(),
-            entries: Vec::new(),
-            review_job: None,
-            reviewed: None,
-        }
-    }
-
     /// Called on native unmount, expiry and revocation too. There is no
     /// periodic work when the board is absent.
     pub(crate) fn prune(&mut self) {
         let now = Instant::now();
-        if self
-            .reviewed
-            .as_ref()
-            .is_some_and(|review| !review.current(&self.home))
-        {
-            self.reviewed = None;
-        }
         self.entries.retain_mut(|entry| entry.keep(now));
-    }
-
-    // Native Settings only. No MCP discovery or service request occurs
-    // before the user approves this connection and the fixed operation.
-    pub(crate) fn jira_review(&mut self) -> Value {
-        self.prune();
-        if let Some(job) = &self.review_job {
-            if !job.is_finished() {
-                return json!({"retry_after_ms":500});
-            }
-            return self.finish_review();
-        }
-        if let Some(review) = &self.reviewed
-            && review.checked.elapsed() < Duration::from_secs(1)
-        {
-            return review.details();
-        }
-        if !self.capacity() {
-            return json!({"retry_after_ms":500});
-        }
-        let home = self.home.clone();
-        match std::thread::Builder::new()
-            .name("widget-review".into())
-            .spawn(move || jira::Review::resolve(&home))
-        {
-            Ok(job) => {
-                self.review_job = Some(job);
-                json!({"retry_after_ms":500})
-            }
-            Err(_) => json!({"error":BUSY}),
-        }
-    }
-
-    fn finish_review(&mut self) -> Value {
-        let result = self
-            .review_job
-            .take()
-            .expect("review job")
-            .join()
-            .unwrap_or(Err(FAILED));
-        self.reviewed = None;
-        match result {
-            Ok(review) if review.current(&self.home) => {
-                let details = review.details();
-                self.reviewed = Some(review);
-                details
-            }
-            Ok(_) => json!({"error":CHANGED}),
-            Err(message) => json!({"error":message}),
-        }
-    }
-
-    pub(crate) fn accepts_jira_pin(&self, pin: &str) -> bool {
-        self.reviewed
-            .as_ref()
-            .is_some_and(|review| review.pin == pin && review.current(&self.home))
-    }
-
-    pub(crate) fn read_jira(&mut self, pin: &str, live: &Arc<AtomicBool>) -> Value {
-        if !live.load(Ordering::Acquire)
-            || pin.len() != 64
-            || !pin
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        {
-            return unavailable(CHANGED, 300_000);
-        }
-        self.prune();
-        self.schedule(Source::Jira(pin.to_owned()), live)
     }
 
     fn capacity(&self) -> bool {
@@ -582,11 +477,6 @@ impl Broker {
             .iter()
             .filter(|entry| entry.job.is_some())
             .count()
-            + usize::from(
-                self.review_job
-                    .as_ref()
-                    .is_some_and(|job| !job.is_finished()),
-            )
             < MAX_JOBS
     }
 
@@ -609,17 +499,16 @@ impl Broker {
             ("workspace.summary", None) => {
                 return summary(counts).unwrap_or_else(|| unavailable(UNAVAILABLE, 5000));
             }
-            ("nba.liveScores", None) => Source::Scores,
             ("git.changes", None) => {
                 let Some(project) = project else {
-                    return unavailable(git::UNAVAILABLE, 15_000);
+                    return missing_project();
                 };
                 Source::Git(project.clone())
             }
             (name, Some(url)) if public_name(name) && validate_source(url).is_ok() => {
                 Source::Public(url.to_owned())
             }
-            _ => return unavailable(UNAVAILABLE, 300_000),
+            _ => return unknown_source(),
         };
         self.schedule(source, live)
     }
@@ -635,7 +524,7 @@ impl Broker {
                 self.entries.len() - 1
             }
         };
-        let reply = self.entries[index].read(&self.home, now, live, capacity);
+        let reply = self.entries[index].read(now, live, capacity);
         if live.load(Ordering::Acquire) {
             reply
         } else {

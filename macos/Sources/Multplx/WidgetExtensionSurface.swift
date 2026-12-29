@@ -8,6 +8,8 @@ import WebKit
     var placement: String { get }
     var html: String { get }
     var preview: Bool { get }
+    var current: Bool { get }
+    func observeStorage(_ changed: (@MainActor (UInt64) -> Void)?)
     func request(_ encoded: Data) async throws -> Data
     func ready() async throws
     func failed()
@@ -129,6 +131,8 @@ private final class WidgetBrowser: WKWebView {
         let url: URL
         var frame: CGRect
         var ready = false
+        var storageRevision: UInt64 = 0
+        var notifyingStorage = false
         var receipt: Task<Void, Never>?
         var timeout: Task<Void, Never>?
         struct Pending {
@@ -168,6 +172,7 @@ private final class WidgetBrowser: WKWebView {
         }
 
         func dispose(failed: Bool) {
+            if !session.preview { session.observeStorage(nil) }
             timeout?.cancel()
             receipt?.cancel()
             receipt = nil
@@ -248,6 +253,14 @@ private final class WidgetBrowser: WKWebView {
                 continue
             }
             slots[slot.handle] = slot
+            if !slot.session.preview {
+                slot.session.observeStorage { [weak self, weak slot] revision in
+                    guard let self, let slot, slots[slot.handle] === slot, slot.session.current,
+                          revision > slot.storageRevision, revision <= 9_007_199_254_740_991 else { return }
+                    slot.storageRevision = revision
+                    notifyStorage(slot)
+                }
+            }
             arm(slot, after: initializationTimeout)
             dirty = true
         }
@@ -333,6 +346,24 @@ private final class WidgetBrowser: WKWebView {
             guard case .success(let value) = result, value as? Bool == true else { stop(failed: true); return }
             displayed = frames
             if dirty { render() } else { clip() }
+        }
+    }
+
+    /// Keep just the newest revision during startup or an in-flight delivery.
+    /// The native reload action remains available even if the event is lost.
+    private func notifyStorage(_ slot: Slot) {
+        let revision = slot.storageRevision
+        guard revision > 0, !slot.notifyingStorage, slot.ready, slots[slot.handle] === slot,
+              !slot.session.preview, slot.session.current,
+              loaded, let browser, let shell, browser.url == shell else { return }
+        slot.notifyingStorage = true
+        browser.callAsyncJavaScript("return globalThis.multplx.storageChanged(handle, revision)",
+                                    arguments: ["handle": slot.handle, "revision": NSNumber(value: revision)],
+                                    in: nil, in: world) { [weak self, weak browser, weak slot] _ in
+            guard let self, let browser, browser === self.browser,
+                  let slot, slots[slot.handle] === slot else { return }
+            slot.notifyingStorage = false
+            if slot.storageRevision > revision { notifyStorage(slot) }
         }
     }
 
@@ -432,6 +463,7 @@ private final class WidgetBrowser: WKWebView {
                 slot.ready = true
                 if !slot.session.preview { arm(slot, after: .seconds(18)) }
                 reply(WidgetFrameMessage.ok, nil)
+                notifyStorage(slot)
             }
         case .heartbeat:
             guard slot.ready else { reply(nil, "Not ready"); return }
@@ -448,10 +480,16 @@ private final class WidgetBrowser: WKWebView {
             let task = Task { [weak self, weak slot] in
                 guard let slot, !Task.isCancelled, slot.requests[id] != nil else { return }
                 slot.requests[id]?.saving = event.method == "storage.write"
-                let data = try? await slot.session.request(request)
+                let response: String?
+                do {
+                    response = WidgetFrameMessage.reply(try await slot.session.request(request))
+                } catch is WidgetStorageConflict where event.method == "storage.write" && !slot.session.preview {
+                    response = WidgetFrameMessage.storageConflict
+                } catch {
+                    response = nil
+                }
                 guard let pending = slot.requests.removeValue(forKey: id) else { return }
-                guard let data, !Task.isCancelled,
-                      self?.slots[event.handle] === slot, let response = WidgetFrameMessage.reply(data) else {
+                guard let response, !Task.isCancelled, self?.slots[event.handle] === slot, slot.session.current else {
                     pending.reply(WidgetFrameMessage.denied, nil)
                     return
                 }
@@ -462,9 +500,10 @@ private final class WidgetBrowser: WKWebView {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard webView === browser, action.sourceFrame.isMainFrame,
-              action.navigationType == .other, !action.shouldPerformDownload,
-              loads.allow(action.request, main: action.targetFrame?.isMainFrame) else { return .cancel }
+        guard webView === browser, let shell, action.navigationType == .other, !action.shouldPerformDownload,
+              loads.allow(action.request, main: action.targetFrame?.isMainFrame,
+                          sourceIsMain: action.sourceFrame.isMainFrame, loadingShell: loaded ? nil : shell)
+        else { return .cancel }
         return .allow
     }
 

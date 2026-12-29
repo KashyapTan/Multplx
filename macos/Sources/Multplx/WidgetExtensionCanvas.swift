@@ -4,6 +4,15 @@ struct WidgetExtensionSlot: Equatable {
     let id: String
     let frame: CGRect
     let placement: String
+
+    /// Keep the native control outside the renderer's hit region. For a
+    /// short card, take space from the trailing edge to retain its height.
+    var recoveryFrames: (control: CGRect, content: CGRect) {
+        let below = frame.height >= 72 || frame.width < frame.height
+        let room = below ? frame.height : frame.width
+        let split = frame.divided(atDistance: min(24, room / 2), from: below ? .maxYEdge : .maxXEdge)
+        return (split.slice, split.remainder)
+    }
 }
 
 /// Membership depends on visibility and active code. Resizing, zooming, a
@@ -25,6 +34,18 @@ struct WidgetExtensionSlot: Equatable {
             let mounts = pool.mounts(for: active, plan: plan)
             ZStack {
                 if !mounts.isEmpty { WidgetExtensionSurface(mounts: mounts) }
+                ForEach(active, id: \.id) { slot in
+                    if let session = pool.session(for: slot, plan: plan), let notice = session.storage.notice {
+                        let control = slot.recoveryFrames.control
+                        WidgetReloadButton(notice: notice, session: session) {
+                            pool.reload(session, in: registry)
+                        }
+                        .id(ObjectIdentifier(session))
+                        .frame(width: control.width, height: control.height, alignment: .trailing)
+                        .clipped()
+                        .position(x: control.midX, y: control.midY)
+                    }
+                }
                 ForEach(active.filter { pool.failed.contains($0.id) }, id: \.id) { slot in
                     Button("Retry widget") { pool.retry(slot.id, in: registry) }
                         .frame(width: slot.frame.width, height: slot.frame.height)
@@ -45,6 +66,39 @@ struct WidgetExtensionSlot: Equatable {
         .onDisappear {
             pool.stop()
             registry.canvas(canvasID, visible: false)
+        }
+    }
+}
+
+private struct WidgetReloadButton: View {
+    let notice: WidgetExtensionStorage.Notice
+    let session: WidgetExtensionSession
+    let reload: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        Button { confirming = true } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    AstraIcon("refresh", size: 12)
+                    Text(notice.rawValue).font(.astra(.caption, weight: .medium))
+                }.fixedSize()
+                AstraIcon("refresh", size: 12)
+            }
+            .padding(.horizontal, 6).frame(height: 22)
+            .background(.regularMaterial, in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(session.storage.saves > 0)
+        .accessibilityLabel(notice.rawValue + ". Reload saved copy")
+        .accessibilityIdentifier("widget-reload-" + session.placement + "-" + session.item.id)
+        .help(notice.rawValue + ". Reload the saved copy of this widget.")
+        .alert("Reload saved copy?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Discard and Reload", role: .destructive, action: reload)
+        } message: {
+            Text("Unsaved edits in this view will be discarded.")
         }
     }
 }
@@ -75,12 +129,24 @@ struct WidgetExtensionSlot: Equatable {
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var plan: Plan?
 
+    func session(for slot: WidgetExtensionSlot, plan: Plan) -> WidgetExtensionSession? {
+        guard let session = sessions[slot.id], session.placement == slot.placement,
+              session.current, plan.binding == session.binding else { return nil }
+        return session
+    }
+
     func mounts(for slots: [WidgetExtensionSlot], plan: Plan) -> [WidgetExtensionMount] {
         slots.compactMap { slot in
-            guard let session = sessions[slot.id], session.placement == slot.placement,
-                  session.current, plan.binding == session.binding else { return nil }
-            return WidgetExtensionMount(frame: slot.frame, session: session)
+            guard let session = session(for: slot, plan: plan) else { return nil }
+            let frame = session.storage.notice == nil ? slot.frame : slot.recoveryFrames.content
+            return WidgetExtensionMount(frame: frame, session: session)
         }
+    }
+
+    func reload(_ session: WidgetExtensionSession, in registry: WidgetExtensionRegistry) {
+        guard sessions[session.item.id] === session, session.current, registry.binding == session.binding,
+              session.storage.notice != nil, session.storage.saves == 0 else { return }
+        retry(session.item.id, in: registry)
     }
 
     func update(_ next: Plan, in registry: WidgetExtensionRegistry) {

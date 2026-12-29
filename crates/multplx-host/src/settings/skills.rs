@@ -376,7 +376,17 @@ mod tests {
         fs::create_dir_all(home.path().join("config")).unwrap();
         let read = || Catalog::private(&runtime, home.path(), &[], &[]).unwrap();
         let mut catalog = read();
-        let relevant = crate::tools::widget_task("Add a counter to my Home screen");
+        let skill = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == "multplx-extension")
+            .unwrap();
+        let id = skill.id.clone();
+        let text = fs::read_to_string(&skill.path).unwrap();
+        let (_, body) = text.split_once("\n---\n").unwrap();
+        let relevant = crate::tools::widget_task("Add a custom view to my Home screen");
+        let edit = crate::tools::widget_task("Edit the layout of my widget");
+        assert!(relevant && edit);
         let ordinary = crate::tools::widget_task("Summarize my meeting notes");
         for role in [
             "orchestrator",
@@ -390,7 +400,7 @@ mod tests {
             let launch = guidance(&catalog, role, relevant).unwrap();
             assert_eq!(launch.matches("multplx-extension").count(), 1, "{role}");
             assert!(launch.contains("multplx.on('ready'"));
-            assert!(launch.contains("outstanding review or startup"));
+            assert!(launch.contains(body.trim()), "{role} needs the full guide");
             assert!(
                 !guidance(&catalog, role, ordinary)
                     .unwrap()
@@ -401,12 +411,6 @@ mod tests {
                 assert!(!launch.contains("task-delivery"));
             }
         }
-        let skill = catalog
-            .skills
-            .iter()
-            .find(|s| s.name == "multplx-extension")
-            .unwrap();
-        let id = skill.id.clone();
         catalog.set_enabled(home.path(), &id, false).unwrap();
         assert!(guidance(&read(), "worker", relevant).unwrap().is_empty());
     }

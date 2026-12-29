@@ -61,7 +61,7 @@ fn opt_in(row: &Value) -> Value {
 #[test]
 #[ignore = "run host_e2e.sh with the controlled library home"]
 fn imported_startup_requires_consent_and_rechecks_the_entry_script() {
-    let lab = Lab::new();
+    let lab = library_lab();
     let script = fixture(&lab);
     let config = lab.path.join("home/.codex/config.toml");
     let source = format!(
@@ -156,7 +156,7 @@ fn add_local(h: &mut Host, lab: &Lab, variables: &[&str]) {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn manual_server_reuses_warm_session_and_never_replays_a_lost_call() {
-    let lab = Lab::new();
+    let lab = library_lab();
     let token = format!("codex-{}", nonce(&lab));
     skill(&lab.path.join("home/.codex"), "guide-codex", &token);
     let mut h = lab.adopt();
@@ -199,7 +199,7 @@ fn manual_server_reuses_warm_session_and_never_replays_a_lost_call() {
 #[test]
 #[ignore = "run host_e2e.sh with the controlled library home"]
 fn session_input_is_required_on_each_launch_and_forget_stops_the_child() {
-    let lab = Lab::new();
+    let lab = library_lab();
     lab.mark(&format!("{NAME}.requires"));
     let mut h = lab.launch();
     h.read("hello");

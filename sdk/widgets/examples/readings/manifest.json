@@ -1,0 +1,8 @@
+{
+  "id": "readings",
+  "name": "Readings",
+  "sdkVersion": 1,
+  "surfaces": ["widget", "expanded", "sidebar", "window"],
+  "permissions": ["public.readings"],
+  "sources": [{"name": "public.readings", "url": "https://data.example.org/readings.json"}]
+}

@@ -4,11 +4,6 @@ use std::sync::mpsc;
 
 impl Broker {
     // Join the actual broker workers so native tests don't have to poll.
-    pub(crate) fn complete_fixture_review(&mut self) {
-        let review = self.finish_review();
-        assert!(review["pin"].is_string(), "{review}");
-    }
-
     pub(crate) fn complete_fixture_read(&mut self) {
         let [entry] = self.entries.as_mut_slice() else {
             panic!("expected one source");
@@ -28,8 +23,7 @@ const URL: &str = "https://api.example.org/weather?city=denver";
 
 #[test]
 fn counts_are_live_projected_and_rejected_if_unavailable_or_unmounted() {
-    let home = tempfile::tempdir().unwrap();
-    let mut broker = Broker::new(home.path());
+    let mut broker = Broker::default();
     let live = visible();
     let counts = json!({"agents":1,"active":0,"projects":0,"pending":0,"private":"ignored"});
     let mut read = |value| broker.read("one", "workspace.summary", None, value, None, &live);
@@ -52,14 +46,14 @@ fn counts_are_live_projected_and_rejected_if_unavailable_or_unmounted() {
 
 #[test]
 fn frame_cannot_supply_an_endpoint_override_or_an_unknown_source() {
-    let home = tempfile::tempdir().unwrap();
-    let mut broker = Broker::new(home.path());
+    let mut broker = Broker::default();
     let live = visible();
     for (name, url) in [
         ("git.changes", None),
         ("git.changes", Some(URL)),
-        ("nba.liveScores", Some(URL)),
-        ("jira.assigned", Some(URL)),
+        ("retired.items", Some(URL)),
+        ("retired.items", None),
+        ("workspace.summary", Some(URL)),
         ("public.weather", None),
         ("public.0", Some(URL)),
         ("public.weather", Some("https://127.0.0.1/")),
@@ -70,23 +64,30 @@ fn frame_cannot_supply_an_endpoint_override_or_an_unknown_source() {
     ] {
         let reply = broker.read("one", name, None, None, url, &live);
         assert!(reply["error"].is_string() && reply["data"].is_null());
+        let reason = if name == "git.changes" && url.is_none() {
+            "project"
+        } else {
+            "unavailable"
+        };
+        assert_eq!(reply["reason"], reason);
     }
-    assert!(broker.read("one", "jira.assigned", None, None, None, &live)["error"].is_string());
-    assert!(broker.read_jira("unreviewed", &live)["error"].is_string());
-    assert_eq!(broker.jira_review(), json!({"retry_after_ms":500}));
-    assert!(
-        broker.finish_review()["error"]
-            .as_str()
-            .unwrap()
-            .contains("widget-jira")
+    let retired = broker.read(
+        "one",
+        "retired.items",
+        None,
+        Some(json!({"count":12})),
+        None,
+        &live,
     );
+    assert_eq!(retired, unknown_source());
+    assert_eq!(retired["version"], 0);
+    assert!(!retired.to_string().contains("retired.items"));
     assert!(broker.entries.is_empty());
 }
 
 #[test]
 fn shared_public_flight_survives_one_unmount_and_delivers_only_to_live_readers() {
-    let home = tempfile::tempdir().unwrap();
-    let mut broker = Broker::new(home.path());
+    let mut broker = Broker::default();
     let (first, second) = (visible(), visible());
     let mut entry = Entry::new(Source::Public(URL.into()), Instant::now());
     assert!(entry.viewers.admit(&first));
@@ -115,8 +116,7 @@ fn shared_public_flight_survives_one_unmount_and_delivers_only_to_live_readers()
     first.store(false, Ordering::Release);
     broker.prune();
     assert!(broker.entries[0].viewers.any());
-    tx.send(Ok((Some((json!({"forecast":"sun"}), 1)), None)))
-        .unwrap();
+    tx.send(Ok(Some((json!({"forecast":"sun"}), 1)))).unwrap();
     broker.entries[0].complete(Instant::now());
     assert_eq!(read(&mut broker, "public.weather", &first)["version"], 0);
     let result = read(&mut broker, "public.another", &second);
@@ -128,7 +128,7 @@ fn shared_public_flight_survives_one_unmount_and_delivers_only_to_live_readers()
 #[test]
 fn unmounted_flight_cannot_be_revived_by_a_new_subscriber() {
     let now = Instant::now();
-    let mut entry = Entry::new(Source::Scores, now);
+    let mut entry = Entry::new(Source::Public(URL.into()), now);
     let viewer = visible();
     assert!(entry.viewers.admit(&viewer));
     let before = entry.viewers.clone();
@@ -145,11 +145,10 @@ fn unmounted_flight_cannot_be_revived_by_a_new_subscriber() {
     let after = visible();
     assert!(entry.viewers.admit(&after));
     assert!(!before.any());
-    tx.send(Ok((Some((json!({"late":true}), 30)), None)))
-        .unwrap();
+    tx.send(Ok(Some((json!({"late":true}), 300)))).unwrap();
     entry.complete(now);
     assert!(entry.snapshot.is_none() && entry.job.is_none());
-    assert!(entry.read(Path::new("/"), now, &after, false)["error"].is_string());
+    assert!(entry.read(now, &after, false)["error"].is_string());
     assert!(!entry.keep(now + RETAIN));
 }
 
@@ -157,15 +156,15 @@ fn unmounted_flight_cannot_be_revived_by_a_new_subscriber() {
 fn failures_apply_rate_limits_expire_stale_public_data_and_stop_on_denial() {
     let now = Instant::now();
     let viewer = visible();
-    let mut entry = Entry::new(Source::Scores, now);
-    entry.finish(Ok((json!({"games":[]}), 1)), now);
-    assert_eq!(entry.next, now + Duration::from_secs(30));
+    let mut entry = Entry::new(Source::Public(URL.into()), now);
+    entry.finish(Ok((json!({"items":[]}), 1)), now);
+    assert_eq!(entry.next, now + Duration::from_secs(300));
     entry.finish(Err(Failure::retry(FAILED)), now);
-    let stale = entry.read(Path::new("/"), now, &viewer, false);
-    assert_eq!(stale["data"], json!({"games":[]}));
+    let stale = entry.read(now, &viewer, false);
+    assert_eq!(stale["data"], json!({"items":[]}));
     assert_eq!(stale["stale"], true);
     entry.finish(Err(Failure::retry(FAILED)), now);
-    assert_eq!(entry.next, now + Duration::from_secs(60));
+    assert_eq!(entry.next, now + Duration::from_secs(600));
     entry.finish(
         Err(Failure {
             after: 7200,
@@ -178,12 +177,7 @@ fn failures_apply_rate_limits_expire_stale_public_data_and_stop_on_denial() {
     assert!(entry.snapshot.is_none());
     entry.finish(Err(Failure::stop(FAILED)), now);
     assert_eq!(
-        entry.read(
-            Path::new("/"),
-            now + Duration::from_secs(900),
-            &viewer,
-            true
-        )["version"],
+        entry.read(now + Duration::from_secs(900), &viewer, true)["version"],
         0
     );
     assert!(entry.job.is_none());
@@ -193,8 +187,7 @@ fn failures_apply_rate_limits_expire_stale_public_data_and_stop_on_denial() {
 
 #[test]
 fn caps_concurrent_work_and_admission_without_an_unbounded_queue() {
-    let home = tempfile::tempdir().unwrap();
-    let mut broker = Broker::new(home.path());
+    let mut broker = Broker::default();
     let live = visible();
     let now = Instant::now();
     let mut releases = vec![];
@@ -269,7 +262,7 @@ fn verified_git_rechecks_the_registered_checkout_off_thread_after_remount() {
     let before = fs::read(checkout.join(".git/index")).unwrap();
     let project =
         multplx_domain::project_registry::inspect_checkout_with_git(&checkout, &git).unwrap();
-    let mut broker = Broker::new(&root);
+    let mut broker = Broker::default();
     let live = visible();
     let read =
         |broker: &mut Broker| broker.read("one", "git.changes", Some(&project), None, None, &live);
@@ -304,17 +297,71 @@ fn verified_git_rechecks_the_registered_checkout_off_thread_after_remount() {
 #[test]
 fn repeated_cancelled_checks_are_bounded_and_preserve_cached_deadlines() {
     let now = Instant::now();
-    let mut entry = Entry::new(Source::Jira("a".repeat(64)), now);
+    let mut entry = Entry::new(Source::Public(URL.into()), now);
     let live = visible();
-    entry.finish(Ok((json!({"issues":[]}), 300)), now);
     let deadline = entry.next;
     for delay in [500, 1000, 2000, 30_000, 30_000] {
         entry.cancel(now, Dispatch::Checking);
         assert_eq!(entry.next, deadline);
         assert_eq!(entry.check_after, now + Duration::from_millis(delay));
-        let reply = entry.read(Path::new("/"), now, &live, true);
+        let reply = entry.read(now, &live, true);
         assert_eq!(reply["retry_after_ms"], delay);
         assert!(reply["data"].is_null() && entry.job.is_none());
         assert_eq!(reply.get("error").is_some(), delay == 30000);
     }
+    entry.finish(Ok((json!({"items":[]}), 300)), now);
+    let next = entry.next;
+    entry.cancel(now, Dispatch::Checking);
+    assert_eq!(entry.next, next);
+}
+
+#[test]
+fn interrupted_public_read_after_submission_charges_the_full_refresh_interval() {
+    let mut broker = Broker::default();
+    let first = visible();
+    let reopened = visible();
+    let now = Instant::now();
+    let mut entry = Entry::new(Source::Public(URL.into()), now);
+    assert!(entry.viewers.admit(&first));
+    let (tx, rx) = mpsc::channel();
+    entry.job = Some(std::thread::spawn(move || {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        (
+            Ok(Some((json!({"late":true}), 300))),
+            Instant::now(),
+            Dispatch::Submitted,
+        )
+    }));
+    broker.entries.push(entry);
+    let read =
+        |broker: &mut Broker| broker.read("one", "public.data", None, None, Some(URL), &reopened);
+    first.store(false, Ordering::Release);
+    broker.prune();
+    assert_eq!(read(&mut broker), json!({"retry_after_ms":500}));
+    let submitted = Instant::now();
+    tx.send(()).unwrap();
+    broker.complete_fixture_read();
+    let reply = read(&mut broker);
+    assert!(reply["data"].is_null());
+    assert_eq!(reply["reason"], "unavailable");
+    assert!(broker.entries[0].next >= submitted + Duration::from_secs(300));
+    assert!(broker.entries[0].job.is_none());
+}
+
+#[test]
+fn public_cache_uses_the_exact_declared_endpoint_even_across_reused_names() {
+    let mut broker = Broker::default();
+    let live = visible();
+    let now = Instant::now();
+    for (url, id) in [(URL, 1), ("https://api.example.org/weather?city=paris", 2)] {
+        let mut entry = Entry::new(Source::Public(url.into()), now);
+        entry.finish(Ok((json!({"id":id}), 300)), now);
+        broker.entries.push(entry);
+        let result = broker.read("one", "public.data", None, None, Some(url), &live);
+        assert_eq!(result["data"]["id"], id);
+    }
+    let retired = broker.read("one", "old.data", None, None, Some(URL), &live);
+    assert_eq!(retired, unknown_source());
+    assert_eq!(broker.entries.len(), 2);
+    assert!(broker.entries.iter().all(|e| e.job.is_none()));
 }

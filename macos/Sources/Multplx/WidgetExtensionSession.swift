@@ -69,7 +69,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
     private var closed = false
     private var broken = false
     private var outstanding = 0
-    private var admittedSaves = 0
+    let storage = WidgetExtensionStorage()
     private var unconfirmedSave = false
     private var initializedOnce = false
     private var acknowledging = false
@@ -111,6 +111,12 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         }
         guard current, !Task.isCancelled else { throw NativeHostError.stale }
         initializedOnce = true
+        storage.offer(in: self)
+    }
+
+    func observeStorage(_ changed: (@MainActor (UInt64) -> Void)?) {
+        storage.changed = changed
+        if changed != nil { storage.offer(in: self) }
     }
 
     func failed() {
@@ -126,10 +132,12 @@ struct WidgetExtensionRPC: Decodable, Sendable {
     func disposed() {
         guard !closed else { return }
         closed = true
+        storage.changed = nil
+        registry?.detachStorage(self)
         registry?.dismissReview(for: self)
         // Hide immediately, then release the token after admitted writes
         // settle. The validator owns preview_result for isolated candidates.
-        if !preview && admittedSaves == 0 {
+        if !preview && storage.saves == 0 {
             if startupInterrupted && broken { registry?.interruptedStartup(self) }
             registry?.release(self, failed: broken && !startupInterrupted && !unconfirmedSave)
         }
@@ -141,32 +149,57 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         defer { outstanding -= 1 }
         let rpc = try WidgetExtensionRPC.parse(encoded)
         if (preview || !initialized) && rpc.method != "storage.read" { throw NativeHostError.stale }
+        let conflicts = storage.conflicts
         switch rpc.method {
-        case "storage.read", "data.read":
+        case "data.read":
+            let read = registry.data.begin(rpc.args_json, for: item)
+            do {
+                let result = try await call(rpc.method, arguments: rpc.args_json)
+                registry.data.finish(read, with: result)
+                return result
+            } catch {
+                if current && !Task.isCancelled { registry.data.finish(read, with: nil) }
+                throw error
+            }
+        case "storage.read":
             // An undeclared read is a definitive refusal. Use the code
             // being checked, which can differ from the active release.
-            if rpc.method == "storage.read" {
-                let release = preview ? item.candidate : item.active
-                guard release?.manifest.permissions.contains("storage") == true else {
-                    throw WidgetExtensionFailure(message: "Storage access was not declared.")
-                }
+            let release = preview ? item.candidate : item.active
+            guard release?.manifest.permissions.contains("storage") == true else {
+                throw WidgetExtensionFailure(message: "Storage access was not declared.")
             }
-            do { return try await call(rpc.method, arguments: rpc.args_json) }
-            catch {
+            do {
+                let result = try await call(rpc.method, arguments: rpc.args_json)
+                if !preview { storage.confirm(result, since: conflicts) }
+                return result
+            } catch {
                 if !initializedOnce { startupInterrupted = true }
                 throw error
             }
         case "storage.write":
             try Task.checkCancellation()
-            admittedSaves += 1
+            storage.saves += 1
             defer {
-                admittedSaves -= 1
-                if closed && admittedSaves == 0 { registry.release(self, failed: broken && !unconfirmedSave) }
+                storage.saves -= 1
+                if closed && storage.saves == 0 { registry.release(self, failed: broken && !unconfirmedSave) }
             }
             let result: Data
             do {
                 result = try await call(rpc.method, arguments: rpc.args_json)
                 unconfirmedSave = false
+                if let revision = storage.confirm(result, since: conflicts) {
+                    registry.storageWritten(revision, by: self)
+                }
+            } catch let failure as WidgetExtensionFailure
+                where authorized && failure.message == "Widget changed. Refresh and try again." {
+                // In store/storage.rs only a mismatched document revision
+                // returns STALE, after the token and grant checks.
+                guard current else {
+                    registry.saveConflictAfterClose(in: binding)
+                    throw NativeHostError.stale
+                }
+                storage.conflict()
+                throw WidgetStorageConflict()
             } catch {
                 // A lost receipt can trigger an unhandled JS rejection. It
                 // does not prove a runtime bug or justify repeating a save.
@@ -193,7 +226,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         guard current else { throw NativeHostError.stale }
         let request = WidgetExtensionHost.Request(action: "call", token: token, method: method, argsJSON: arguments)
         do {
-            let saving = method == "storage.write" && admittedSaves > 0
+            let saving = method == "storage.write" && storage.saves > 0
             guard let reply = try await gateway.send(request, in: binding, as: Result.self, current: {
                 saving ? !self.broken && self.authorized : self.current
             }), reply.result_json.utf8.count <= 128 * 1024, !Task.isCancelled

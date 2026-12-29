@@ -282,46 +282,60 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// A cue only selects signed instructions. It never authorizes an operation.
-/// Follow-up requests without these words still have the shared guide route.
+/// This selects optional instructions, never authority. Requests outside the
+/// cues below still have widget_guide in the shared application tool.
 pub(crate) fn widget_task(text: &str) -> bool {
     let mut previous = "";
+    let mut action = false;
     let mut placement = false;
     let mut interactive = false;
+    let mut app = false;
+    let mut extension = false;
+    let mut preposition = false;
     for word in text
         .split(|ch: char| !ch.is_alphanumeric())
         .filter(|s| !s.is_empty())
     {
         let is = |names: &[&str]| names.iter().any(|name| word.eq_ignore_ascii_case(name));
-        if is(&[
-            "widget",
-            "widgets",
-            "scoreboard",
-            "whiteboard",
-            "dashboard",
-            "kanban",
-        ]) || (previous.eq_ignore_ascii_case("multplx") && is(&["extension", "extensions"]))
+        if is(&["widget", "widgets"]) {
+            return true;
+        }
+        // Match what the user wants to do and where it belongs. The
+        // subject of the extension is open-ended.
+        action |= is(&[
+            "add",
+            "build",
+            "change",
+            "create",
+            "customize",
+            "design",
+            "edit",
+            "embed",
+            "keep",
+            "make",
+            "modify",
+            "pin",
+            "put",
+            "revise",
+            "update",
+        ]);
+        placement |= is(&["sidebar", "composer", "pinned"])
+            || (preposition && is(&["home"]))
+            || (previous.eq_ignore_ascii_case("home") && is(&["screen", "board", "page"]));
+        interactive |= is(&["interactive", "reusable"]);
+        app |= is(&["multplx"]);
+        extension |= is(&["pin"])
+            || (is(&["extension", "extensions"]) && !previous.eq_ignore_ascii_case("file"));
+        if (placement && (action || interactive))
+            || (preposition && is(&["sidebar"]))
+            || (app && extension)
+            || (interactive && action)
+            || (previous.eq_ignore_ascii_case("keep") && is(&["persistent"]))
         {
             return true;
         }
-        // Require both cues for common nouns such as notes and counter.
-        placement |= is(&["persistent", "pinned", "sidebar", "multplx"])
-            || (previous.eq_ignore_ascii_case("home") && is(&["screen", "board", "page"]));
-        interactive |= is(&[
-            "counter",
-            "tally",
-            "notes",
-            "notepad",
-            "timer",
-            "calculator",
-            "checklist",
-            "tracker",
-            "calendar",
-            "chart",
-            "scratchpad",
-        ]);
-        if placement && interactive {
-            return true;
+        if !is(&["the", "my"]) {
+            preposition = is(&["on", "in", "to", "from", "for"]);
         }
         previous = word;
     }
@@ -330,19 +344,40 @@ pub(crate) fn widget_task(text: &str) -> bool {
 
 #[cfg(test)]
 #[test]
-fn widget_guidance_follows_product_requests_without_generic_extension_noise() {
+fn widget_guidance_uses_intent_and_placement_independently_of_the_subject() {
     for task in [
-        "Build a live NBA scoreboard",
-        "Whiteboard, please",
+        "Create a widget for my sound library",
         "Review widget_stage",
         "A Multplx-extension",
-        "Update my Jira dashboard",
-        "Add a counter to my Home screen",
-        "Keep persistent notes for my team",
+        "Can you edit my WIDGETS?",
+        "Add a private stencil to my Home screen",
+        "Build an interactive arrangement in Multplx",
+        "Make a new view on Home",
+        "Revise my pinned layout",
+        "Update that in the sidebar",
+        "Pin this in Multplx",
+        "Build a custom extension for Multplx",
+        "Build an interactive tool",
+        "Make an interactive sound archive",
+        "Add a summary for Home",
         "A scratchpad on the sidebar",
-        "Pin a calculator in Multplx",
+        "Keep persistent notes for my team",
     ] {
-        assert!(widget_task(task));
+        assert!(widget_task(task), "{task}");
+    }
+    for subject in [
+        "scoreboard",
+        "whiteboard",
+        "dashboard",
+        "kanban",
+        "quasar-27",
+        "庭",
+    ] {
+        assert!(!widget_task(subject));
+        assert!(widget_task(&format!(
+            "Build a {subject} for my Home screen"
+        )));
+        assert!(widget_task(&format!("Edit the {subject} on Home")));
     }
     for task in [
         "Explain file extensions",
@@ -353,8 +388,14 @@ fn widget_guidance_follows_product_requests_without_generic_extension_noise() {
         "Describe the Home screen",
         "Fix persistent errors in CI",
         "Draw a static chart in chat",
+        "Build a live scoreboard",
+        "Update my project dashboard",
+        "Update Multplx",
+        "Describe the sidebar",
+        "Explain the text in my composer",
+        "Review the file extensions in my Multplx checkout",
     ] {
-        assert!(!widget_task(task));
+        assert!(!widget_task(task), "{task}");
     }
 }
 

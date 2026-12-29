@@ -76,10 +76,13 @@ pub(super) fn run(
         "Break the orbit counter." => ("break", "Staged broken counter"),
         "Break the orbit counter on first use." => ("live", "Staged live failure"),
         "Create a star log." => ("stars", "Staged star log"),
-        "Give the orbit counter draft access." => ("draft", "Requested draft access"),
+        "Create a shared star log." => ("shared", "Staged shared star log"),
+        "Give the orbit counter draft access." => ("draft", "Staged orbit draft"),
         _ => return None,
     };
-    let (id, name) = if key == "stars" {
+    let (id, name) = if key == "shared" {
+        ("shared-star-log", "Shared star log")
+    } else if key == "stars" {
         ("star-log", "Star log")
     } else {
         ("orbit-counter", "Orbit counter")
@@ -90,7 +93,7 @@ pub(super) fn run(
         assert!(ok && item["id"] == id, "{operation} failed");
         item
     };
-    let revision = if matches!(key, "create" | "stars") {
+    let revision = if matches!(key, "create" | "stars" | "shared") {
         0
     } else {
         let item = application("inspect", "widget_status", json!({"id":id}));
@@ -103,31 +106,112 @@ pub(super) fn run(
         }
         "live" => "<p>Ready</p><script>multplx.initialize(({preview}) => { if (!preview) throw new Error('Live only'); });</script>".into(),
         "stars" => STARS.into(),
+        "shared" => SHARED_STARS.into(),
+        "draft" => DRAFT.into(),
         "update" => COUNTER.replace("step = 1", "step = 2"),
         _ => COUNTER.to_owned(),
     };
     let mut surfaces = vec!["widget", "expanded", "window"];
-    if key == "stars" {
+    if matches!(key, "stars" | "shared") {
         surfaces.extend(["chat", "composer", "inspector"]);
     }
-    let mut permissions = vec!["storage"];
-    if key == "draft" {
-        permissions.push("agent.draft");
-    }
+    // The draft release must still read the counter without declaring storage.
+    let permission = if key == "draft" {
+        "agent.draft"
+    } else {
+        "storage"
+    };
     let item = application(
         "invoke",
         "widget_stage",
         json!({
             "request_id":format!("orbit-{key}-{revision}"),"expected_revision":revision,
             "manifest":{"id":id,"name":name,"sdkVersion":1,
-                "surfaces":surfaces,"permissions":permissions},
+                "surfaces":surfaces,"permissions":[permission]},
             "html":html
         }),
     );
-    assert_eq!(
-        item["state"],
-        if key == "draft" { "pending" } else { "staging" }
-    );
+    assert_eq!(item["state"], "staging");
     assert!(item["candidate"]["version"].is_u64());
     Some(reply.into())
 }
+
+// STARS intentionally reads only at mount. This companion responds to
+// revision hints while keeping an unsaved note private to its own view.
+const SHARED_STARS: &str = r#"<style>
+body { display:grid; place-items:center; font:14px system-ui; }
+button, input { font:inherit; max-width:90%; }
+</style><button disabled></button><input disabled placeholder="Local note"><output></output>
+<script>
+multplx.initialize(async ({surface, preview}) => {
+    const button = document.querySelector('button');
+    const note = document.querySelector('input');
+    const status = document.querySelector('output');
+    note.setAttribute('aria-label', 'Local note on ' + surface);
+    let state = await multplx.storage.read();
+    let latest = state.revision, busy = false, readFailed = false, error = '';
+    function render() {
+        const count = state.value?.stars ?? 0;
+        button.textContent = 'Stars logged · ' + count;
+        button.setAttribute('aria-label', 'Log shared star ' + (count + 1) + ' on ' + surface);
+        button.disabled = note.disabled || busy || !!note.value || !!error || latest > state.revision;
+        status.textContent = error || (note.value ? 'Unsaved note' : readFailed ? 'Unable to refresh' : '');
+    }
+    async function refresh() {
+        render();
+        if (busy || note.value || error || latest <= state.revision) return;
+        busy = true;
+        const requested = latest;
+        try {
+            const saved = await multplx.storage.read();
+            readFailed = false;
+            if (!note.value) state = saved;
+        } catch { readFailed = true; }
+        busy = false;
+        render();
+        if (latest > requested) void refresh();
+    }
+    button.onclick = async () => {
+        if (button.disabled) return;
+        busy = true;
+        render();
+        try {
+            state = await multplx.storage.write(state.revision, {stars:(state.value?.stars ?? 0) + 1});
+        } catch (e) {
+            error = e.code === 'storage_conflict' ? 'Save conflict' : 'Save unconfirmed';
+        }
+        busy = false;
+        await refresh();
+    };
+    note.oninput = refresh;
+    render();
+    if (!preview) multplx.on('ready', () => {
+        note.disabled = false;
+        const stop = multplx.storage.onChange(revision => {
+            latest = Math.max(latest, revision);
+            void refresh();
+        });
+        multplx.on('resume', refresh);
+        multplx.on('destroy', stop);
+        render();
+    });
+});
+</script>"#;
+
+// An unsent proposal can only come from a live click on the new release.
+const DRAFT: &str = r#"<style>
+body { display:grid; margin:0; height:100vh; place-items:center; }
+</style><button disabled></button><script>
+multplx.initialize(async () => {
+    const button = document.querySelector('button');
+    const state = await multplx.storage.read();
+    const count = state.value?.orbit_count ?? 0;
+    button.textContent = 'Suggest orbit ' + count;
+    multplx.on('ready', () => { button.disabled = false; });
+    button.onclick = async () => {
+        button.disabled = true;
+        await multplx.agent.draft('Orbit count: ' + count);
+        button.disabled = false;
+    };
+});
+</script>"#;

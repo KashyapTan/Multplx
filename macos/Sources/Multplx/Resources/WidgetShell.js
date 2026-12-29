@@ -80,6 +80,8 @@
                 throw new Error();
             reply = result.ok === true ? {id, value: result.value} :
                 {id, error: typeof result.error === "string" && result.error.slice(0, 256) || "Request denied"};
+            if (method === "storage.write" && result.ok === false && result.code === "storage_conflict")
+                reply.code = "storage_conflict";
         } catch {
             reply = {id, error: "Host request failed"};
         } finally {
@@ -119,6 +121,7 @@
             if (ack?.ok !== true) return fail(mount);
             mount.ready = true;
             send(mount, {event: "ready"});
+            notifyStorage(mount);
             mount.timer = setTimeout(() => ping(mount), mount.context.preview ? 150 : 5000);
         } else if (typeof raw === "string" && raw.length <= logicalLimit && bytes.encode(raw).length <= logicalLimit) {
             await call(mount, JSON.parse(raw));
@@ -151,7 +154,7 @@
         frame.setAttribute("aria-label", title);
         frame.style.cssText = "position:absolute;border:0;display:block;background:transparent";
         const mount = {handle, challenge, url, frame, context, start: 0, epoch: 0,
-            last: 0, pending: 0, calls: 0};
+            last: 0, pending: 0, calls: 0, revision: 0, notified: 0};
         mounts.set(handle, mount);
         frame.onload = () => {
             if (mount.loaded) fail(mount);
@@ -182,6 +185,21 @@
         return true;
     }
 
+    // A sibling may save before the ready reply arrives, or while this view is hidden.
+    function notifyStorage(mount) {
+        if (!mount.ready || mount.suspended || mount.revision <= mount.notified) return;
+        send(mount, {event: "storage", revision: mount.revision});
+        mount.notified = mount.revision;
+    }
+
+    function storageChanged(handle, revision) {
+        const mount = mounts.get(handle);
+        if (!mount || mount.context.preview || !Number.isSafeInteger(revision) || revision <= 0) return false;
+        mount.revision = Math.max(mount.revision, revision);
+        notifyStorage(mount);
+        return true;
+    }
+
     function event(handle, name) {
         const mount = mounts.get(handle);
         if (!mount || (name !== "suspend" && name !== "resume")) return false;
@@ -190,6 +208,7 @@
             mount.suspended = suspended;
             mount.epoch++;
             if (mount.port) send(mount, {event: name});
+            if (!suspended) notifyStorage(mount);
         }
         return true;
     }
@@ -201,5 +220,5 @@
         return true;
     }
 
-    globalThis.multplx = Object.freeze({render, event, dispose});
+    globalThis.multplx = Object.freeze({render, event, storageChanged, dispose});
 })();

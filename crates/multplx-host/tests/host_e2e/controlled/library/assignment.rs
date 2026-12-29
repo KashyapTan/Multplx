@@ -109,7 +109,7 @@ fn verify_audit(h: &mut Host) {
 }
 
 fn matrix(provider: &str) {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     let calls = http::exercise(&lab, |url| {
         let profile = lab.path.join("home/.codex/config.toml");
@@ -230,7 +230,7 @@ fn cursor_nested_access() {
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn read_only_parent_limits_new_workers_even_when_defaults_and_role_grants_allow_access() {
     for provider in PROVIDERS {
-        let lab = Lab::new();
+        let lab = library_lab();
         seed(&lab);
         let mut h = session(&lab, provider, false);
         let before = h.read("snapshot");

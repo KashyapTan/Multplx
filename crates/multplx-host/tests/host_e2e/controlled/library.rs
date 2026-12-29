@@ -21,6 +21,15 @@ mod startup;
 #[path = "../../fixtures/png.rs"]
 mod fixture;
 
+#[path = "../../fixtures/reviewed_paths.rs"]
+mod reviewed_paths;
+
+// Both paths and the directory name used as a lookup key reach credential
+// checks. Keep the lab unique without introducing random credential markers.
+fn library_lab() -> Lab {
+    Lab::with_temp(reviewed_paths::tempdir())
+}
+
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
 const VISIBLE: &str =
     "Inventory [guide-claude,guide-codex,guide-cursor] [lookup-claude,lookup-codex,lookup-cursor]";
@@ -270,7 +279,7 @@ fn send(h: &mut Host, task: &str, text: &str) {
 }
 
 fn matrix(destination: &str, configured: bool) {
-    let lab = Lab::new();
+    let lab = library_lab();
     let profiles = compatibility::seed(&lab);
     let mut h = session(&lab, destination, configured);
     compatibility::supply(&mut h, &lab);
@@ -453,7 +462,7 @@ fn inventory(h: &mut Host, expected: &str) {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     let mut h = lab.connected();
     let view = scan(&mut h);
@@ -526,7 +535,7 @@ fn skip_duplicate_disabled_removal_and_destination_limits_survive_resume() {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn denied_and_changed_while_pending_never_execute() {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     // An explicit provider rule still requires one fresh decision per call.
     let profile = lab.path.join("home/.codex/config.toml");
@@ -603,7 +612,7 @@ fn denied_and_changed_while_pending_never_execute() {
 fn managed_image_result_is_referenced_then_shown_without_repeating_the_call() {
     use sha2::{Digest, Sha256};
 
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     let image = fixture::png(1024, 640, [45, 75, 0]);
     assert!(image.len() > 1024 * 1024);
@@ -649,7 +658,7 @@ fn managed_image_result_is_referenced_then_shown_without_repeating_the_call() {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn shared_catalog_call_reaches_a_late_page_through_the_provider_bridge() {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     lab.mark("lookup-codex.large");
     let mut h = lab.connected();
@@ -674,7 +683,7 @@ fn shared_catalog_call_reaches_a_late_page_through_the_provider_bridge() {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn project_skills_are_local_to_the_assigned_project_and_read_only_excludes_stdio() {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     let root = project(&lab);
     skill(&root.join(".agents"), "project-guide", "local");
@@ -708,7 +717,7 @@ fn project_skills_are_local_to_the_assigned_project_and_read_only_excludes_stdio
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn checkout_denial_revokes_pending_call_and_personal_project_rules_survive_resume() {
-    let lab = Lab::new();
+    let lab = library_lab();
     seed(&lab);
     let original = project(&lab);
     // This untracked opt-out exists only at the registered root.

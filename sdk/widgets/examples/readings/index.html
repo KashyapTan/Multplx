@@ -26,10 +26,10 @@ article {
   background: var(--panel); padding: 8px 11px; border: 1px solid var(--line); border-radius: 11px;
   display: grid; align-content: space-between; gap: 3px; overflow-wrap: anywhere;
 }
-article div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; font-weight: 550 }
-b { font-size: 17px; font-weight: 600; letter-spacing: -.025em; line-height: 1.2; white-space: nowrap }
-small { border-top: 1px solid var(--line); padding-top: 5px; color: var(--accent); font-size: 11px }
-[data-stale=true] small { color: var(--muted) }
+article span { font-weight: 550 }
+b { color: var(--accent); font-size: 24px; font-weight: 600; letter-spacing: -.025em; line-height: 1.2 }
+small { color: var(--muted); font-size: 11px }
+[data-stale=true] b { color: var(--muted) }
 @media (width >= 480px) {
   main { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   article:only-child { grid-column: 1 / -1 }
@@ -38,9 +38,9 @@ small { border-top: 1px solid var(--line); padding-top: 5px; color: var(--accent
   body { --gap: 13px; font-size: 15px }
   header { font-size: 13px }
   article { padding: clamp(12px, 4vh, 22px) 18px; border-radius: 15px; gap: 8px }
-  b { font-size: 22px }
-  small { font-size: 13px; padding-top: 10px }
+  b { font-size: 32px }
+  small { font-size: 13px }
 }
 </style>
-<header><span id="stamp" role="status">Checking scores…</span><span id="count"></span></header>
-<main aria-label="NBA games" tabindex="0"></main>
+<header><span id="stamp" role="status">Checking readings…</span><span id="count"></span></header>
+<main aria-label="Readings" tabindex="0"></main>

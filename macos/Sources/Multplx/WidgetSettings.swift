@@ -95,27 +95,23 @@ struct WidgetSettings: View {
     private func row(_ item: WidgetItem) -> some View {
         let kind = item.id
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                kind.icon.foregroundStyle(AstraStyle.muted)
-                Text(verbatim: kind.title)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(kind.detail)
-                Spacer(minLength: 0)
-                Toggle(kind.title, isOn: Binding(get: { layout[kind].visible },
-                                                set: { layout.enable(kind, $0) }))
-                    .labelsHidden().toggleStyle(.switch)
-                    .accessibilityLabel(kind.title)
-                    .accessibilityHint(kind.detail)
-                    .accessibilityIdentifier("widget-enable-" + kind.rawValue)
-                    .help((item.visible ? "Turn off " : "Show ") + kind.title)
-                AstraMenu("Arrange " + kind.title, icon: "more-horizontal", style: .iconOnly,
-                          items: item.actions.map { action in
-                              AstraMenuItem(action.rawValue) { layout.apply(action, to: kind) }
-                          })
-                .help("Options for " + kind.title)
+            WidgetSettingsRow(title: kind.title, help: kind.detail, identifier: kind.rawValue,
+                              enabled: Binding(get: { layout[kind].enabled }, set: { layout.enable(kind, $0) })) {
+                kind.icon
+            } options: {
+                AstraMenu("Arrange " + kind.title, items: item.actions.compactMap { action in
+                    let apply = { layout.apply(action, to: kind) }
+                    switch action {
+                    case .disable: return nil // The switch owns this action.
+                    case .show, .hide:
+                        return AstraMenuItem("Home", icon: "layout-grid", selected: item.visible, action: apply)
+                    case .collapse, .expand, .left, .right, .reset:
+                        return AstraMenuItem(action.rawValue, action: apply)
+                    }
+                }) { WidgetLayoutLabel() }
+                .help("Arrange " + kind.title + " on Home")
                 .accessibilityIdentifier("widget-options-" + kind.rawValue)
             }
-            .frame(minHeight: SettingsLayout.rowHeight)
             if kind == .stayAwake {
                 if awake.cleanupUnconfirmed {
                     HStack(alignment: .top, spacing: 10) {
@@ -137,5 +133,75 @@ struct WidgetSettings: View {
             .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 12)
+    }
+}
+
+/// Keep the switch in the same trailing column for every kind of widget.
+struct WidgetSettingsRow<Icon: View, Options: View>: View {
+    let title, help, identifier: String
+    @Binding var enabled: Bool
+    var available = true
+    var issue: String?
+    var custom = false
+    var getHelp: (() -> Void)?
+    @ViewBuilder let icon: () -> Icon
+    @ViewBuilder let options: () -> Options
+
+    var body: some View {
+        HStack(spacing: 12) {
+            icon().frame(width: 20).foregroundStyle(AstraStyle.muted)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).lineLimit(2).help(Text(verbatim: custom ? title : help))
+                if let issue {
+                    let status = Text(verbatim: issue)
+                        .accessibilityIdentifier("widget-status-" + identifier)
+                    Group {
+                        if let getHelp {
+                            let help = Button(action: getHelp) {
+                                HStack(spacing: 4) {
+                                    AstraIcon("circle-help", size: 13)
+                                    Text("Get help")
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AstraStyle.text)
+                            .help("Prepare a message about this widget. You decide whether to send it.")
+                            .accessibilityIdentifier("widget-help-" + identifier)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 10) { status; help }.fixedSize()
+                                VStack(alignment: .leading, spacing: 3) { status; help }
+                            }
+                        } else { status }
+                    }
+                    .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            options().fixedSize()
+            Toggle(isOn: $enabled) { Text(verbatim: title) }
+                .labelsHidden().toggleStyle(.switch)
+                .disabled(!available)
+                .accessibilityLabel(Text(verbatim: title))
+                .accessibilityHint(Text(verbatim: help))
+                .accessibilityIdentifier("widget-enable-" + (custom ? "extension." : "") + identifier)
+                .help(Text(verbatim: (enabled ? "Turn off " : "Turn on ") + title))
+        }
+        .frame(minHeight: SettingsLayout.rowHeight)
+    }
+}
+
+struct WidgetLayoutLabel: View {
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            AstraIcon("panels-top-left", size: 16)
+            AstraIcon("chevron-down", size: 12)
+        }
+        .foregroundStyle(hovering ? AstraStyle.text : AstraStyle.muted)
+        .frame(width: 46, height: 28)
+        .background(hovering ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 }

@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 mod catalog;
 mod disk;
-pub(crate) use disk::watch_catalog;
 mod envfile;
 mod integrations;
 mod local;
@@ -22,7 +21,6 @@ mod tests;
 pub(crate) use catalog::{approved, approved_in_checkout};
 pub(crate) use catalog::{
     approved_for_conversation, auth_scope, auth_target, conflicts_bridge_codex, skill_rows,
-    widget_jira,
 };
 pub(crate) use review::{execute, validate_choices, view_skill};
 

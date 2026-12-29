@@ -30,32 +30,69 @@ struct WidgetFramePolicyTests {
         var loads = WidgetFrameLoads()
         loads.insert(shell)
         loads.insert(child)
-        #expect(loads.allow(URLRequest(url: otherShell.url), main: true) == false)
-        #expect(loads.allow(URLRequest(url: otherChild.url), main: false) == false)
+        func allow(_ request: URLRequest, main: Bool?) -> Bool {
+            loads.allow(request, main: main, sourceIsMain: true, loadingShell: main == true ? shell.url : nil)
+        }
+        #expect(allow(URLRequest(url: otherShell.url), main: true) == false)
+        #expect(allow(URLRequest(url: otherChild.url), main: false) == false)
         for value in ["file:///not-available", "https://invalid.example/", "javascript:void(0)",
                       "data:text/html,hi", "about:blank", child.url.absoluteString + "?extra"] {
             let url = try #require(URL(string: value))
-            #expect(loads.allow(URLRequest(url: url), main: false) == false)
+            #expect(allow(URLRequest(url: url), main: false) == false)
         }
         var request = URLRequest(url: child.url)
         request.httpMethod = "POST"
-        #expect(loads.allow(request, main: false) == false)
+        #expect(allow(request, main: false) == false)
         request.httpMethod = "GET"
-        #expect(loads.allow(request, main: nil) == false)
-        #expect(loads.allow(request, main: true) == false)
+        #expect(allow(request, main: nil) == false)
+        #expect(allow(request, main: true) == false)
         #expect(loads.consume(request) == nil)
-        #expect(loads.allow(request, main: false) == true)
-        #expect(loads.allow(request, main: false) == false)
+        #expect(allow(request, main: false) == true)
+        #expect(allow(request, main: false) == false)
         #expect(loads.allowResponse(child.url, main: false) == false)
         #expect(loads.consume(request)?.bytes == child.bytes)
         #expect(loads.consume(request) == nil)
         #expect(loads.allowResponse(child.url, main: true) == false)
         #expect(loads.allowResponse(child.url, main: false) == true)
         #expect(loads.allowResponse(child.url, main: false) == false)
-        #expect(loads.allow(request, main: false) == false)
-        #expect(loads.allow(URLRequest(url: shell.url), main: true) == true)
+        #expect(allow(request, main: false) == false)
+        #expect(allow(URLRequest(url: shell.url), main: true) == true)
         loads.remove(shell.url)
         #expect(loads.consume(URLRequest(url: shell.url)) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func onlyNativeShellStartupAcceptsAnImplicitSource(sourceIsMain: Bool) throws {
+        let shell = try #require(WidgetFrameDocument())
+        let unrelated = try #require(WidgetFrameDocument())
+        let child = try #require(WidgetFrameDocument(html: "", sdk: "", challenge: UUID()))
+        var loads = WidgetFrameLoads()
+        for document in [shell, unrelated, child] { loads.insert(document) }
+        let start = URLRequest(url: shell.url)
+        let frame = URLRequest(url: child.url)
+        func startup(_ request: URLRequest, main: Bool?) -> Bool {
+            loads.allow(request, main: main, sourceIsMain: sourceIsMain, loadingShell: shell.url)
+        }
+        var post = start
+        post.httpMethod = "POST"
+        #expect(!startup(post, main: true))
+        #expect(!startup(start, main: nil))
+        #expect(!startup(start, main: false))
+        #expect(!startup(URLRequest(url: unrelated.url), main: true))
+        #expect(!startup(frame, main: false))
+        #expect(!startup(frame, main: true))
+        #expect(loads.consume(start) == nil)
+        #expect(startup(start, main: true))
+        #expect(!startup(start, main: true))
+        #expect(loads.consume(start)?.bytes == shell.bytes)
+        #expect(loads.allowResponse(shell.url, main: true) == true)
+        #expect(!startup(start, main: true))
+        #expect(loads.allow(URLRequest(url: unrelated.url), main: true, sourceIsMain: sourceIsMain, loadingShell: nil) == false)
+        #expect(loads.allow(frame, main: false, sourceIsMain: false, loadingShell: nil) == false)
+        #expect(loads.consume(frame) == nil)
+        #expect(loads.allow(frame, main: false, sourceIsMain: true, loadingShell: nil) == true)
+        #expect(loads.consume(frame)?.bytes == child.bytes)
+        #expect(loads.allowResponse(child.url, main: false) == true)
     }
 
     @Test func escapedEnvelopeAndLogicalContentHaveSeparateBudgets() throws {
@@ -105,6 +142,8 @@ struct WidgetExtensionSurfaceTests {
         var title = "Sample"
         let placement = "widget"
         var preview = false
+        var current = true
+        var storageObserver: (@MainActor (UInt64) -> Void)?
         var html = "<main>Sample</main>"
         var calls = [Data]()
         var events = [String]()
@@ -113,6 +152,11 @@ struct WidgetExtensionSurfaceTests {
         var acknowledge: (() async throws -> Void)?
         var perform: ((Data) async throws -> Void)?
         var result = Data(#"{"revision":0,"value":42}"#.utf8)
+
+        func observeStorage(_ changed: (@MainActor (UInt64) -> Void)?) {
+            #expect(!preview)
+            storageObserver = changed
+        }
 
         func ready() async throws {
             try await acknowledge?()
@@ -279,6 +323,89 @@ struct WidgetExtensionSurfaceTests {
         renderer.update(viewport, mounts: [], dark: false)
         #expect(replacement.events == ["ready", "disposed"])
         #expect(viewport.subviews.isEmpty)
+    }
+
+    @Test func storageEventsFollowTheCurrentReadyMountAndCoalesce() async throws {
+        let viewport = WidgetViewport(frame: .init(x: 0, y: 0, width: 600, height: 300))
+        let renderer = WidgetRenderer()
+        defer { renderer.stop() }
+        let session = Session()
+        let sibling = Session()
+        session.html = """
+        <script>
+        let ready = false;
+        const revisions = [7, 10, 11];
+        multplx.on("ready", () => { ready = true });
+        multplx.storage.onChange((...args) => {
+            if (!ready || args.length !== 1) throw Error();
+            // The whole burst can coalesce if the first delivery is still in flight.
+            if (args[0] === 8 && revisions[0] === 10) return;
+            if (args[0] !== revisions.shift()) throw Error();
+            void multplx.storage.read();
+        });
+        </script>
+        """
+        sibling.html = session.html
+        let first = WidgetExtensionMount(frame: .init(x: 0, y: 0, width: 250, height: 180), session: session)
+        let second = WidgetExtensionMount(frame: .init(x: 300, y: 0, width: 250, height: 180), session: sibling)
+        renderer.update(viewport, mounts: [first, second], dark: false)
+        let changed = try #require(session.storageObserver)
+        for revision: UInt64 in [0, 4, 7, 6, .max] { changed(revision) }
+        try await wait { session.calls.count == 1 && sibling.events == ["ready"] }
+        for revision: UInt64 in [7, 8, 9, 10] { changed(revision) }
+        try await wait { session.calls.count == 2 }
+        session.current = false
+        changed(12)
+        session.current = true
+        changed(11)
+        try await wait { session.calls.count == 3 }
+        #expect(session.events == ["ready"])
+        #expect(sibling.calls.isEmpty)
+
+        renderer.update(viewport, mounts: [second], dark: false)
+        #expect(session.storageObserver == nil)
+        changed(13)
+        sibling.storageObserver?(7)
+        try await wait { sibling.calls.count == 1 }
+        #expect(session.events == ["ready", "disposed"])
+        #expect(sibling.events == ["ready"])
+        renderer.stop()
+        #expect(sibling.storageObserver == nil)
+    }
+
+    @Test func onlyAConfirmedCurrentSaveConflictPreservesTheEditor() async throws {
+        let viewport = WidgetViewport(frame: .init(x: 0, y: 0, width: 320, height: 180))
+        let renderer = WidgetRenderer()
+        defer { renderer.stop() }
+        for mode in ["conflict", "revoked", "read", "unconfirmed"] {
+            let session = Session()
+            session.perform = { [weak session] data in
+                let rpc = try JSONDecoder().decode([String: String].self, from: data)
+                if mode == "unconfirmed" { throw WidgetRenderer.Failure() }
+                if mode == "revoked" { session?.current = false }
+                if mode == "read" || rpc["method"] == "storage.write" { throw WidgetStorageConflict() }
+            }
+            session.html = """
+            <script>
+            window.addEventListener("unhandledrejection", event => {
+                if (event.reason.code === "storage_conflict") void multplx.storage.read();
+            });
+            multplx.on("ready", () => { void multplx.storage.\(mode == "read" ? "read()" : "write(2, 42)") });
+            </script>
+            """
+            renderer.update(viewport, mounts: [.init(frame: viewport.bounds, session: session)], dark: false)
+            if mode == "conflict" {
+                try await wait { session.calls.count == 2 }
+                #expect(session.events == ["ready"])
+                let rpc = try JSONDecoder().decode([String: String].self, from: session.calls[1])
+                #expect(rpc["method"] == "storage.read")
+            } else {
+                try await wait { session.events == ["ready", "failed", "disposed"] }
+                #expect(session.calls.count == 1)
+                #expect(session.storageObserver == nil)
+            }
+            renderer.stop()
+        }
     }
 
     @Test func hostReceiptPrecedesEscapedWriteAndRoundTrip() async throws {

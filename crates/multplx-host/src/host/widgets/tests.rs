@@ -102,6 +102,9 @@ impl Lab {
         assert!(mounted.get("source").is_none());
         assert!(mounted["html"].as_str().unwrap().contains("Test code"));
         assert_eq!(mounted["preview"], preview);
+        if preview {
+            assert_eq!(mounted["grants"], json!(["storage"]));
+        }
         assert_eq!(mounted["generation"], item["generation"]);
         assert_eq!(mounted["revision"], item["revision"]);
         Ok(mounted["token"].as_str().unwrap().into())
@@ -140,6 +143,7 @@ fn only_the_current_native_target_can_request_widget_authority() {
     for request in [
         json!({"action":"grant","id":"clock"}),
         json!({"action":"catalog","grants":["storage"]}),
+        json!({"action":"connect_source","id":"clock","version":1,"generation":1}),
         json!({"action":"call","token":"t","method":"agent.draft","args_json":"{}","id":"clock"}),
         json!({"action":"call","token":"t","method":"agent.draft","args_json":"a".repeat(128*1024+1)}),
         json!({"action":"manage","request":{"data":"x".repeat(4097)}}),
@@ -187,6 +191,9 @@ fn only_the_current_native_target_can_request_widget_authority() {
         "runtime_error",
         "stage",
         "grant",
+        "approve",
+        "reject",
+        "share",
     ] {
         assert_eq!(
             lab.send(json!({"action":"manage","request":{"op":op,"id":"clock"}}))
@@ -195,8 +202,10 @@ fn only_the_current_native_target_can_request_widget_authority() {
         );
     }
     assert!(
-        lab.send(json!({"action":"manage","request":{"op":"approve","project_id":"unknown"}}))
-            .is_err()
+        lab.send(
+            json!({"action":"manage","request":{"op":"select_project","project_id":"unknown"}})
+        )
+        .is_err()
     );
 }
 
@@ -204,7 +213,9 @@ fn only_the_current_native_target_can_request_widget_authority() {
 fn staging_preserves_live_access_until_exact_preview_activation() {
     let mut lab = Lab::new();
     let cursor = lab.host.store.cursor();
-    let first = lab.stage(0, json!(["storage"]));
+    // A widget with no optional capabilities still has private persistence.
+    let first = lab.stage(0, json!([]));
+    assert_eq!(first["state"], "staging");
     assert!(lab.mount(&first, "widget", false).is_err());
     assert!(lab.mount(&first, "composer", true).is_err());
     let preview = lab.mount(&first, "widget", true).unwrap();
@@ -218,7 +229,7 @@ fn staging_preserves_live_access_until_exact_preview_activation() {
         .is_err()
     );
     assert!(
-        lab.call(&preview, "data.read", json!({"name":"nba.liveScores"}))
+        lab.call(&preview, "data.read", json!({"name":"workspace.summary"}))
             .is_err()
     );
     assert!(
@@ -226,6 +237,7 @@ fn staging_preserves_live_access_until_exact_preview_activation() {
             .is_err()
     );
     let active = lab.commit(&preview, true).unwrap();
+    assert_eq!(active["grants"], json!(["storage"]));
     assert!(lab.commit(&competing, true).is_err());
     assert!(lab.commit(&preview, true).is_err());
     assert!(lab.mount(&first, "widget", false).is_err());
@@ -264,7 +276,7 @@ fn staging_preserves_live_access_until_exact_preview_activation() {
 }
 
 #[test]
-fn privileged_updates_need_native_approval_and_revocation_stops_old_access() {
+fn automatic_updates_wait_for_preview_and_live_readiness_and_respect_revocation() {
     let mut lab = Lab::new();
     let (active, token) = lab.install();
     let rights = json!([
@@ -275,25 +287,26 @@ fn privileged_updates_need_native_approval_and_revocation_stops_old_access() {
         "workspace.summary",
         "public.weather"
     ]);
-    let candidate = lab.stage(active["revision"].as_u64().unwrap(), rights.clone());
-    assert_eq!(candidate["state"], "pending");
-    assert!(lab.mount(&candidate, "widget", true).is_err());
+    let candidate = lab.stage(active["revision"].as_u64().unwrap(), rights);
+    assert_eq!(candidate["state"], "staging");
     assert!(
         lab.call(&token, "agent.draft", json!({"text":"try"}))
             .is_err()
     );
-    let approve =
-        json!({"op":"approve","version":candidate["candidate"]["version"],"grants":rights});
-    assert!(lab.manage(&active, approve.clone()).is_err());
-    let staged = lab.manage(&candidate, approve).unwrap();
-    let preview = lab.mount(&staged, "widget", true).unwrap();
+    let preview = lab.mount(&candidate, "widget", true).unwrap();
     assert!(
         lab.call(&preview, "agent.draft", json!({"text":"try"}))
             .is_err()
     );
     assert!(lab.call(&token, "storage.read", json!({})).is_ok());
     let active = lab.commit(&preview, true).unwrap();
-    let visible = lab.mount(&active, "widget", false).unwrap();
+    let visible = lab.start(&active, "widget", false).unwrap();
+    assert!(
+        lab.call(&visible, "agent.draft", json!({"text":"too soon"}))
+            .is_err()
+    );
+    lab.send(json!({"action":"live_ready","token":visible}))
+        .unwrap();
     let flag = lab.host.widgets.mounts[&visible].live.clone();
     assert_eq!(
         lab.host.widgets.mounts[&visible].sources["public.weather"],
@@ -317,7 +330,7 @@ fn privileged_updates_need_native_approval_and_revocation_stops_old_access() {
         ),
         ("data.read", json!({"name":"public.unknown"})),
         ("data.read", json!({"name":"git.changes"})),
-        ("data.read", json!({"name":"jira.assigned"})),
+        ("data.read", json!({"name":"unknown.source"})),
         ("data.read", json!({"name":"storage"})),
         ("data.read", json!(null)),
         ("active", json!({})),
@@ -482,76 +495,77 @@ fn reopening_recovers_the_registry_but_never_render_authority() {
 }
 
 #[test]
-fn reviewed_jira_reads_require_a_ready_mount_and_a_still_current_connector() {
+fn retired_sources_stay_offline_and_do_not_break_a_saved_widget() {
     let mut lab = Lab::new();
-    let (url, peer) = Broker::loopback_jira(&lab.host.home);
-    let library = |home: &Path, action: Value| {
-        crate::library::execute(home, None, &serde_json::from_value(action).unwrap()).unwrap()
-    };
-    let row = &library(&lab.host.home, json!({"kind":"library_scan"}))["items"][0];
-    library(
-        &lab.host.home,
-        json!({"kind":"library_apply","choices":[{
-            "id":row["id"],"revision":row["revision"],"enabled":true,
-            "providers":["claude"],"roles":["researcher"],"approve_environment":true
-        }]}),
-    );
-
-    let grants = json!(["jira.assigned"]);
-    let pending = lab.stage(0, grants.clone());
-    let review = json!({"action":"jira_review"});
-    let wait = json!({"retry_after_ms":500});
-    assert_eq!(lab.send(review.clone()).unwrap(), wait);
-    lab.broker().complete_fixture_review();
-    let reviewed = lab.send(review).unwrap();
-    assert_eq!(reviewed["destination"], url);
-    let approved = lab
-        .manage(
-            &pending,
-            json!({
-                "op":"approve","version":pending["candidate"]["version"],
-                "grants":grants,"jira_pin":reviewed["pin"]
-            }),
+    let staged = lab.stage(0, json!(["workspace.summary"]));
+    let preview = lab.mount(&staged, "widget", true).unwrap();
+    let active = lab.commit(&preview, true).unwrap();
+    let token = lab.mount(&active, "widget", false).unwrap();
+    let saved = lab
+        .call(
+            &token,
+            "storage.write",
+            json!({"expected_revision":0,"value":{"count":3}}),
         )
         .unwrap();
+    lab.host
+        .widgets
+        .store(&lab.host.home)
+        .unwrap()
+        .retire_source_fixture("clock", "legacy.metrics");
+    let Lab {
+        host, _dir: dir, ..
+    } = lab;
+    drop(host);
 
-    let read =
-        |lab: &mut Lab, token: &str| lab.call(token, "data.read", json!({"name":"jira.assigned"}));
-    let preview = lab.mount(&approved, "widget", true).unwrap();
-    assert!(read(&mut lab, &preview).is_err());
-    let active = lab.commit(&preview, true).unwrap();
-    let live = lab.start(&active, "widget", false).unwrap();
-    assert!(read(&mut lab, &live).is_err());
-    lab.send(json!({"action":"live_ready","token":live}))
+    let mut lab = Lab::open(dir);
+    let item = lab.send(json!({"action":"catalog"})).unwrap()["items"][0].clone();
+    assert!(!contains(&item["grants"], "legacy.metrics"));
+    let token = lab.start(&item, "widget", false).unwrap();
+    let query = json!({"name":"legacy.metrics"});
+    assert!(lab.call(&token, "data.read", query.clone()).is_err());
+    lab.send(json!({"action":"live_ready","token":token}))
         .unwrap();
-    assert_eq!(read(&mut lab, &live).unwrap(), wait);
-    lab.broker().complete_fixture_read();
-    peer.join().unwrap();
-    let result = read(&mut lab, &live).unwrap();
-    assert_eq!(result["stale"], false);
-    assert_eq!(
-        result["data"],
-        json!({"issues":[{"key":"DEMO-2","summary":"Test","status":"Open"}]})
-    );
+    let unavailable = lab.call(&token, "data.read", query).unwrap();
+    assert_eq!(unavailable["reason"], "unavailable");
+    assert_eq!(unavailable["version"], 0);
+    assert!(unavailable["data"].is_null());
+    assert!(unavailable["retry_after_ms"].is_u64());
+    for args in [
+        json!({"name":"legacy.undeclared"}),
+        json!({"name":"legacy.metrics","url":"https://example.invalid"}),
+        json!({"name":"workspace.summary"}),
+    ] {
+        assert!(lab.call(&token, "data.read", args).is_err());
+    }
+    assert!(lab.host.widgets.broker.is_none());
+    assert_eq!(lab.call(&token, "storage.read", json!({})).unwrap(), saved);
 
-    // A second read revalidates the cached projection. Disable the connector
-    // after validation but before the widget can collect the result.
-    assert_eq!(read(&mut lab, &live).unwrap(), wait);
-    lab.broker().complete_fixture_read();
-    let row = &library(&lab.host.home, json!({"kind":"library_list"}))["items"][0];
-    library(
-        &lab.host.home,
-        json!({"kind":"library_apply","choices":[{
-            "id":row["id"],"revision":row["revision"],"enabled":false,"providers":[],"roles":[]
-        }]}),
+    let repair = lab.stage(
+        item["revision"].as_u64().unwrap(),
+        json!(["workspace.summary"]),
     );
-    assert_eq!(read(&mut lab, &live).unwrap(), wait);
-    lab.broker().complete_fixture_read();
-    let denied = read(&mut lab, &live).unwrap();
-    assert!(denied["error"].is_string());
-    assert_eq!(denied["version"], 0);
-    assert!(denied["data"].is_null());
-    assert!(!denied.to_string().contains("DEMO-2"));
+    let preview = lab.mount(&repair, "widget", true).unwrap();
+    let active = lab.commit(&preview, true).unwrap();
+    let current = lab.mount(&active, "widget", false).unwrap();
+    assert_eq!(
+        lab.call(&current, "storage.read", json!({})).unwrap(),
+        saved
+    );
+    assert!(
+        lab.call(&current, "data.read", json!({"name":"legacy.metrics"}))
+            .is_err()
+    );
+    assert_eq!(
+        lab.call(&current, "data.read", json!({"name":"workspace.summary"}))
+            .unwrap()["data"]["agents"],
+        1
+    );
+    assert!(
+        lab.manage(&active, json!({"op":"remove"}))
+            .unwrap()
+            .is_null()
+    );
 }
 
 #[test]
@@ -578,16 +592,35 @@ fn git_grants_bind_the_reviewed_checkout_and_deny_a_missing_registration() {
     let mut state = lab.host.store.state().clone();
     let checkout = state.projects.add(&lab.host.home, &source).unwrap();
     lab.host.store.commit(state).unwrap();
-    let rights = json!(["git.changes"]);
-    let pending = lab.stage(0, rights.clone());
-    let mut approve = json!({"op":"approve","version":pending["candidate"]["version"],
-        "grants":rights});
-    assert!(lab.manage(&pending, approve.clone()).is_err());
-    approve["project_id"] = json!(checkout.id);
-    let ready = lab.manage(&pending, approve).unwrap();
+    // Even with one registered checkout, an unbound author cannot pick it
+    // implicitly. The widget and its storage remain usable without Git.
+    let ready = lab.stage(0, json!(["git.changes"]));
     let preview = lab.mount(&ready, "widget", true).unwrap();
     let active = lab.commit(&preview, true).unwrap();
-    let token = lab.mount(&active, "widget", false).unwrap();
+    let unbound = lab.mount(&active, "widget", false).unwrap();
+    assert!(lab.call(&unbound, "storage.read", json!({})).is_ok());
+    let missing = lab
+        .call(&unbound, "data.read", json!({"name":"git.changes"}))
+        .unwrap();
+    assert_eq!(missing["reason"], "project");
+    assert_eq!(missing["version"], 0);
+    assert!(missing["data"].is_null());
+    assert!(lab.host.widgets.broker.is_none());
+    let mut select = json!({"op":"select_project","version":active["active"]["version"],
+        "project_id":"unknown"});
+    assert!(lab.manage(&active, select.clone()).is_err());
+    let revoked = lab.manage(&active, json!({"op":"revoke"})).unwrap();
+    let blocked = lab.mount(&revoked, "widget", false).unwrap();
+    assert!(lab.call(&unbound, "storage.read", json!({})).is_err());
+    assert!(
+        lab.call(&blocked, "data.read", json!({"name":"git.changes"}))
+            .is_err()
+    );
+    select["project_id"] = json!(checkout.id);
+    assert!(lab.manage(&active, select.clone()).is_err());
+    let bound = lab.manage(&revoked, select).unwrap();
+    assert!(lab.call(&blocked, "storage.read", json!({})).is_err());
+    let token = lab.mount(&bound, "widget", false).unwrap();
     assert_eq!(
         lab.host.widgets.mounts[&token]
             .project
@@ -614,7 +647,14 @@ fn git_grants_bind_the_reviewed_checkout_and_deny_a_missing_registration() {
     let mut state = lab.host.store.state().clone();
     state.projects = Projects::default();
     lab.host.store.commit(state).unwrap();
-    assert!(read(&mut lab).is_err());
+    assert_eq!(read(&mut lab).unwrap(), missing);
+    let disconnected = lab.mount(&bound, "widget", false).unwrap();
+    assert!(lab.call(&disconnected, "storage.read", json!({})).is_ok());
+    assert_eq!(
+        lab.call(&disconnected, "data.read", json!({"name":"git.changes"}))
+            .unwrap(),
+        missing
+    );
 }
 
 #[test]
@@ -639,7 +679,7 @@ fn pre_ready_failure_after_restart_keeps_the_last_booted_code_and_document() {
             json!({"expected_revision":saved["revision"],"value":0}),
         ),
         ("agent.draft", json!({"text":"hello"})),
-        ("data.read", json!({"name":"nba.liveScores"})),
+        ("data.read", json!({"name":"workspace.summary"})),
     ] {
         assert!(lab.call(&boot, method, args).is_err());
     }
@@ -696,12 +736,10 @@ fn disabled_candidates_stay_dormant_and_old_callbacks_cannot_reenable() {
 }
 
 #[test]
-fn exact_regrant_requires_current_native_consent_and_jira_pins_cannot_be_forged() {
+fn revoked_actions_stay_off_after_updates_until_an_exact_native_restore() {
     let mut lab = Lab::new();
     let grants = json!(["agent.draft"]);
-    let pending = lab.stage(0, grants.clone());
-    let approve = json!({"op":"approve","version":pending["candidate"]["version"],"grants":grants});
-    let stage = lab.manage(&pending, approve.clone()).unwrap();
+    let stage = lab.stage(0, grants.clone());
     let preview = lab.mount(&stage, "widget", true).unwrap();
     let active = lab.commit(&preview, true).unwrap();
     let running = lab.mount(&active, "widget", false).unwrap();
@@ -711,29 +749,38 @@ fn exact_regrant_requires_current_native_consent_and_jira_pins_cannot_be_forged(
         lab.send(json!({"action":"runtime_error","token":starting}))
             .is_err()
     );
-    assert!(lab.manage(&active, approve.clone()).is_err());
-    let restored = lab.manage(&revoked, approve).unwrap();
-    assert_eq!(active["active"], restored["active"]);
-    assert_ne!(restored["generation"], revoked["generation"]);
     assert!(
         lab.call(&running, "agent.draft", json!({"text":"stale"}))
             .is_err()
     );
-    let current = lab.mount(&restored, "widget", false).unwrap();
+    let approve = json!({"op":"approve","version":active["active"]["version"],"grants":grants});
+    assert!(lab.manage(&revoked, approve).is_err());
+    let replacement = lab.stage(revoked["revision"].as_u64().unwrap(), grants);
+    assert_eq!(replacement["state"], "staging");
+    let preview = lab.mount(&replacement, "widget", true).unwrap();
+    let next = lab.commit(&preview, true).unwrap();
+    assert_eq!(next["revoked"], true);
+    let updated = lab.mount(&next, "widget", false).unwrap();
+    assert!(lab.call(&updated, "storage.read", json!({})).is_ok());
     assert!(
-        lab.call(&current, "agent.draft", json!({"text":"review"}))
-            .is_ok()
+        lab.call(&updated, "agent.draft", json!({"text":"new"}))
+            .is_err()
     );
-    let jira = lab.stage(
-        restored["revision"].as_u64().unwrap(),
-        json!(["jira.assigned"]),
+    let stale = json!({"op":"restore","version":active["active"]["version"]});
+    assert!(lab.manage(&next, stale).is_err());
+    let restore = json!({"op":"restore","version":next["active"]["version"]});
+    let restored = lab.manage(&next, restore.clone()).unwrap();
+    assert!(lab.manage(&next, restore).is_err());
+    assert!(
+        lab.call(&updated, "agent.draft", json!({"text":"old"}))
+            .is_err()
     );
-    for field in ["_jira_binding", "jira_pin"] {
-        let mut request = json!({"op":"approve","version":jira["candidate"]["version"],"grants":["jira.assigned"]});
-        request[field] = json!("0".repeat(64));
-        assert!(lab.manage(&jira, request).is_err());
-    }
-    assert!(lab.mount(&jira, "widget", true).is_err());
+    let fresh = lab.mount(&restored, "widget", false).unwrap();
+    let draft = json!({"text":"Unsent draft"});
+    assert_eq!(
+        lab.call(&fresh, "agent.draft", draft.clone()).unwrap(),
+        draft
+    );
 }
 
 #[test]
@@ -904,7 +951,7 @@ fn lost_mount_replies_expire_before_admission_without_evicting_ready_siblings() 
     for (method, args) in [
         ("storage.read", json!({})),
         ("storage.write", json!({"expected_revision":0,"value":42})),
-        ("data.read", json!({"name":"nba.liveScores"})),
+        ("data.read", json!({"name":"workspace.summary"})),
     ] {
         assert_eq!(lab.call(&pending, method, args).unwrap_err(), EXPIRED);
     }
