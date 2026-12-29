@@ -174,7 +174,7 @@ pub(super) fn verify(h: &mut Host, lab: &Lab, profiles: [String; 3]) {
 #[test]
 #[ignore = "run host_e2e.sh with a disposable library home"]
 fn review_separates_service_contexts_and_rejects_unapproved_changes() {
-    let lab = Lab::new();
+    let lab = library_lab();
     let home = lab.path.join("home");
     let script = server(&lab, "router");
     let url = format!(
@@ -273,7 +273,7 @@ fn review_separates_service_contexts_and_rejects_unapproved_changes() {
 #[test]
 #[ignore = "run host_e2e.sh with pinned peers"]
 fn explicit_skill_delivers_files_without_eagerly_running_or_inlining_helpers() {
-    let lab = Lab::new();
+    let lab = library_lab();
     bundle(&lab);
     let home = lab.path.join("home");
     let invalid = home.join(".codex/skills/private-guide/SKILL.md");
@@ -323,7 +323,7 @@ fn explicit_skill_delivers_files_without_eagerly_running_or_inlining_helpers() {
 #[test]
 #[ignore = "run host_e2e.sh with a disposable library home"]
 fn plugin_discovery_rechecks_manifest_and_removal_keeps_provider_sources() {
-    let lab = Lab::new();
+    let lab = library_lab();
     let dir = lab
         .path
         .join("home/.claude/plugins/cache/company/maps/1.2.0");
