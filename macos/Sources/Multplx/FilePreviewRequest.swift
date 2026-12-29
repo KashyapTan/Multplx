@@ -133,7 +133,9 @@ struct FilePreviewRequest: Identifiable, Hashable, Sendable {
     // Matches Host::scratch_path and Target::lease_id. A handoff replaces
     // execution/session identifiers while preserving this directory.
     static func scratchDirectory(for target: NativeTarget, home: URL) -> String {
-        let key = target.taskID == "main" && target.conversationID != "main" ? target.conversationID : target.homeID
+        let separate = target.isWorkerThread || (target.taskID == "main" && target.conversationID != "main")
+            || (target.taskID == "side_chat" && target.conversationID.hasPrefix("side-"))
+        let key = separate ? target.conversationID : target.homeID
         let folder = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
         return home.appending(path: "artifacts/scratch/\(folder)", directoryHint: .isDirectory).path
     }

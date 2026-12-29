@@ -133,6 +133,10 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
               modelRequests.allSatisfy(\.isWellFormed),
               Set(providers.map(\.id)).count == providers.count,
               agents.filter({ $0.target.taskID == "main" }).count <= 1,
+              agents.allSatisfy({ agent in
+                  !agent.target.isWorkerThread || (agent.isIndividual && agent.target.homeID == homeID &&
+                      agent.target.ownerID == ownerID && main != nil)
+              }),
               agents.allSatisfy({ $0.role != "side_chat" && !$0.target.ownerID.isEmpty && !$0.target.homeID.isEmpty
                 && ($0.target.taskID != "main" || ($0.target.homeID == homeID && $0.target.ownerID == ownerID))
                 && !$0.target.conversationID.isEmpty && !$0.target.taskID.isEmpty }) else {

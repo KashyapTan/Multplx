@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Testing
@@ -131,4 +132,66 @@ private final class IsolatedHost {
     #expect(after.queue == current.queue)
     #expect(after.messages.isEmpty && after.target.turnID == nil)
     try await second.quit(after.target)
+}
+
+@Test @MainActor func packagedThreadsShareAHomeButKeepTheirOwnFilesAndGraphIdentity() async throws {
+    let environment = ProcessInfo.processInfo.environment
+    let path = try #require(environment["MX_TEST_PRIVATE_HOST"]
+        ?? environment["MX_MAC_TEST_BUNDLE"].map { $0 + "/Contents/MacOS/multplx-host" })
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(path: UUID().uuidString).resolvingSymlinksInPath()
+    try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? files.removeItem(at: root) }
+    let home = root.appending(path: "Workspace")
+    let runtime = try IsolatedHost(executable: URL(filePath: path), root: root)
+    let initial = try #require(runtime.request("hello", NativeEmpty()).snapshot)
+    let intent = try #require(WorkerThreadIntent(initial))
+    for _ in 0..<2 {
+        let receipt = try runtime.request("create_worker_thread", intent)
+        try #require(receipt.type == "receipt")
+    }
+    struct Batch: Encodable {
+        let target: NativeTarget
+        let items = [["id": "leaf", "name": "Leaf", "role": "researcher",
+                      "text": "Check plans", "provider": "codex", "model": "fixture"]]
+    }
+    let delegated = try runtime.request("batch", Batch(target: intent.target))
+    try #require(delegated.type == "receipt")
+    let snapshot = try #require(runtime.request("snapshot", NativeEmpty()).snapshot)
+    try await runtime.quit(intent.target)
+
+    // Replay the host output unchanged in the same presentation layer as Chat.
+    let host = NativeHostStore(home: home, transport: ChatPeer(snapshot))
+    let store = PortfolioStore(host: host)
+    await store.refresh()
+    let portfolio = try #require(store.snapshot)
+    let graph = GraphModel(portfolio)
+    let direct = snapshot.agents.filter(\.isIndividual)
+    try #require(direct.count == 2)
+    #expect(portfolio.tasks.count == 3 && store.hasLiveProjection)
+    let child = try #require(snapshot.agents.first { $0.target.taskID == "leaf" })
+    #expect(graph.byID[PortfolioTask.key(for: child.target)]?.parentID == GraphModel.rootID)
+    for agent in direct {
+        #expect(agent.target.homeID == snapshot.homeID && agent.parentID == nil)
+        #expect(agent.messages.isEmpty && agent.queue.isEmpty && agent.target.sessionID == nil)
+        let node = try #require(graph.byID[PortfolioTask.key(for: agent.target)])
+        #expect(!node.isRoot && node.parentID == nil && node.chatRecipient != nil)
+        #expect(AgentSettings(agent: agent, snapshot: snapshot).workerAccess != nil)
+        let key = SHA256.hash(data: Data(agent.id.utf8)).map { String(format: "%02x", $0) }.joined()
+        let folder = home.appending(path: "artifacts/scratch/" + key)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(agent.id.utf8).write(to: folder.appending(path: "result.txt"))
+    }
+    for agent in direct {
+        let previews = FilePreviewNavigation()
+        previews.open(href: "./result.txt", agent: agent.target)
+        let page = try #require(previews.current)
+        await previews.resolve(page, host: host)
+        let request = try #require(previews.current?.request)
+        guard case .text(let text) = await FilePreviewLoader.load(request, store: store) else {
+            Issue.record("The selected individual thread's output could not be opened")
+            return
+        }
+        #expect(text == agent.id)
+    }
 }

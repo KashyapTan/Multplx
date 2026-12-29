@@ -93,7 +93,7 @@ struct LibraryItem: Decodable, Identifiable, Sendable {
 
 struct LibraryAudience: Equatable, Sendable {
     static let providers = ["codex", "claude", "cursor"]
-    static let roles = ["orchestrator", "coordinator", "sub-orchestrator", "researcher", "implementer", "reviewer"]
+    static let roles = ["orchestrator", "coordinator", "sub-orchestrator", "researcher", "implementer", "worker", "reviewer"]
     var destinations = Set(providers)
     var recipients = Set(roles)
     var conversationID: String?
@@ -107,6 +107,7 @@ struct LibraryAudience: Equatable, Sendable {
         case "multplx": "Multplx"
         case "grok": "Grok Build"
         case "orchestrator": "Main chat"
+        case "worker": "Individual threads"
         case "sub-orchestrator": "Sub-orchestrator"
         default: key.capitalized
         }

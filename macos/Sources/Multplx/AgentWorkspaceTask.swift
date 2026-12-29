@@ -73,7 +73,7 @@ struct AgentWorkspaceTask: View {
         }
         if let parent = scope.parent {
             relatives("Parent", [parent])
-        } else if !scope.node.isRoot && !scope.changed {
+        } else if !scope.node.isRoot && !agent.isIndividual && !scope.changed {
             Text("Parent unavailable").foregroundStyle(AstraStyle.muted)
         }
         let children = scope.children
@@ -92,7 +92,7 @@ struct AgentWorkspaceTask: View {
         }
         Divider()
         if !scope.changed {
-            AstraDisclosure("Task actions") {
+            AstraDisclosure(agent.isIndividual ? "Thread actions" : "Task actions") {
                 VStack(alignment: .leading, spacing: 10) {
                     AgentLifecycle(agent: agent, readOnly: !writable)
                     if writable { AgentTransferButton(agent: agent) }

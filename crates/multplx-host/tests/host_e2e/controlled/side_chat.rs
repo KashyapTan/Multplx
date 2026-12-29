@@ -26,7 +26,7 @@ fn answered(h: &mut Host, expected: &str) -> Value {
     })
 }
 
-fn question(h: &mut Host, parent: &Value) -> Value {
+pub(super) fn question(h: &mut Host, parent: &Value) -> Value {
     let request =
         json!({"id":START,"op":"start_side_chat","text":QUESTION,"target":parent["target"]});
     let receipt = h.accept(request.clone());

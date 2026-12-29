@@ -104,6 +104,7 @@ else
       /^test controlled::workflow::(identical_messages|cursor_starts|conversational_servers|hidden_question)_.* ok$/ { workflows++ }
       /^test controlled::side_chat::.* ok$/ { side_chats++ }
       /^test controlled::peers::.* ok$/ { peer_messages++ }
+      /^test controlled::individual::.* ok$/ { individual++ }
       /^test controlled::personal::.* ok$/ { personal++ }
       /^test controlled::capacity::probe .* ok$/ { capacity = 1 }
       /^test controlled::failed_target_.* ok$/ { stale = 1 }
@@ -121,8 +122,9 @@ else
       END {
         if (!(managed_image && local_image && scoped_native && results == 3 && mandatory && restrictive && interrupted == 5)) exit 1
         if (side_chats < 5) exit 1
-        if (peer_messages < 4) exit 1
-        if (handoffs < 5) exit 1
+        if (peer_messages < 5) exit 1
+        if (individual < 3) exit 1
+        if (handoffs < 6) exit 1
         if (!(ui_discovery && pages && registration && workflows == 4)) exit 1
         if (!(pairs == 9 && loss && apps && retry && trust && connector && store)) exit 1
         if (!(startup == 3 && compatibility == 3 && expired == 2 && workers)) exit 1

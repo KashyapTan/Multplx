@@ -282,9 +282,9 @@ impl Tree {
             .ok_or("Missing handoff parent.")?
             .clone();
         let root = self
-            .session_of(&actor.conversation_id)
-            .ok_or("Missing handoff session.")?;
-        let main = self.nodes[root].target.clone();
+            .authority_root(&actor.conversation_id)
+            .ok_or("Missing handoff root.")?;
+        let root = self.nodes[root].target.clone();
         let id = key("handoff", &[actor.lease_id(), request]);
         let direct = handoff_notice(&parent, &id, text);
         if !self.relay(
@@ -298,17 +298,17 @@ impl Tree {
             return Ok(vec![]);
         }
         let mut messages = vec![(parent.clone(), direct)];
-        if main != parent {
-            let top = handoff_notice(&main, &id, text);
+        if root != parent {
+            let top = handoff_notice(&root, &id, text);
             let event = key("fact", &[actor.lease_id(), "task-note", &id]);
             let hop = self
                 .events
                 .get_mut(&event)
                 .and_then(|fact| fact.hops.last_mut())
-                .filter(|hop| hop.home == main.lease_id())
-                .ok_or("Missing main handoff receipt.")?;
+                .filter(|hop| hop.home == root.lease_id())
+                .ok_or("Missing root handoff receipt.")?;
             hop.disposition = Disposition::FollowUp(top.id.clone());
-            messages.push((main, top));
+            messages.push((root, top));
         }
         Ok(messages)
     }
@@ -365,7 +365,7 @@ impl Tree {
                 || event
                     .validate_current(&task.task, &actor.conversation_id, parent)
                     .is_err()
-                || !self.same_session(actor, target)
+                || !self.same_authority(actor, target)
             {
                 return false;
             }
@@ -377,7 +377,7 @@ impl Tree {
                     &event.summary,
                     event.artifact.as_deref(),
                 ),
-                "task-note" if direct || target.is_main() => {
+                "task-note" if direct || target.is_main() || target.is_worker_thread() => {
                     handoff_notice(target, &event.correlation_id, &event.summary)
                 }
                 _ => return false,

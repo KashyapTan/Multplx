@@ -281,7 +281,8 @@ final class GraphOrbitSurface: NSView {
         case 123, 124, 125, 126:
             let index: Int
             if event.keyCode == 126 && selected >= 0 {
-                index = max(0, tree.parents[selected])
+                guard tree.parents[selected] >= 0 else { return }
+                index = tree.parents[selected]
             } else if event.keyCode == 125 {
                 guard let child = tree.parents.firstIndex(of: selected) else { return }
                 index = child

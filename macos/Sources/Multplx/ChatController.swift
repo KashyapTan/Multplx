@@ -24,7 +24,7 @@ enum ChatFailure: LocalizedError {
 }
 
 extension NativeAgent {
-    var isFailedWorker: Bool { target.taskID != "main" && state == "failed" }
+    var isFailedWorker: Bool { target.taskID != "main" && !isIndividual && state == "failed" }
     var isWorking: Bool { ["starting", "busy"].contains(state) }
     var canInterrupt: Bool { isWorking || (state == "blocked" && target.turnID != nil) }
     var canResumeQueue: Bool {
@@ -61,8 +61,9 @@ struct ChatActionScope: Hashable {
     private(set) var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
     let workspaceSelection = WorkspaceSessionSelection()
+    let threadCreation = WorkerThreadCreation()
     let sideChats = SideChats()
-    var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty || sideChats.writing }
+    var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty || sideChats.writing || threadCreation.pending }
 
     private struct ReplyKey: Hashable {
         let id: String

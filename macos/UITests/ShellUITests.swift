@@ -192,8 +192,8 @@ extension WorkspaceUITestCase {
         let window = app.windows["Multplx"]
         noAgentTerminal(app)
         let actions = [
-            ("workspace-new-session", "New session"), ("workspace-find-agent", "Search agents"),
-            ("workspace-recenter", "Recenter"), ("workspace-history", "Chat history"),
+            ("workspace-new-session", "New session"), ("workspace-new-thread", "New Thread"),
+            ("workspace-find-agent", "Search agents"), ("workspace-history", "Chat history"),
             ("workspace-setup", "Workspace settings")
         ]
         let settings = window.buttons["workspace-setup"]
@@ -287,7 +287,7 @@ extension MultplxUITests {
             checkSheet(app)
             let bounds = window.frame
             let close = chat.buttons["Close conversation"]
-            // At minimum width, Show Tasks and Git covers Recenter's center.
+            // Chat controls can overlap the wordmark or Settings on Home.
             // Choose a point still inside the Home target, clear of every chat
             // button. Use one snapshot so all frames describe the same layout.
             func buttonFrames(_ node: any XCUIElementSnapshot) -> [CGRect] {
@@ -312,7 +312,7 @@ extension MultplxUITests {
         }
         _ = try returnFromChat(over: covered, usingEscape: false)
 
-        // A tap over the covered Recenter control must preserve the zoom.
+        // A tap over the covered wordmark must preserve the zoom.
         // The same point on Home must actually reset it.
         let graph = element("orbit-graph", app)
         let recenter = button("workspace-recenter", app)
@@ -940,7 +940,8 @@ extension MultplxUITests {
         XCTAssertFalse(window.buttons["provider-cancel"].exists)
         XCTAssertFalse(window.textViews["chat-composer"].exists)
         XCTAssertTrue(window.buttons["workspace-setup"].isEnabled)
-        XCTAssertFalse(window.buttons["workspace-recenter"].isEnabled)
+        XCTAssertFalse(button("workspace-recenter", app).isEnabled)
+        XCTAssertFalse(button("workspace-new-thread", app).isEnabled)
         let initial = try await peer()
         XCTAssertTrue(initial.isEmpty, "Detection must not start the provider")
         try requireForeground()

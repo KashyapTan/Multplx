@@ -505,3 +505,187 @@ fn failed_worker_cancels_pending_peer_and_deleted_followup_never_wakes() {
     );
     assert!(tool(&mut host, &main, "new", "send_peer", send(&id, "second")).is_err());
 }
+
+fn direct_thread(host: &mut Host, main: &Target) -> Target {
+    host.handle(&Request {
+        v: VERSION,
+        id: "solo".into(),
+        command: Command::CreateWorkerThread {
+            target: main.clone(),
+            expected_workspace_session_id: main.conversation_id.clone(),
+            project_id: None,
+        },
+    })
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let target = host.store.state().chats["thread-solo"].agent.target.clone();
+    assert_eq!(list(host, main, "worker"), json!([]));
+    host.handle(&Request {
+        v: VERSION,
+        id: "first-direct".into(),
+        command: Command::Send {
+            target: target.clone(),
+            text: "Private thread subject".into(),
+            mode: BusyMode::Queue,
+            attachments: vec![],
+            chat_reference_ids: vec![],
+        },
+    })
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    // A queued draft can still be held or removed before submission.
+    assert_eq!(list(host, main, "worker"), json!([]));
+    let actor = start(host, target);
+    let mut state = host.store.state().clone();
+    state.fixture_exit(&actor, Outcome::Completed, true, true);
+    let idle = state.chats["thread-solo"].agent.target.clone();
+    assert!(state.tree.item(&idle).unwrap().is_none());
+    assert!(state.tree.parent(&idle).unwrap().is_none());
+    assert!(state.tree.completion(&idle).unwrap().is_none());
+    assert_eq!(state.tree.state(&idle).unwrap(), "idle");
+    assert!(state.tree.inbox(&idle, 0).unwrap().is_empty());
+    host.store.commit(state).unwrap();
+    idle
+}
+
+#[test]
+fn individual_thread_accepts_peer_wake_only_after_human_send_without_granting_authority() {
+    let (_tmp, mut host, main, child) = pair();
+    let thread = direct_thread(&mut host, &main);
+    let roster = list(&mut host, &child, "worker");
+    let recipient = &roster[0];
+    assert_eq!(recipient["name"], "Thread 1");
+    assert_eq!(recipient["task"], "Individual thread");
+    assert_eq!(recipient["available"], true);
+    assert!(!roster.to_string().contains("Private thread subject"));
+    assert_eq!(list(&mut host, &main, "worker"), roster);
+    let args = send(&recipient["id"], "ask");
+    let receipt = tool(&mut host, &child, "question", "send_peer", args.clone()).unwrap();
+    assert_eq!(
+        tool(&mut host, &child, "retry", "send_peer", args).unwrap(),
+        receipt
+    );
+    let state = host.store.state();
+    assert_eq!(state.chats["thread-solo"].queue.items().len(), 1);
+    assert_eq!(
+        state.tree.next(std::slice::from_ref(&thread), now()),
+        Some(thread.clone())
+    );
+    let (worker, data) = receive(&mut host, thread);
+    let view = call(&mut host, &worker, "inspect", "mx_inspect", json!({}));
+    assert_eq!(view["agents"].as_array().unwrap().len(), 1);
+    assert!(view.get("delegation_defaults").is_some());
+    assert!(view.get("task_routes").is_none());
+    for operation in ["workspace", "read_chat_reference"] {
+        assert!(
+            tool(
+                &mut host,
+                &worker,
+                "unauthorized",
+                operation,
+                json!({"handle":data["peer_id"]})
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        host.call(
+            &worker,
+            "completion",
+            "mx_report_status",
+            json!({"status":"progress","text":"Reply"})
+        )
+        .is_err()
+    );
+    for (name, args) in [
+        (
+            "mx_delegate",
+            json!({"items":[{"id":"chain","name":"Chain","role":"researcher","text":"Forward"}]}),
+        ),
+        ("mx_wait", json!({"trigger":"another-turn"})),
+    ] {
+        assert!(host.call(&worker, name, name, args).is_err());
+    }
+    assert!(
+        host.store
+            .state()
+            .tree
+            .children(&worker)
+            .unwrap()
+            .is_empty()
+    );
+    let mut answer = send(&data["peer_id"], "reply");
+    answer["reply_to"] = data["message_id"].clone();
+    assert_eq!(
+        tool(&mut host, &worker, "answer", "send_peer", answer).unwrap()["status"],
+        "queued"
+    );
+    let worker = settle(&mut host, &worker);
+    let state = host.store.state();
+    assert!(state.tree.inbox(&worker, 0).unwrap().is_empty());
+    assert!(state.chats[MAIN].queue.items().is_empty());
+    assert_eq!(state.chats[&child.conversation_id].queue.items().len(), 1);
+    assert_eq!(state.tree.children(&main).unwrap(), vec![child]);
+}
+
+#[test]
+fn individual_question_and_answer_stay_with_the_worker() {
+    let (_tmp, mut host, main, _) = pair();
+    let thread = direct_thread(&mut host, &main);
+    let id = list(&mut host, &main, "worker")[0]["id"].clone();
+    tool(
+        &mut host,
+        &main,
+        "question",
+        "send_peer",
+        send(&id, "request"),
+    )
+    .unwrap();
+    let (worker, _) = receive(&mut host, thread);
+    let pending = call(
+        &mut host,
+        &worker,
+        "ask",
+        "mx_ask",
+        json!({"text":"Which date?"}),
+    );
+    assert_eq!(pending["answer_route"], "self");
+    let idle = settle(&mut host, &worker);
+    assert_eq!(list(&mut host, &main, "worker")[0]["available"], false);
+    assert_eq!(
+        host.snapshot().questions[0].target.conversation_id,
+        idle.conversation_id
+    );
+    assert_eq!(
+        call(&mut host, &main, "inspect", "mx_inspect", json!({}))["questions"],
+        json!([])
+    );
+    host.handle(&Request {
+        v: VERSION,
+        id: "answer".into(),
+        command: Command::Answer {
+            target: idle.clone(),
+            question_id: pending["question_id"].as_str().unwrap().into(),
+            text: "Tuesday".into(),
+        },
+    })
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let actor = start(&mut host, idle);
+    let mut state = host.store.state().clone();
+    let message = state.chats["thread-solo"]
+        .queue
+        .active()
+        .unwrap()
+        .message
+        .id
+        .clone();
+    state.record_submission(&actor, &message).unwrap();
+    host.store.commit(state).unwrap();
+    call(
+        &mut host,
+        &actor,
+        "reply",
+        "mx_reply",
+        json!({"answer_message_id":message,"text":"Confirmed"}),
+    );
+    assert_eq!(host.snapshot().questions[0].status, "answered");
+    assert!(host.store.state().chats[MAIN].queue.items().is_empty());
+}

@@ -11,7 +11,9 @@ impl Target {
     /// reporting parent.
     pub(super) fn lease_parent<'a>(&'a self, parent: Option<&'a Target>) -> Option<&'a str> {
         parent.map(Target::lease_id).or_else(|| {
-            (self.is_side_chat() || self.is_main() && self.conversation_id != MAIN)
+            (self.is_side_chat()
+                || self.is_worker_thread()
+                || self.is_main() && self.conversation_id != MAIN)
                 .then_some(self.home_id.as_str())
         })
     }
@@ -92,21 +94,27 @@ impl State {
             .chats
             .get(&target.conversation_id)
             .is_some_and(Chat::needs_fresh_thread);
-        if self
-            .retained_threads
+        // Peer membership grants no provider context. A direct worker
+        // cannot give or take a session ID, even after a reset.
+        let foreign = |cid: &str| {
+            fresh_handoff
+                || self.tree.authority_root(cid)
+                    != self.tree.authority_root(&target.conversation_id)
+                || (cid != target.conversation_id
+                    && (target.is_worker_thread()
+                        || self
+                            .chats
+                            .get(cid)
+                            .is_some_and(|c| c.agent.target.is_worker_thread())))
+        };
+        self.retained_threads
             .get(&key("thread", &[provider, thread]))
-            .is_some_and(|cid| {
-                fresh_handoff
-                    || self.tree.session_of(cid) != self.tree.session_of(&target.conversation_id)
+            .is_some_and(|cid| foreign(cid))
+            || self.chats.values().any(|chat| {
+                chat.agent.provider == provider
+                    && chat.agent.target.session_id.as_deref() == Some(thread)
+                    && foreign(&chat.agent.target.conversation_id)
             })
-        {
-            return true;
-        }
-        self.chats.values().any(|chat| {
-            chat.agent.provider == provider
-                && chat.agent.target.session_id.as_deref() == Some(thread)
-                && (fresh_handoff || !self.same_session(target, &chat.agent.target))
-        })
     }
 
     /// Before showing a restored session, reconcile its identities against
@@ -136,16 +144,21 @@ impl State {
         for (cid, chat) in &self.chats {
             let target = &chat.agent.target;
             let parent = self.tree.parent(target)?;
+            let root = target.is_main() || target.is_side_chat() || target.is_worker_thread();
             if cid != &target.conversation_id
                 || chat.queue.conversation_id() != cid
                 || parent.map(|p| &p.conversation_id) != chat.agent.parent_id.as_ref()
                 || self.session_of(cid).is_none()
-                || parent.is_none() != (target.is_main() || target.is_side_chat())
+                || parent.is_none() != root
+                || (chat.agent.role == "worker") != target.is_worker_thread()
+                || (target.is_worker_thread()
+                    && (self.session_of(cid).is_none_or(|s| !roots.contains(s))
+                        || self.projects.bound_project(target)?
+                            != chat.agent.project_id.as_deref()))
                 || self.side_chats.contains_key(cid) != target.is_side_chat()
                 || (chat.agent.role == "side_chat") != target.is_side_chat()
                 || target.is_main() != roots.contains(cid.as_str())
-                || ((target.is_main() || target.is_side_chat())
-                    && target.home_id != first.agent.target.home_id)
+                || (root && target.home_id != first.agent.target.home_id)
             {
                 return Err("Session ownership changed. Reconnect to the workspace.".into());
             }
@@ -161,7 +174,12 @@ impl State {
                 .is_some_and(|cid| !self.in_selected_session(cid))
         };
         let mismatch = match command {
-            Command::Transfer { target, parent } => !self.same_session(target, parent),
+            Command::Transfer { target, parent } if !self.tree.same_authority(target, parent) => {
+                return Err(Fault(
+                    "stale_target",
+                    "Choose a parent under the same top-level conversation.".into(),
+                ));
+            }
             Command::Settings { action, .. } => match action {
                 SettingsAction::LibraryApply { choices, .. } => choices.iter().any(foreign),
                 SettingsAction::LibraryEditLocal { choice, .. }
@@ -183,6 +201,56 @@ impl State {
             ));
         }
         Ok(())
+    }
+
+    fn create_worker_thread(
+        &mut self,
+        lease: &Lease,
+        home: &Path,
+        session: &Target,
+        request: &str,
+        project_id: Option<&str>,
+    ) -> Result<String, String> {
+        let cid = format!("thread-{request}");
+        let number = 1 + self
+            .chats
+            .values()
+            .filter(|c| {
+                c.agent.target.is_worker_thread() && self.same_session(session, &c.agent.target)
+            })
+            .count();
+        let mut chat = Self::new_main(lease);
+        chat.queue = QueueState::new(&cid);
+        let agent = &mut chat.agent;
+        agent.target.conversation_id.clone_from(&cid);
+        agent.target.task_id.clone_from(&cid);
+        agent.target.attempt_id = key("attempt", &[&cid]);
+        agent.target.execution_id = key("pending", &[&cid]);
+        agent.role = "worker".into();
+        agent.name = format!("Thread {number}");
+        agent.project_id = project_id.map(str::to_owned);
+
+        // Freeze the user's worker defaults. Account, plan, model and effort
+        // verification still occur at intake and launch, never by starting a
+        // provider merely to open an empty chat.
+        let mut choice = settings::selection(home, &agent.role, "")?;
+        if choice.provider.is_empty() {
+            choice
+                .provider
+                .clone_from(&self.chats[&session.conversation_id].agent.provider);
+        }
+        agent.provider.clone_from(&choice.provider);
+        agent.requested_model.clone_from(&choice.model);
+        chat.session_defaults = Some(choice);
+        chat.assigned_permission = Some(
+            self.default_permission
+                .ok_or("Workspace permissions are unavailable.")?,
+        );
+        self.tree.add_worker_thread(&agent.target, session, now())?;
+        self.projects
+            .bind_worker_thread(home, &agent.target, project_id)?;
+        self.chats.insert(cid.clone(), chat);
+        Ok(cid)
     }
 
     fn create_session(
@@ -240,6 +308,10 @@ impl Host {
             Command::CreateWorkspaceSession {
                 expected_workspace_session_id,
                 ..
+            }
+            | Command::CreateWorkerThread {
+                expected_workspace_session_id,
+                ..
             } => (expected_workspace_session_id, None),
             Command::SelectWorkspaceSession {
                 expected_workspace_session_id,
@@ -271,7 +343,15 @@ impl Host {
             ));
         }
         let mut next = state.clone();
-        let id = if let Some(id) = destination {
+        let id = if let Command::CreateWorkerThread { project_id, .. } = &req.command {
+            next.create_worker_thread(
+                self.store.lease(),
+                &self.home,
+                target,
+                &req.id,
+                project_id.as_deref(),
+            )?
+        } else if let Some(id) = destination {
             if state.session_of(id) != Some(id.as_str()) || !state.chats.contains_key(id) {
                 return Err(Fault(
                     "stale_target",
@@ -282,7 +362,9 @@ impl Host {
         } else {
             next.create_session(self.store.lease(), &req.id, &self.home)?
         };
-        next.selected_session = Some(id.clone());
+        if !matches!(req.command, Command::CreateWorkerThread { .. }) {
+            next.selected_session = Some(id.clone());
+        }
         next.validate_sessions()?;
         if destination.is_none() {
             next.check_space()?;

@@ -148,9 +148,10 @@ impl Proposal {
             return Err("The requester no longer has access. Decline this request.".into());
         }
         if self.operation == "set" {
-            self.preference_patch(&state.application)
+            self.preference_patch(state, &state.application)
                 .map_err(|_| "Preferences changed. Decline and ask for a new review.")?;
         } else if operations::lifecycle(&self.operation) {
+            operations::check_scope(state, &self.caller, &self.session, &self.arguments)?;
             state.validate_assignment_operation(&self.operation, &self.arguments)?;
             if operations::current_conversation_binding(state, &self.operation, &self.arguments)
                 .as_ref()
@@ -165,8 +166,14 @@ impl Proposal {
             && self.reviewed_tools.is_empty()
         {
             return Err("Tool details expired. Decline and ask for a new review.".into());
-        } else if operations::handoff(state, &self.session, &self.operation, &self.arguments)
-            .is_err()
+        } else if operations::handoff(
+            state,
+            &self.caller,
+            &self.session,
+            &self.operation,
+            &self.arguments,
+        )
+        .is_err()
         {
             // The owner can restore a review from an older app generation.
             // Keep its identity and decline path, but never offer a stale route.
@@ -175,8 +182,13 @@ impl Proposal {
         Ok(())
     }
 
-    pub(super) fn preference_patch(&self, config: &Configuration) -> Result<Patch, String> {
+    pub(super) fn preference_patch(
+        &self,
+        state: &State,
+        config: &Configuration,
+    ) -> Result<Patch, String> {
         let patch = config.patch(
+            state,
             &Action::Set {
                 revision: config.revision,
                 values: self.arguments.clone(),

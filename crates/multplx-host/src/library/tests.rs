@@ -582,6 +582,66 @@ fn old_entries_keep_manual_bindings_until_explicit_reapproval() {
 }
 
 #[test]
+fn old_all_role_grants_require_explicit_review_for_individual_threads() {
+    let f = Fixture::new();
+    skill(&f.user, "codex", "guide", "Read guide.md");
+    fs::write(
+        f.user.join(".codex/config.toml"),
+        "[mcp_servers.remote]\nurl='https://example.invalid/mcp'",
+    )
+    .unwrap();
+    // The previous All roles option saved these six explicit names.
+    let legacy = [
+        "orchestrator",
+        "coordinator",
+        "sub-orchestrator",
+        "researcher",
+        "implementer",
+        "reviewer",
+    ];
+    let apply = |rows: &Value, roles: &[&str], enabled| {
+        let choices = rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                json!({"id":row["id"],"revision":row["revision"],"providers":["codex","cursor"],
+                "roles":roles,"enabled":enabled})
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(choices.len(), 2);
+        f.run(json!({"kind":"library_apply","choices":choices}))
+            .unwrap();
+    };
+    let count = |provider, role| approved(&f.root, None, provider, role).unwrap().len();
+    apply(&f.scan(), &legacy, true);
+    let before = fs::read(f.file()).unwrap();
+    for role in legacy {
+        assert_eq!(count("cursor", role), 2);
+    }
+    assert_eq!(count("cursor", "worker"), 0);
+    assert_eq!(fs::read(f.file()).unwrap(), before);
+
+    // Switching off preserves the audience. Reapproval changes only what was reviewed.
+    apply(&f.list(), &legacy, false);
+    let disabled = f.list();
+    assert!(
+        disabled["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["roles"] == json!(legacy))
+    );
+    assert_eq!(count("cursor", "reviewer"), 0);
+    let reviewed: Vec<_> = ROLES.into_iter().filter(|r| *r != "reviewer").collect();
+    apply(&disabled, &reviewed, true);
+    assert_eq!(count("cursor", "worker"), 2);
+    assert_eq!(count("codex", "worker"), 2);
+    assert_eq!(count("cursor", "reviewer"), 0);
+    assert_eq!(count("claude", "worker"), 0);
+}
+
+#[test]
 fn conversation_grant_never_becomes_a_role_wide_grant_on_reopen() {
     let f = Fixture::new();
     let dir = skill(&f.user, "agents", "personal", "read");

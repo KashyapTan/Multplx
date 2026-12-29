@@ -180,22 +180,15 @@ struct OrbitFilters: Equatable {
         collapsed.remove(node.id)
     }
 
-    // The older card view can place an unresolved native task at the root.
-    // Keep it reachable here without claiming the orchestrator is its parent.
-    static func branch(_ node: GraphNode) -> GraphLayout.Branch {
-        guard let task = node.task, task.nativeAgent != nil else { return node.branch }
-        return .init(id: node.id, parentID: task.parentKey, isHistorical: node.isHistorical)
-    }
-
     func scene(_ model: GraphModel) -> OrbitScene {
         scene(branches: branches(model))
     }
 
     fileprivate func branches(_ model: GraphModel) -> [GraphLayout.Branch] {
         model.displayedNodes.map { node in
-            let branch = Self.branch(node)
-            guard branch.id == revealed else { return branch }
-            return GraphLayout.Branch(id: branch.id, parentID: branch.parentID, isHistorical: false)
+            var branch = node.branch
+            if branch.id == revealed { branch.isHistorical = false }
+            return branch
         }
     }
 
@@ -214,7 +207,8 @@ struct OrbitFilters: Equatable {
         return model.nodes.filter { node in
             if node.graphHidden && "Hidden from graph".localizedCaseInsensitiveContains(value) { return true }
             let design = OrbitCatalog.name(index: model.orbitIndices[node.id] ?? -1)
-            let fields: [String?] = [node.title, node.hostAgent?.name, node.task?.title, node.subtitle,
+            let worker = node.hostAgent?.isIndividual == true ? node.task?.role : nil
+            let fields: [String?] = [node.title, node.hostAgent?.name, node.task?.title, node.subtitle, worker,
                                      node.role, node.statusLabel, node.task?.taskID, design, node.task?.boardStatus.label]
             return fields.contains { $0?.localizedStandardContains(value) == true }
         }

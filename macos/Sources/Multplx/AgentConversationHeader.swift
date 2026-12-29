@@ -20,7 +20,8 @@ struct AgentConversationHeader<Options: View>: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 10) {
                 if let open = threadControls?.openThreads {
-                    AstraIconButton("Show threads", icon: "panel-left-open", action: open)
+                    AstraIconButton("Show threads", icon: "panel-left-open",
+                                    help: "Show threads to switch conversations or start a new thread (⌃⌘S)", action: open)
                         .keyboardShortcut("s", modifiers: [.command, .control])
                         .accessibilityIdentifier("agent-threads-open")
                 }

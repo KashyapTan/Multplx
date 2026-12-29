@@ -6,14 +6,16 @@ use crate::coordinator::key;
 
 impl Chat {
     pub(in crate::host) fn project_assignment_actions(&self, state: &State, agent: &mut Agent) {
+        let target = &self.agent.target;
+        if self.agent.parent_id.is_some() || target.is_worker_thread() {
+            agent.archive_blocker = state.check_archive(target).err();
+            agent.can_archive = agent.archive_blocker.is_none();
+        }
         if self.agent.parent_id.is_some() {
-            let target = &self.agent.target;
             agent.completion_blocker = state.check_complete(target).err();
             agent.cancellation_blocker = state.check_cancel(target).err();
             agent.retirement_blocker = state.check_retire(target).err();
-            agent.archive_blocker = state.check_archive(target).err();
             agent.reporting_blocker = state.check_reporting_route(target).err();
-            agent.can_archive = agent.archive_blocker.is_none();
             agent.accepted_by_user = state
                 .tree
                 .completion(target)
@@ -260,7 +262,13 @@ impl State {
             _ => return Ok(()),
         };
         self.check(target).map_err(|e| e.1)?;
-        if target.is_main() {
+        if target.is_main()
+            || (target.is_worker_thread()
+                && matches!(
+                    command,
+                    Command::Retire { .. } | Command::Cancel { .. } | Command::Complete { .. }
+                ))
+        {
             return Err("Choose a child assignment in Tasks.".into());
         }
         match command {

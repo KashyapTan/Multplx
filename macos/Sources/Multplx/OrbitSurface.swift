@@ -194,7 +194,8 @@ final class OrbitSurface: NSView {
             let parent = body.parent.flatMap { model.byID[scene.bodies[$0].id]?.title }
             let status = node.isRoot && turn.working && node.statusLabel != "Working"
                 ? "Working · " + node.statusLabel : node.statusLabel
-            let label = [node.title, node.subtitle, status, parent.map { "Reports to \($0)" }]
+            let worker = node.hostAgent?.isIndividual == true ? "Worker" : nil
+            let label = [node.title, node.subtitle, worker, status, parent.map { "Reports to \($0)" }]
                 .compactMap { $0 }.joined(separator: ", ")
             button.setAccessibilityLabel(label)
             button.setAccessibilityEnabled(!suspended)
@@ -777,7 +778,7 @@ final class OrbitSurface: NSView {
                 case 123: next = max(0, current - 1)
                 case 124: next = min(scene.bodies.count - 1, current + 1)
                 case 125: next = scene.children[current].first ?? current
-                default: next = scene.bodies[current].parent ?? 0
+                default: next = scene.bodies[current].parent ?? current
                 }
                 pointer = nil
                 selected = scene.bodies[next].id

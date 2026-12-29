@@ -60,6 +60,7 @@ struct HostDiagnostic: Identifiable, Sendable {
              "locate_project", "add_project", "select_project", "connect", "approve_plan", "disconnect",
              "verify_account", "refresh_usage", "sign_out", "reconcile", "cancel_login", "set_preferences",
              "read_workspace_sessions", "search_workspace", "search_chat_references", "create_workspace_session", "select_workspace_session",
+             "create_worker_thread",
              "read_session_pull_requests", "read_chat_image", "save_chat_image",
              "set_model", "read_dependencies", "read_decisions", "read_events", "mark_event", "quit_confirmed",
              "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work",

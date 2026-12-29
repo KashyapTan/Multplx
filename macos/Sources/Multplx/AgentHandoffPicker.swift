@@ -120,7 +120,7 @@ struct AgentHandoffPicker: View {
                 Text("Shares the task brief, recent guidance and progress.")
                     .fixedSize(horizontal: false, vertical: true)
                 AstraInfoButton("What gets shared?", detail:
-                    "The new model also gets recent decisions, answers awaiting a reply and your note. Drafts, attachments, approvals and raw tool output stay out of the handoff. Project access stays the same. Multplx notifies the main orchestrator.")
+                    "The new model also gets recent decisions, answers awaiting a reply and your note. Drafts, attachments, approvals and raw tool output stay out of the handoff. Project access stays the same. Multplx notifies the direct parent and the chat that started this branch.")
             }
             if live?.handoffAccountChanged == true, let selection, selection.provider.id == review.source.provider {
                 let masked = ProviderAccount.maskedLabel(selection.provider.accountDisplay, provider: selection.provider.id)

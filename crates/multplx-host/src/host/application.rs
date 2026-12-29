@@ -103,6 +103,16 @@ impl Caller {
         matches!(self, Self::Agent { conversation, .. } if conversation != session)
     }
 
+    fn can_read_entry(&self, state: &State, session: &str, entry: &Entry) -> bool {
+        entry.session == session
+            && (!self.worker(session) || entry.caller == *self)
+            && (self.requester().is_none()
+                || entry
+                    .caller
+                    .requester()
+                    .is_none_or(|cid| operations::visible(state, self, session, cid)))
+    }
+
     fn can_propose(&self, config: &Configuration, session: &str, operation: &str) -> bool {
         !self.worker(session) || (config.worker_mcp() && operations::registration(operation))
     }
@@ -305,7 +315,7 @@ impl Configuration {
             .history
             .iter()
             .rev()
-            .filter(|e| e.session == session && (!caller.worker(session) || e.caller == *caller))
+            .filter(|e| caller.can_read_entry(state, session, e))
             .map(|e| {
                 let status = e.status(state);
                 let actor = if *caller == Caller::App {
@@ -339,7 +349,13 @@ impl Configuration {
         Ok(())
     }
 
-    fn patch(&self, request: &Action, caller: &Caller, session: &str) -> Result<Patch, String> {
+    fn patch(
+        &self,
+        state: &State,
+        request: &Action,
+        caller: &Caller,
+        session: &str,
+    ) -> Result<Patch, String> {
         let (revision, after) = match request {
             Action::Set { revision, values } => (*revision, values.clone()),
             Action::Reset { revision, keys } => {
@@ -358,10 +374,7 @@ impl Configuration {
                     .history
                     .iter()
                     .find(|e| {
-                        &e.id == id
-                            && e.session == session
-                            && e.undoable(self)
-                            && (!caller.worker(session) || e.caller == *caller)
+                        &e.id == id && caller.can_read_entry(state, session, e) && e.undoable(self)
                     })
                     .ok_or("This change is no longer undoable.")?;
                 (
@@ -621,15 +634,26 @@ impl Host {
                         return Err(FORBIDDEN.into());
                     }
                     if p.operation == "set" {
-                        let patch = p.preference_patch(config)?;
+                        let patch = p.preference_patch(state, config)?;
                         config.apply(&p, patch);
-                    } else if operations::handoff(state, session, &p.operation, &p.arguments)? {
+                    } else if operations::handoff(
+                        state,
+                        &p.caller,
+                        session,
+                        &p.operation,
+                        &p.arguments,
+                    )? {
                         config.audit(&p, "handoff", None, None);
                         status = "handoff";
                     } else {
                         let request_id = id.strip_prefix("app:").ok_or(FORBIDDEN)?;
-                        let (effect, binding, reviewed) =
-                            self.effect(request_id, &p.operation, &p.arguments)?;
+                        let (effect, binding, reviewed) = self.effect_for(
+                            &p.caller,
+                            session,
+                            request_id,
+                            &p.operation,
+                            &p.arguments,
+                        )?;
                         if binding != p.fingerprint || reviewed != p.reviewed_tools {
                             return Err(CHANGED.into());
                         }
@@ -686,7 +710,7 @@ impl Host {
                         nested = Action::untrusted(input)?;
                         &nested
                     };
-                    let change = config.patch(input, caller, session)?;
+                    let change = config.patch(state, input, caller, session)?;
                     direct = *caller == Caller::App
                         || (matches!(caller, Caller::Agent { .. })
                             && change.after.keys().all(|key| !config.schema[key].sensitive));
@@ -706,9 +730,9 @@ impl Host {
                     if caller.worker(session) && operation == "add_mcp" {
                         settings::validate_mcp_edit(args.get("server").ok_or(FORBIDDEN)?)?;
                     }
-                    if !operations::handoff(state, session, operation, &args)? {
+                    if !operations::handoff(state, caller, session, operation, &args)? {
                         let (_, binding, reviewed) =
-                            match self.effect_for(session, "preview", operation, &args) {
+                            match self.effect_for(caller, session, "preview", operation, &args) {
                                 Err(reason)
                                     if matches!(caller, Caller::Agent { .. })
                                         && operations::lifecycle(operation) =>

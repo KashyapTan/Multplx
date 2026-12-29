@@ -441,7 +441,7 @@ impl State {
                     "Session".into()
                 }
             });
-            let name = label(&chat.agent.name).unwrap_or_else(|| "Agent".into());
+            let name = label(&chat.display_name()).unwrap_or_else(|| "Agent".into());
             let project = projects
                 .iter()
                 .find(|p| !subject.is_main() && chat.agent.project_id.as_ref() == Some(&p.id))

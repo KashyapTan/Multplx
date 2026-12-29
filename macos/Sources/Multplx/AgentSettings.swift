@@ -34,7 +34,7 @@ enum AgentPermission: String, CaseIterable, Identifiable, Sendable {
 
     var defaultDetail: String {
         self == .workspaceEdit
-            ? "Implementers can edit their assigned checkout. Other sessions start with Read only."
+            ? "Implementers and individual threads can edit their assigned checkout. Sessions without a checkout start with Read only."
             : detail
     }
 
@@ -116,7 +116,8 @@ struct AgentSettings: Identifiable, Sendable {
         self.agent = agent
         provider = snapshot.providers.first { $0.id == agent.provider }
         let ids = agent.preferences?.providers ?? (agent.provider == "codex" ? ["codex"] : [])
-        let canSwitch = agent.target.taskID == "main" && agent.target.sessionID == nil &&
+        let canSwitch = agent.canChooseThreadProvider ||
+            agent.target.taskID == "main" && agent.target.sessionID == nil &&
             agent.target.turnID == nil && agent.state == "idle" && !agent.paused && agent.hasPendingEffects != true
         eligible = snapshot.providers.filter {
             ids.contains($0.id) && ($0.id == agent.provider || canSwitch) &&
@@ -135,6 +136,8 @@ struct AgentSettings: Identifiable, Sendable {
 
     var permission: AgentPermission? { preferences.flatMap { AgentPermission(rawValue: $0.permission) } }
 
+    // Both fields are host-projected for conversations with a worker limit.
+    // A direct thread can set its own limit without changing the main chat.
     var workerAccess: WorkerAccess? { WorkerAccess(preferences) }
 
     var availablePermissions: [AgentPermission] {

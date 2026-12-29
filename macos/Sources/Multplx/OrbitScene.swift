@@ -102,7 +102,9 @@ struct OrbitScene {
             if let parent = parents[i] { descendants[parent] += descendants[i] + 1 }
         }
         let heads = ids.indices.dropFirst().filter { (parents[$0] ?? 0) == 0 }
-        let nested = children.first?.contains { !children[$0].isEmpty } == true
+        // Independent workers share the outer ring with direct reports.
+        // Reserve room for their own children without drawing a parent edge.
+        let nested = heads.contains { !children[$0].isEmpty }
         let wide = count > 20 && nested && heads.count >= 7
         self.wide = wide
         // A mix of individual reports and short branches can still fit
@@ -158,7 +160,7 @@ struct OrbitScene {
                 angle = Double(anchor) * 2.371 + Double(band) * 0.31 + Double(slot - start) * 2 * Double.pi / Double(size)
             } else {
                 let inCenter = depth == 2 && bodies[anchor].distance < outer * 0.6
-                let spacing = outer * Double.pi / Double(max(1, children[0].count)) * 0.9
+                let spacing = outer * Double.pi / Double(max(1, heads.count)) * 0.9
                 let childRadius = inCenter ? min(secondary, 32) : min(secondary, spacing)
                 let base = depth == 2 ? (orbits.isEmpty ? childRadius : secondary) : depth == 3 ? inner : 17
                 let spread = siblings > 1 ? 13 * sqrt(Double(descendants[anchor])) : 0

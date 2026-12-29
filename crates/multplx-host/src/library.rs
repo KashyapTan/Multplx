@@ -170,12 +170,13 @@ pub(crate) struct SkillRow {
 
 const LIMIT: usize = 128;
 const PROVIDERS: [&str; 3] = ["codex", "claude", "cursor"];
-const ROLES: [&str; 6] = [
+const ROLES: [&str; 7] = [
     "orchestrator",
     "coordinator",
     "sub-orchestrator",
     "researcher",
     "implementer",
+    "worker",
     "reviewer",
 ];
 const STALE: &str = "The selection changed. Find tools again and review your choices.";

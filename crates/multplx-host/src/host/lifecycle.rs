@@ -251,7 +251,7 @@ impl Host {
                 let previous = state.tree.parent(target)?.ok_or_else(|| {
                     Fault(
                         "blocked",
-                        "The main conversation cannot be transferred.".into(),
+                        "Only delegated assignments can be transferred.".into(),
                     )
                 })?;
                 if previous == parent || target.conversation_id == parent.conversation_id {
@@ -260,6 +260,7 @@ impl Host {
                 self.lifecycle_ready(state, previous)?;
                 self.lifecycle_ready(state, parent)?;
                 if !parent.is_main()
+                    && !parent.is_worker_thread()
                     && !matches!(
                         state.tree.item(parent)?.map(|item| item.role.as_str()),
                         Some("coordinator" | "sub-orchestrator")
@@ -267,7 +268,7 @@ impl Host {
                 {
                     return Err(Fault(
                         "blocked",
-                        "Select the main conversation or a scoped coordinator.".into(),
+                        "Select the original thread or a scoped coordinator.".into(),
                     ));
                 }
                 if state.attachments.has_drafts(target)? {

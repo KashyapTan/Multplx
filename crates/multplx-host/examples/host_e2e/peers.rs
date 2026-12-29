@@ -44,6 +44,15 @@ pub(super) fn run(
         }
         return Some("Unavailable recipients refused".into());
     }
+    if let Some(name) = text.strip_prefix("peer fixture wake ") {
+        let list = call("list_peers", json!({}), true);
+        let peer = named(&list["peers"], name);
+        assert_eq!(peer["state"], "idle");
+        assert_eq!(peer["available"], true);
+        let result = call("send_peer", send(&peer["id"], "New finding", "wake"), true);
+        assert_eq!(result["status"], "queued");
+        return Some("Woke teammate".into());
+    }
     if let Some(name) = text.strip_prefix("peer fixture notify ") {
         let list = call("list_peers", json!({}), true);
         let peer = named(&list["peers"], name);

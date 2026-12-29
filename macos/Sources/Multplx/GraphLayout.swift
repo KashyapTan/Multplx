@@ -4,7 +4,8 @@ struct GraphLayout: Equatable {
     struct Branch: Equatable {
         let id: String
         let parentID: String?
-        let isHistorical: Bool
+        var isHistorical: Bool
+        var usesHostParent = false
     }
 
     struct Placement: Equatable, Identifiable {
@@ -45,18 +46,25 @@ struct GraphLayout: Equatable {
             records[branch.id] = branch
         }
 
+        var roots = [rootID]
         var children: [String: [String]] = [:]
         var assigned: Set<String> = []
         for branch in branches where branch.id != rootID && assigned.insert(branch.id).inserted {
-            let parent = branch.parentID.flatMap { records[$0] }?.id ?? rootID
-            children[parent, default: []].append(branch.id)
+            // A host branch is independent if its parent is absent or hidden.
+            // Keep its subtree outside the orchestrator's collapse and history.
+            let declared = branch.parentID.flatMap { records[$0] }?.id
+            if branch.usesHostParent && declared == nil && branch.parentID != rootID {
+                roots.append(branch.id)
+                continue
+            }
+            children[declared ?? rootID, default: []].append(branch.id)
         }
 
         // A disconnected or circular branch remains reachable with a single edge back to the root.
         var order: [String] = []
         var parents: [String: String] = [:]
         var connected: Set<String> = []
-        var stack = [rootID]
+        var stack = Array(roots.reversed())
         func visitPending() {
             while let id = stack.popLast() {
                 guard connected.insert(id).inserted else { continue }
@@ -95,7 +103,11 @@ struct GraphLayout: Equatable {
         var visibleChildren: [String: [String]] = [:]
         var hiddenHistory: [String: Int] = [:]
         var depths: [String: Int] = [:]
-        var visibleStack = [(id: rootID, depth: 0, includeHistory: showHistory)]
+        var visibleStack: [(id: String, depth: Int, includeHistory: Bool)] = []
+        for id in roots.reversed() {
+            guard id == rootID || showHistory || liveSubtree.contains(id) || revealedHistory.contains(id) else { continue }
+            visibleStack.append((id, 0, showHistory))
+        }
         while let entry = visibleStack.popLast() {
             visibleOrder.append(entry.id)
             depths[entry.id] = entry.depth

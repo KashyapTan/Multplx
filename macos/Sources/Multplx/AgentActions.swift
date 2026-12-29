@@ -135,6 +135,12 @@ enum AgentAction: String, CaseIterable, Identifiable {
         let worker = target.taskID != "main"
         if agent.archived { return worker && agent.state != "retired" ? [.open] : [] }
         let session = sessionActions(agent, in: snapshot)
+        // A direct chat has session controls and an explicit archive
+        // capability. It has no assignment to complete, cancel or retire.
+        if agent.isIndividual {
+            guard agent.canArchive == true, archiveRestriction(agent, in: snapshot) == nil else { return session }
+            return session + [.archive]
+        }
         guard worker, agent.hasLifecycleProjection, agent.state != "retired" else { return session }
         // Only the host can distinguish queued routes from unsent drafts,
         // verify reports, and account for outstanding effects and dependents.
@@ -162,21 +168,28 @@ enum AgentAction: String, CaseIterable, Identifiable {
             || snapshot.questions.contains(where: { $0.target == agent.target && $0.status == "pending" }) {
             return "Resolve pending work and Inbox requests before archiving."
         }
-        for child in snapshot.agents where child.parentID == agent.id {
-            let settled = child.state == "retired" || child.state == "cancelled"
-                || (child.state == "completed" && child.parentDelivered == true)
-            if !settled || child.target.turnID != nil || !child.queue.isEmpty || child.hasPendingEffects == true
-                || snapshot.modelRequests.contains(where: { $0.target == child.target })
-                || snapshot.questions.contains(where: { $0.target == child.target && $0.status == "pending" }) {
-                return "Resolve child assignments and outstanding reports first. You can hide this agent from the graph."
-            }
+        if hasUnsettledChildren(agent, in: snapshot) {
+            return "Resolve child assignments and outstanding reports first. You can hide this agent from the graph."
         }
         return nil
     }
 
+    // An idle thread can still own an unfinished child, including a
+    // completed result awaiting delivery. The host checks again on submit.
+    private static func hasUnsettledChildren(_ agent: NativeAgent, in snapshot: NativeHostSnapshot) -> Bool {
+        snapshot.agents.contains { child in
+            guard child.parentID == agent.id else { return false }
+            let settled = child.state == "retired" || child.state == "cancelled"
+                || (child.state == "completed" && child.parentDelivered == true)
+            return !settled || child.target.turnID != nil || !child.queue.isEmpty || child.hasPendingEffects == true
+                || snapshot.modelRequests.contains(where: { $0.target == child.target })
+                || snapshot.questions.contains(where: { $0.target == child.target && $0.status == "pending" })
+        }
+    }
+
     private static func sessionActions(_ agent: NativeAgent, in snapshot: NativeHostSnapshot) -> [Self] {
         let target = agent.target
-        let worker = target.taskID != "main" && !agent.hasLifecycleProjection
+        let worker = target.taskID != "main" && !agent.isIndividual && !agent.hasLifecycleProjection
         guard agent.allowsConversation || agent.state == "cancelled" else { return [] }
         if target.turnID != nil || agent.state == "starting" {
             return ["starting", "busy", "blocked"].contains(agent.state) ? [.stop] : []
@@ -198,7 +211,8 @@ enum AgentAction: String, CaseIterable, Identifiable {
             return actions
         }
         if ["idle", "interrupted", "completed"].contains(agent.state), target.sessionID?.isEmpty == false,
-           !target.executionID.hasPrefix("ended:") {
+           !target.executionID.hasPrefix("ended:"),
+           !agent.isIndividual || (agent.hasPendingEffects != true && !hasUnsettledChildren(agent, in: snapshot)) {
             actions.append(.endSession)
         }
         guard worker else { return actions }

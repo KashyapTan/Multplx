@@ -562,45 +562,78 @@ impl Projects {
         let checked = check_sources(&sources)?;
         let mut staged = BTreeMap::new();
         for (target, item) in targets.iter().zip(items) {
-            let reservation = if let Some(id) = &item.project_id {
-                let source = checked[id.as_str()].clone();
-                let root = fs::canonicalize(root).map_err(|_| "Workspace unavailable.")?;
-                if source.canonical_path.starts_with(&root)
-                    || root.starts_with(&source.canonical_path)
-                {
-                    return Err("Project conflicts with the private workspace.".into());
-                }
-                Some(Box::new(Reservation {
-                    git_identity: if item.role == "implementer" {
-                        self.source(id)?.git_identity.clone()
-                    } else {
-                        None
-                    },
-                    root_identity: directory(&root)?,
-                    root,
-                    source,
-                    request: nonce()?,
-                    handoff: None,
-                    review: None,
-                    allocation: None,
-                }))
-            } else {
-                None
-            };
-            staged.insert(
-                target.conversation_id.clone(),
-                Assignment {
-                    home_id: target.home_id.clone(),
-                    task_id: target.task_id.clone(),
-                    attempt_id: target.attempt_id.clone(),
-                    generation: target.generation,
-                    reservation,
-                    retired: false,
-                },
-            );
+            let source = item.project_id.as_deref().map(|id| checked[id].clone());
+            let binding = self.binding(root, target, source, item.role == "implementer")?;
+            staged.insert(target.conversation_id.clone(), binding);
         }
         self.assignments.extend(staged);
         Ok(())
+    }
+
+    /// Direct workers pin a checkout like delegated workers, but have no
+    /// assignment brief. Scratch-only chats still own an explicit binding.
+    pub(crate) fn bind_worker_thread(
+        &mut self,
+        root: &Path,
+        target: &Target,
+        project_id: Option<&str>,
+    ) -> R<()> {
+        if !target.is_worker_thread() || self.assignments.contains_key(&target.conversation_id) {
+            return Err("Expected a fresh worker thread.".into());
+        }
+        let source = project_id
+            .map(|id| self.source(id)?.current(&git()?))
+            .transpose()?;
+        let binding = self.binding(root, target, source, true)?;
+        self.assignments
+            .insert(target.conversation_id.clone(), binding);
+        Ok(())
+    }
+
+    fn binding(
+        &self,
+        root: &Path,
+        target: &Target,
+        source: Option<ProjectBinding>,
+        include_identity: bool,
+    ) -> R<Assignment> {
+        let reservation = if let Some(source) = source {
+            let root = fs::canonicalize(root).map_err(|_| "Workspace unavailable.")?;
+            if source.canonical_path.starts_with(&root) || root.starts_with(&source.canonical_path)
+            {
+                return Err("Project conflicts with the private workspace.".into());
+            }
+            Some(Box::new(Reservation {
+                git_identity: if include_identity {
+                    self.source(&source.checkout_id)?.git_identity.clone()
+                } else {
+                    None
+                },
+                root_identity: directory(&root)?,
+                root,
+                source,
+                request: nonce()?,
+                handoff: None,
+                review: None,
+                allocation: None,
+            }))
+        } else {
+            None
+        };
+        Ok(Assignment {
+            home_id: target.home_id.clone(),
+            task_id: target.task_id.clone(),
+            attempt_id: target.attempt_id.clone(),
+            generation: target.generation,
+            reservation,
+            retired: false,
+        })
+    }
+
+    pub(crate) fn bound_project(&self, target: &Target) -> R<Option<&str>> {
+        Ok(self
+            .reservation(target)?
+            .map(|plan| plan.source.checkout_id.as_str()))
     }
 
     fn assignment(&self, target: &Target) -> R<&Assignment> {
@@ -879,6 +912,25 @@ impl Projects {
                 && reservation.handoff.is_none()
                 && reservation.review.is_none()
         }))
+    }
+
+    /// Before a direct worker's first checkout, only the frozen registration
+    /// can supply draft skill policy. Callers still validate the live source.
+    pub(crate) fn pending_worker_skills(&self, target: &Target, project: Option<&str>) -> R<bool> {
+        if !target.is_worker_thread() || !self.unallocated(target)? {
+            return Ok(false);
+        }
+        let plan = self.reservation(target)?.ok_or("Missing worker project.")?;
+        if project != Some(plan.source.checkout_id.as_str())
+            || self
+                .source(&plan.source.checkout_id)?
+                .binding
+                .canonical_path
+                != plan.source.canonical_path
+        {
+            return Err("Select the original project again.".into());
+        }
+        Ok(true)
     }
 
     pub(crate) fn assigned(&self, target: &Target) -> bool {

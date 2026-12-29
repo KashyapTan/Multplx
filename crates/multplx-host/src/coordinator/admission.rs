@@ -33,6 +33,10 @@ impl Scheduler {
 }
 
 impl Node {
+    fn background(&self) -> bool {
+        self.assignment.is_some() || self.worker_session.is_some()
+    }
+
     fn scoped_coordinator(&self) -> bool {
         self.assignment
             .as_ref()
@@ -40,8 +44,8 @@ impl Node {
     }
 }
 
-/// Count reservations once per scheduling decision. Only actual delegated
-/// turns contribute, including unconfirmed stops in any workspace session.
+/// Count worker and delegated coordinator reservations once per scheduling
+/// decision, including unconfirmed stops in any workspace session.
 #[derive(Default)]
 struct Reservations<'a> {
     background: usize,
@@ -55,15 +59,18 @@ impl Tree {
     fn reservations(&self) -> Reservations<'_> {
         let mut counts = Reservations::default();
         for node in self.nodes.values() {
-            let Some(assignment) = &node.assignment else {
+            if !node.background() {
                 counts.last_primary |=
                     node.last_run > 0 && node.last_run == self.scheduler.dispatches;
                 continue;
-            };
+            }
             if !node.admitted {
                 continue;
             }
             counts.background += 1;
+            let Some(assignment) = &node.assignment else {
+                continue;
+            };
             counts.coordinators += usize::from(node.scoped_coordinator());
             let item = &assignment.item;
             if self.scheduler.provider_limits.contains_key(&item.provider) {
@@ -81,7 +88,7 @@ impl Tree {
     pub fn active_background(&self) -> usize {
         self.nodes
             .values()
-            .filter(|n| n.admitted && n.assignment.is_some())
+            .filter(|n| n.admitted && n.background())
             .count()
     }
 
@@ -155,19 +162,19 @@ impl Tree {
         if !node
             .dependencies
             .iter()
-            .all(|d| self.same_session(&node.target, d) && self.current_completion(d))
+            .all(|d| self.same_authority(&node.target, d) && self.current_completion(d))
         {
             return AdmissionGate::Dependencies;
         }
-        // A main conversation still needs its own queue and permissions,
-        // but never competes with (or consumes space for) delegated work.
+        // Direct workers share the user's concurrency budget. Additional
+        // provider/project limits are scoped to delegated assignments.
+        let limits = &self.scheduler;
+        if node.background() && counts.background >= limits.capacity {
+            return AdmissionGate::BackgroundCapacity;
+        }
         let Some(assignment) = &node.assignment else {
             return AdmissionGate::None;
         };
-        let limits = &self.scheduler;
-        if counts.background >= limits.capacity {
-            return AdmissionGate::BackgroundCapacity;
-        }
         if node.scoped_coordinator() && counts.coordinators >= limits.coordinator_slots() {
             return AdmissionGate::CoordinatorCapacity;
         }
@@ -203,7 +210,7 @@ impl Tree {
                     .as_ref()
                     .map_or(0, |a| a.task.schedule.priority);
                 (
-                    node.assignment.is_none() == counts.last_primary,
+                    node.background() != counts.last_primary,
                     self.nodes[group].last_slot,
                     i128::from(node.last_run) - i128::from(priority),
                     node.accepted_ms.min(now_ms),
@@ -228,6 +235,9 @@ impl Tree {
         node.last_run = seq;
         node.accepted_ms = now_ms;
         // A primary turn does not spend its direct workers' rotation.
+        if node.worker_session.is_some() {
+            node.last_slot = seq;
+        }
         if let Some(group) = node.parent.clone() {
             self.nodes.get_mut(&group).expect("known home").last_slot = seq;
         }
@@ -260,7 +270,7 @@ impl Tree {
         for dep in dependencies {
             let prerequisite = self.node(dep)?;
             if prerequisite.assignment.is_none()
-                || !self.same_session(target, dep)
+                || !self.same_authority(target, dep)
                 || !edges.insert(dep.conversation_id.clone())
             {
                 return Err("invalid or repeated dependency".into());
@@ -345,7 +355,7 @@ impl Tree {
             .iter()
             .map(|dep| {
                 let current = &self.nodes[&dep.conversation_id].target;
-                if !self.same_session(target, current) || !same_assignment(dep, current) {
+                if !self.same_authority(target, current) || !same_assignment(dep, current) {
                     return Err("superseded dependency".into());
                 }
                 Ok(current.clone())

@@ -28,6 +28,9 @@ mod cli;
 #[path = "controlled/peers.rs"]
 mod peers;
 
+#[path = "controlled/individual.rs"]
+mod individual;
+
 #[path = "controlled/personal.rs"]
 mod personal;
 

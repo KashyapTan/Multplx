@@ -398,7 +398,9 @@ impl Chat {
         self.project_compaction(state, &mut agent);
         agent.can_steer &= live;
         agent.can_interrupt_and_follow_up &= live && agent.provider == "cursor";
-        agent.parent_delivered = state.tree.delivered(&agent.target).ok();
+        if !agent.target.is_worker_thread() {
+            agent.parent_delivered = state.tree.delivered(&agent.target).ok();
+        }
         agent.follow_up_message_id = self
             .follow_up
             .as_ref()
@@ -531,7 +533,7 @@ impl Chat {
                 QueueCommand::Resume
             }
             Command::Archive { .. }
-                if self.agent.parent_id.is_some()
+                if (self.agent.parent_id.is_some() || self.agent.target.is_worker_thread())
                     && self.queue.active().is_none()
                     && self.queue.items().is_empty() =>
             {
@@ -760,7 +762,7 @@ impl Host {
                     state.project_references(chat, &mut agent);
                 }
                 chat.project_assignment_actions(state, &mut agent);
-                if include_history && !agent.target.is_main() && !agent.target.is_side_chat() {
+                if include_history && agent.parent_id.is_some() && !agent.target.is_side_chat() {
                     self.project_handoff(state, chat, &mut agent);
                 }
                 agent.needs_session_recovery =
@@ -1029,7 +1031,9 @@ impl Host {
         }
         if matches!(
             req.command,
-            Command::CreateWorkspaceSession { .. } | Command::SelectWorkspaceSession { .. }
+            Command::CreateWorkspaceSession { .. }
+                | Command::CreateWorkerThread { .. }
+                | Command::SelectWorkspaceSession { .. }
         ) {
             return self.navigate_session(req, target, &key);
         }

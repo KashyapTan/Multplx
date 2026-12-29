@@ -148,7 +148,7 @@ impl State {
     }
 
     pub(super) fn acknowledge_actor(&mut self, actor: &Target) -> Result<(), String> {
-        if !actor.is_main() && !actor.is_side_chat() {
+        if !actor.is_main() && !actor.is_side_chat() && !actor.is_worker_thread() {
             self.tree.startup(
                 actor,
                 &format!("ack-{}", actor.execution_id),
@@ -219,6 +219,24 @@ impl State {
             .get(&parent.conversation_id)
             .filter(|c| c.agent.target == *parent)
             .ok_or("Parent assignment changed.")?;
+        if parent.is_worker_thread()
+            && (!delegated
+                || (!source.agent.messages.iter().any(|m| m.role == "user")
+                    && !source
+                        .queue
+                        .active()
+                        .is_some_and(|a| source.queue.accepted_send(&a.message.id)))
+                || source.agent.role != "worker"
+                || source.agent.parent_id.is_some()
+                || items.iter().any(|item| {
+                    item.project_id.is_some() && item.project_id != source.agent.project_id
+                }))
+        {
+            return Err(
+                "Use the individual thread's assigned project or delegate project-free work."
+                    .into(),
+            );
+        }
         self.require_plan(&source.agent.provider)?;
         let parent_account = self.verified_account(&source.agent.provider);
         if source.account.is_some()
@@ -800,7 +818,9 @@ impl Host {
         let chat = &self.store.state().chats[&actor.conversation_id];
         // Resolve live reads before even looking up an assignment receipt.
         // A side conversation never sees the workspace snapshot or mutates it.
-        if actor.is_side_chat() != (chat.agent.role == "side_chat") {
+        if actor.is_side_chat() != (chat.agent.role == "side_chat")
+            || actor.is_worker_thread() != (chat.agent.role == "worker")
+        {
             return Err("Conversation role changed.".to_owned().into());
         }
         if actor.is_side_chat() {
@@ -911,6 +931,26 @@ impl Host {
                 }
             }
             self.authorize_application(actor, &args)?;
+        }
+        // A peer-only wake may answer its sender. It cannot use the new
+        // child controls or a timer to start an unrelated chain of turns.
+        if actor.is_worker_thread()
+            && chat.active_peer().is_some()
+            && matches!(
+                invocation.action,
+                Action::Batch(_)
+                    | Action::ScheduleBatch { .. }
+                    | Action::Wait { .. }
+                    | Action::Revise { .. }
+                    | Action::RepinReview { .. }
+                    | Action::Send { .. }
+                    | Action::Cancel { .. }
+                    | Action::Deliver { .. }
+            )
+        {
+            return Err("A peer message cannot start or direct delegated work."
+                .to_owned()
+                .into());
         }
         invocation.id = id;
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {

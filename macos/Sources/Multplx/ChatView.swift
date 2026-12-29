@@ -276,7 +276,8 @@ struct NativeChatConversation: View {
                             .foregroundStyle(.secondary).frame(maxWidth: .infinity)
                     } else if messages.isEmpty && questions.isEmpty && modelRequests.isEmpty && saved.isEmpty,
                               !agent.historyTruncated && !agent.hasPausedMessages && !agent.isFailedWorker {
-                        Text(agent.target.taskID == "main" ? "What would you like to work on?" : "No messages yet")
+                        Text(agent.target.taskID == "main" || agent.isIndividual
+                             ? "What would you like to work on?" : "No messages yet")
                             .font(.astra(size: 23, weight: .semibold))
                             .frame(maxWidth: .infinity)
                             .accessibilityIdentifier("chat-empty-prompt")

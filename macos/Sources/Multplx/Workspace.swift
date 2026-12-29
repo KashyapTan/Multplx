@@ -898,7 +898,18 @@ struct OrbitHeader: View {
 
     var body: some View {
         OrbitHeaderLayout {
-            WorkspaceBrand(scope: "workspace")
+            Button(action: workspace.recenter) {
+                WorkspaceBrand(scope: "workspace")
+                    .frame(height: WorkspaceToolbarLayout.actionHeight)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .help("Recenter the graph and reset pan, zoom and tilt (⌥⌘0)")
+            .disabled(!ready)
+            .accessibilityIdentifier("workspace-recenter")
+            .accessibilityLabel("Recenter")
+            .accessibilityValue("Multplx")
             OrbitInboxButton(workspace: workspace)
             actions
         }
@@ -906,25 +917,29 @@ struct OrbitHeader: View {
         .frame(height: 60)
     }
 
+    private var ready: Bool { workspace.setupHomeID == nil && workspace.store.counts != nil }
+
     private var actions: some View {
-        let ready = workspace.setupHomeID == nil && workspace.store.counts != nil
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             if !workspace.demo {
                 HomeUpdateButton(workspace: workspace)
                 WorkspaceToolbarButton(symbol: "new-session", label: "New session", action: workspace.showNewSession)
                     .disabled(!ready || !workspace.host.hasLiveSnapshot)
                     .accessibilityIdentifier("workspace-new-session")
+                NewThreadButton(workspace: workspace, selection: nil) {
+                    AstraIcon("plus", size: 18)
+                        .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .astraSelection(false)
+                .accessibilityIdentifier("workspace-new-thread")
             }
             WorkspaceToolbarButton(symbol: "search", label: "Search agents", help: "Search agents (⌘F)") {
                 workspace.findingAgent = true
             }
             .disabled(!ready)
             .accessibilityIdentifier("workspace-find-agent")
-            WorkspaceToolbarButton(symbol: "scan", label: "Recenter",
-                                   help: "Recenter the graph and reset pan, zoom and tilt (⌥⌘0)",
-                                   action: workspace.recenter)
-                .disabled(!ready)
-                .accessibilityIdentifier("workspace-recenter")
             if !workspace.demo {
                 WorkspaceToolbarButton(symbol: "history", label: "Chat history", help: "Chat history (⇧⌘H)",
                                        action: workspace.showHistory)

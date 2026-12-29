@@ -139,7 +139,7 @@ final class GraphAtlasScene {
             }
         }
         let ids = tree.ids.indices.sorted { points[$0].depth < points[$1].depth }
-        for i in ids where i != 0 {
+        for i in ids where tree.parents[i] >= 0 {
             let index = tree.parents[i]
             let a = tree.positions[index]
             let b = tree.positions[i]

@@ -495,9 +495,9 @@ final class ChatUITests: WorkspaceUITestCase {
         try requireSetup(response.existsOrWait(timeout: 20), "Missing controlled reply")
         let windowedSize = window.frame.size
         let appearance = dark ? "dark system" : "light system"
-        let titles = window.images.matching(identifier: "workspace-brand-title")
-        let title = titles.firstMatch
+        let wordmark = window.buttons["workspace-recenter"]
         let newSession = window.buttons["workspace-new-session"]
+        let newThread = window.buttons["workspace-new-thread"]
         let finder = window.buttons["workspace-find-agent"]
         let settings = window.buttons["workspace-setup"]
         let inbox = window.buttons["orbit-inbox-button"]
@@ -506,16 +506,14 @@ final class ChatUITests: WorkspaceUITestCase {
             assertCenteredNavigation(in: app)
             assertWorkspaceActions(in: app)
             XCTAssertEqual(window.title, "Multplx")
-            try requireSetup(newSession.exists && title.exists, "Missing Home header during " + state)
+            try requireSetup(newSession.exists && newThread.exists && wordmark.exists, "Missing Home header during " + state)
             XCTAssertFalse(element("workspace-agent-menu", app).exists)
             XCTAssertFalse(window.buttons["workspace-terminal"].exists)
             XCTAssertFalse(window.buttons["workspace-browser"].exists)
-            XCTAssertEqual(titles.count, 1)
-            XCTAssertEqual(title.label, "Multplx")
-            XCTAssertLessThan(title.frame.maxX, inbox.frame.minX)
             XCTAssertLessThan(inbox.frame.maxX, newSession.frame.minX)
-            XCTAssertEqual(newSession.frame.maxX, finder.frame.minX, accuracy: 2)
-            XCTAssertEqual(newSession.frame.midY, title.frame.midY, accuracy: 2)
+            XCTAssertEqual(newSession.frame.maxX, newThread.frame.minX, accuracy: 2)
+            XCTAssertEqual(newThread.frame.maxX, finder.frame.minX, accuracy: 2)
+            XCTAssertEqual(newSession.frame.midY, wordmark.frame.midY, accuracy: 2)
             XCTAssertEqual(finder.frame.midY, settings.frame.midY, accuracy: 2)
             XCTAssertFalse(window.toolbars.buttons["workspace-setup"].exists)
             XCTAssertEqual(window.buttons.matching(identifier: "workspace-find-agent").count, 1)
@@ -551,7 +549,7 @@ final class ChatUITests: WorkspaceUITestCase {
         draft("Keep through full screen", in: app)
         primary(app)
         checkSheet(app)
-        XCTAssertFalse(newSession.exists)
+        XCTAssertFalse(newSession.exists || newThread.exists || wordmark.exists)
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         try requireSetup(element("agent-window", app).waitForNonExistence(timeout: 5), "Escape left the transcript open")
         let view = app.menuBars.menuBarItems["View"]
@@ -567,9 +565,9 @@ final class ChatUITests: WorkspaceUITestCase {
         tasks(app)
         checkSheet(app)
         let tasksTitle = window.sheets.firstMatch.staticTexts.matching(identifier: "Tasks")
-        try requireSetup(tasksTitle.count == 1 && !title.exists, "Expected only the Tasks board header")
+        try requireSetup(tasksTitle.count == 1 && !wordmark.exists, "Expected only the Tasks board header")
         XCTAssertFalse(window.buttons["task-sidebar-toggle"].exists)
-        try requireSetup(!newSession.exists, "Home actions remained accessible behind Tasks")
+        try requireSetup(!newSession.exists && !newThread.exists, "Home actions remained accessible behind Tasks")
         closeSheet(app, "Close tasks")
         try requireSetup(!window.sheets.firstMatch.exists, "Tasks remained open")
         primary(app)
@@ -978,6 +976,213 @@ extension ChatUITests {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(
             format: "value CONTAINS %@ OR value CONTAINS %@", "thread/resume", "configRequirements/read"
         )).firstMatch.exists)
+    }
+
+    @MainActor @objc
+    func testIndividualThreadsStayIndependentAcrossHomeSidebarAndRelaunch() async throws {
+        let app = try await launch(connectedChat: true, profile: "preferences")
+        let mainDraft = "Keep the release checklist here"
+        let plan = "Plan the launch"
+        let notes = "Draft release notes"
+        let editor = element("worker-composer", app)
+        let model = app.buttons["worker-composer-model"]
+        let usage = app.buttons["worker-composer-context"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "agent-thread-"))
+        // Retain identity across the first message's title change. Long, owner-qualified
+        // keys need an explicit predicate rather than the identifier subscript.
+        func control(_ prefix: String, _ key: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier == %@", prefix + key)).element
+        }
+        func newThread(_ title: String, typing text: String) throws -> String {
+            transcript(app, recipient: title)
+            let row = rows.matching(NSPredicate(format: "label == %@", title)).element
+            try requireSetup(row.existsOrWait(timeout: 5) && row.isSelected, "New thread was not selected")
+            expect(row, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
+            XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
+            XCTAssertFalse(element("chat-message-details", app).exists)
+            expect(editor, NSPredicate(format: "value == %@", ""))
+            expect(model, NSPredicate(format: "value == %@ AND enabled == true", "fixture"))
+            expect(usage, NSPredicate(format: "value == %@", "Unavailable"))
+            let key = String(row.identifier.dropFirst("agent-thread-".count))
+            // Target the app so clicking the editor cannot hide a lost focus transition.
+            try requireSetup(ownsForeground(app), "Lost focus before typing in a new thread")
+            app.typeText(text)
+            expect(editor, NSPredicate(format: "value == %@", text))
+            return key
+        }
+
+        draft(mainDraft, in: app)
+        let add = button("workspace-new-thread", app)
+        XCTAssertEqual(add.label, "New Thread")
+        XCTAssertTrue(add.isHittable)
+        XCTAssertGreaterThan(add.frame.minX, button("orbit-inbox-button", app).frame.maxX)
+        add.click()
+        let first = try newThread("Thread 1", typing: plan)
+        model.click()
+        button("models-choice-codex-compact", app).click()
+        button("models-effort", app).click()
+        button("models-effort-low", app).click()
+        button("models-save", app).click()
+        expect(model, NSPredicate(format: "value == %@ AND enabled == true", "compact"))
+        expect(editor, NSPredicate(format: "value == %@", plan))
+        let launches = ["thread/start", "thread/resume", "turn/start"]
+        let idle = try await observed([])
+        XCTAssertFalse(idle.contains { launches.contains($0.name) })
+        reviewWindow(app, named: "New individual thread with model and unsent prompt")
+        button("worker-composer-send", app).click()
+        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", plan))
+        try received(plan, in: app)
+        expect(usage, NSPredicate(format: "value == %@", "25% used · 75% available"))
+        draft("Include a timeline", in: app, worker: true)
+        let before = try await observed([plan])
+
+        let create = button("agent-threads-new-thread", app)
+        XCTAssertEqual(create.label, "New Thread")
+        XCTAssertTrue(create.isHittable && button("agent-threads-new", app).isHittable)
+        create.click()
+        let second = try newThread("Thread 2", typing: "@Plan")
+        XCTAssertNotEqual(first, second)
+        let suggestion = button("composer-chat-" + plan, app)
+        XCTAssertTrue(suggestion.label.contains("Current"))
+        try requireSetup(ownsForeground(app), "Lost focus before dismissing thread references")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 5))
+        let after = try await observed([plan])
+        XCTAssertEqual(before.filter { launches.contains($0.name) }, after.filter { launches.contains($0.name) })
+        send(notes, in: app, worker: true)
+        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notes))
+        try received(notes, in: app)
+        draft("Mention the beta", in: app, worker: true)
+        let events = try await observed([plan, notes])
+        XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 2)
+        let log = try await fixtureRequest("events")
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: log) as? [[String: Any]])
+        let choices = records.filter { $0["event"] as? String == "selection" }
+        XCTAssertEqual(choices.count, 2)
+        let selected = try XCTUnwrap(choices.first?["data"] as? [Any])
+        XCTAssertEqual(selected.prefix(2).compactMap { $0 as? String }, ["compact", "low"])
+        let original = try XCTUnwrap(choices.last?["data"] as? [Any])
+        XCTAssertEqual(original.first as? String, "fixture")
+
+        let head = button("agent-thread-graph:orchestrator", app)
+        head.click()
+        transcript(app, recipient: "Orchestrator")
+        XCTAssertTrue(head.isSelected)
+        XCTAssertFalse(element("chat-message-details", app).exists)
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", mainDraft))
+        XCTAssertEqual(button("chat-composer-model", app).value as? String, "fixture")
+        XCTAssertEqual(button("chat-composer-context", app).value as? String, "Unavailable")
+        closeSheet(app)
+
+        func checkGraph() throws {
+            for (key, title) in [(first, plan), (second, notes)] {
+                let node = control("orbit-node-", key)
+                try requireSetup(node.existsOrWait(timeout: 10), "Missing individual thread on Home")
+                XCTAssertTrue(node.label.hasPrefix(title))
+                XCTAssertTrue(node.label.contains("Individual thread"))
+                XCTAssertFalse(node.label.contains("Reports to"))
+            }
+            XCTAssertTrue(app.buttons["orbit-node-graph:orchestrator"].exists)
+        }
+        try checkGraph()
+        reviewWindow(app, named: "Home with two independent threads")
+        app.terminate()
+        app.launch()
+        try checkGraph()
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", mainDraft))
+        let node = control("orbit-node-", first)
+        node.hover()
+        node.click()
+        transcript(app, recipient: plan)
+        XCTAssertTrue(control("agent-thread-", first).isSelected)
+        try received(plan, in: app)
+        XCTAssertFalse(message("Received: " + notes, in: app).exists)
+        expect(editor, NSPredicate(format: "value == %@", "Include a timeline"))
+        XCTAssertEqual(model.value as? String, "compact")
+        XCTAssertEqual(button("worker-composer-effort", app).value as? String, "Low")
+        reviewWindow(app, named: "Reopened individual thread with its conversation and draft")
+        control("agent-thread-", second).click()
+        transcript(app, recipient: notes)
+        XCTAssertTrue(control("agent-thread-", second).isSelected)
+        try received(notes, in: app)
+        XCTAssertFalse(message("Received: " + plan, in: app).exists)
+        expect(editor, NSPredicate(format: "value == %@", "Mention the beta"))
+        XCTAssertEqual(model.value as? String, "fixture")
+        let reopened = try await observed([plan, notes])
+        XCTAssertEqual(reopened.filter { launches.contains($0.name) }, events.filter { launches.contains($0.name) })
+    }
+
+    @MainActor @objc
+    func testIndividualThreadDelegatesInItsOwnBranch() async throws {
+        let app = try await launch(connectedChat: true, profile: "preferences")
+        let review = "coordinate a review"
+        let mainRequest = assignment(review, name: "Lead")
+        try createTask(review, name: "Lead", in: app, role: "Coordinator")
+        try await waitForEvent("terminal", count: 2)
+        draft("Main checklist", in: app)
+        button("workspace-new-thread", app).click()
+        transcript(app, recipient: "Thread 1")
+        let title = "Plan the launch"
+        send(title, in: app, worker: true)
+        try received(title, in: app)
+        transcript(app, recipient: title)
+        try await waitForEvent("terminal", count: 3)
+        try await observed([mainRequest, review, title])
+
+        let brief = "private note"
+        let request = assignment(brief, name: "Writer")
+        send(request, in: app, worker: true)
+        try received(request, in: app)
+        try await waitForEvent("terminal", count: 5)
+        let expected = [mainRequest, review, title, request, brief]
+        let events = try await observed(expected)
+        let sessions = events.filter { $0.name == "input" }.map(\.session)
+        // Main, Lead, individual thread and Writer each have a provider session.
+        try requireSetup(sessions.count == expected.count, "Missing provider session")
+        XCTAssertEqual(Set(sessions).count, 4)
+        XCTAssertEqual(sessions[2], sessions[3])
+
+        func row(_ name: String) throws -> XCUIElement {
+            let thread = app.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", name)).element
+            try requireSetup(thread.existsOrWait(timeout: 5), "Missing thread " + name)
+            return thread
+        }
+        let owner = try row(title)
+        let writer = try row("Writer")
+        XCTAssertTrue(owner.isSelected)
+        XCTAssertLessThan(owner.frame.midY, writer.frame.midY)
+        XCTAssertFalse(message("Received: " + brief, in: app).exists)
+        reviewWindow(app, named: "Individual thread and its delegated worker")
+        writer.click()
+        transcript(app, recipient: "Writer")
+        try received(brief, in: app)
+        XCTAssertFalse(message("Received: " + title, in: app).exists)
+        let lead = try row("Lead")
+        let head = button("agent-thread-graph:orchestrator", app)
+        head.click()
+        transcript(app, recipient: "Orchestrator")
+        try received(mainRequest, in: app)
+        XCTAssertFalse(message(request, in: app).exists)
+        XCTAssertFalse(message("Received: " + brief, in: app).exists)
+        expect(element("chat-composer", app), NSPredicate(format: "value == %@", "Main checklist"))
+
+        // Match the exact sidebar identities on Home, including the two parents.
+        let branches: [(String, String, String?)] = [
+            (owner.identifier, title, nil), (writer.identifier, "Writer", title),
+            (lead.identifier, "Lead", "Orchestrator")
+        ]
+        closeSheet(app)
+        for (id, name, parent) in branches {
+            let key = id.dropFirst("agent-thread-".count)
+            let node = app.buttons.matching(NSPredicate(format: "identifier == %@", "orbit-node-" + key)).element
+            try requireSetup(node.existsOrWait(timeout: 8), "Missing graph node " + name)
+            XCTAssertTrue(node.label.hasPrefix(name + ","))
+            if let parent { XCTAssertTrue(node.label.hasSuffix("Reports to " + parent)) }
+            else { XCTAssertFalse(node.label.contains("Reports to")) }
+        }
+        reviewWindow(app, named: "Separate delegated branches on Home")
+        try await observed(expected)
     }
 
     @MainActor @objc

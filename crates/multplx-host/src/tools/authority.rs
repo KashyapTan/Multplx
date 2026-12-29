@@ -124,7 +124,7 @@ impl Capability {
         super::schema::known_role(role)
             && match self.roles {
                 Roles::All => true,
-                Roles::Child => role != "orchestrator",
+                Roles::Child => !matches!(role, "orchestrator" | "worker"),
                 Roles::Researcher => role == "researcher",
             }
     }

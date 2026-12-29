@@ -515,7 +515,7 @@ impl Host {
         let idle = self.settle_source(state, target, source)?;
         state.switch_executor(&idle, intent)?;
         Ok((
-            "Handoff saved. Continuation and orchestrator notice queued.".into(),
+            "Handoff saved. Continuation and notifications queued.".into(),
             None,
         ))
     }

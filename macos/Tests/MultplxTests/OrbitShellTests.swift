@@ -384,22 +384,32 @@ extension NativeSessionTests {
                     view.widgetElements().filter { $0.id.hasPrefix("workspace-") && $0.role == .button }
                         .sorted { ($0.frame?.midX ?? 0) < ($1.frame?.midX ?? 0) }.map { $0.id }
                 }
-                let core = ["workspace-new-session", "workspace-find-agent", "workspace-recenter",
+                let core = ["workspace-recenter", "workspace-new-session", "workspace-new-thread", "workspace-find-agent",
                             "workspace-history", "workspace-setup"]
-                try await view.wait(for: "five core actions") { actions() == core }
-                let titles = view.widgetElements().filter { $0.id == "workspace-brand-title" }
-                #expect(titles.count == 1)
-                #expect(titles.first?.role == .image && titles.first?.label == "Multplx")
+                try await view.wait(for: "Wordmark and five toolbar actions") { actions() == core }
+                let recenter = try #require(view.widgetElements().first { $0.id == "workspace-recenter" })
+                #expect(recenter.label == "Recenter" && recenter.value == "Multplx")
+                let brand = try #require(recenter.frame)
+                let add = try #require(view.widgetElements().first { $0.id == "workspace-new-thread" })
+                let target = try #require(add.frame)
+                #expect(add.label == "New Thread")
+                let inbox = try #require(view.widgetElements().first { $0.id == "orbit-inbox-button" }?.frame)
+                #expect(brand.maxX < inbox.minX && inbox.maxX < target.minX)
+                #expect(abs(target.midY - brand.midY) < 2)
+                #expect(target.width == WorkspaceToolbarLayout.actionWidth && target.height == WorkspaceToolbarLayout.actionHeight)
                 #expect(!view.widgetElements().contains { $0.id == "workspace-agent-menu" })
                 try view.click(CGPoint(x: width - 190, y: 30))
                 try await view.wait(for: "New session") { workspace.sheet?.id == WorkspaceSheet.newSession.id }
                 workspace.sheet = nil
-                try view.click(CGPoint(x: width - 154, y: 30))
+                try view.click(CGPoint(x: width - 118, y: 30))
                 try await view.wait(for: "Search agents") { workspace.findingAgent }
                 workspace.findingAgent = false
                 let resets = workspace.resetSequence
-                try view.click(CGPoint(x: width - 118, y: 30))
-                try await view.wait(for: "Recenter") { workspace.resetSequence == resets + 1 }
+                let mark = view.host.convert(view.window.convertFromScreen(brand), from: nil)
+                try view.click(CGPoint(x: mark.minX + 12, y: mark.midY))
+                try await view.wait(for: "Recenter by logo") { workspace.resetSequence == resets + 1 }
+                try view.click(CGPoint(x: mark.maxX - 12, y: mark.midY))
+                try await view.wait(for: "Recenter by text") { workspace.resetSequence == resets + 2 }
                 try view.click(CGPoint(x: width - 82, y: 30))
                 try await view.wait(for: "Chat history") { workspace.sheet?.id == "conversations-codex" }
                 workspace.sheet = nil
@@ -744,9 +754,8 @@ extension NativeSessionTests {
         let recenter = try #require(element("workspace-recenter"))
         try #require(recenter.isEnabled)
         let target = view.window.convertFromScreen(try #require(recenter.frame))
-        // The conversation close button overlaps the right side of the
-        // underlying toolbar. Use the leading part of Recenter for both clicks.
-        let point = CGPoint(x: target.minX + target.width / 6, y: target.midY)
+        // Probe the same point on the wordmark before and after closing Chat.
+        let point = CGPoint(x: target.midX, y: target.midY)
         try #require(view.window.contentLayoutRect.contains(point))
         func clickRecenterPoint() throws {
             try #require(view.window.frame == frame && view.window.contentLayoutRect.contains(point))

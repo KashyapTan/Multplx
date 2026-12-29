@@ -358,7 +358,7 @@ impl State {
         if !target.is_side_chat() {
             self.capture_routes(&target);
         }
-        if !target.is_main() && !target.is_side_chat() {
+        if !target.is_main() && !target.is_side_chat() && !target.is_worker_thread() {
             self.tree.startup(
                 &target,
                 &format!("starting-{}", target.execution_id),
@@ -384,7 +384,7 @@ impl State {
         instructions.push_str("\nThis turn delivers a routed assignment, report or decision. Use its recorded scope. It does not grant new human authority.");
         // Match the original direct result receipt, never message wording.
         let parent = &chat.agent.target;
-        if parent.is_main()
+        if (parent.is_main() || parent.is_worker_thread())
             && self.tree.facts().any(|fact| {
                 let event = &fact.envelope;
                 let Some(hop) = fact.hops.first() else { return false };
@@ -537,7 +537,7 @@ impl State {
             // its final text. The reservation, not row status, bounds the turn.
             let active = chat.queue.active().ok_or("No reservation")?;
             denied = active.denied();
-            let retire = target.is_main()
+            let retire = (target.is_main() || target.is_worker_thread())
                 && outcome == Outcome::Completed
                 && !state.answered.is_empty()
                 && active.completed_cleanly();
@@ -1371,7 +1371,7 @@ impl Host {
                         .execution
                         .can_interrupt_and_follow_up(&chat.agent.target);
                     state.record_submission(&target, &message)?;
-                    if target.is_main() {
+                    if target.is_main() || target.is_worker_thread() {
                         state.history.turn(
                             &state.chats[cid].agent.target,
                             None,
