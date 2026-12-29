@@ -56,6 +56,7 @@ import HostBridge
     @ObservationIgnored private var pendingChecks: Set<String> = []
     @ObservationIgnored private var verifying: Set<String> = []
     @ObservationIgnored private var wake = UUID()
+    @ObservationIgnored private var projectionFailure = UUID()
     @ObservationIgnored private var needsProjection = false
     @ObservationIgnored private var openingCursor: (owner: String, cursor: UInt64)?
     private var expectedCursor: UInt64 = 0 {
@@ -267,6 +268,7 @@ import HostBridge
     private func waitForProjection() async -> Bool {
         let token = UUID()
         let changes = eventChanges(token)
+        let failure = projectionFailure
         let timeout = Task {
             do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
             stopEventChanges(token)
@@ -276,7 +278,7 @@ import HostBridge
             stopEventChanges(token)
         }
         for await _ in changes {
-            guard hasLiveSnapshot, !Task.isCancelled else { return false }
+            guard failure == projectionFailure, hasLiveSnapshot, !Task.isCancelled else { return false }
             if isReady { return true }
         }
         return false
@@ -850,8 +852,9 @@ extension NativeHostStore {
         // the cursor floor. Only known stale or unverified data blocks writes.
         if revalidating || (snapshot?.cursor ?? 0) < expectedCursor {
             problem = failure
-            // End pending readiness checks now. A later recovery must not
-            // authorize an action that waited on this failed snapshot.
+            // A recovery can clear the problem before a suspended waiter
+            // runs. Keep that failure visible to all earlier readiness checks.
+            projectionFailure = UUID()
             signalEventFeeds()
         }
         scheduleRecovery()
