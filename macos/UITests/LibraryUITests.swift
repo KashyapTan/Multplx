@@ -803,12 +803,31 @@ extension MultplxUITests {
             try libraryStatus(name, "Enabled", in: app)
         }
         closeSheet(app, "Done")
-        primary(app)
         let editor = element("chat-composer", app)
         let suggestions = app.groups["composer-suggestions"]
         let skillID = "composer-tool-annual-report"
         let row = app.buttons[skillID]
         let remove = app.buttons["chat-skill-remove"]
+        func checkSkillPicker() throws {
+            button("chat-composer-tools", app).click()
+            let search = app.textFields["composer-tool-search"]
+            try requireSetup(search.existsOrWait(timeout: 5) && ownsForeground(app), "Tool search unavailable")
+            search.click()
+            search.typeText("annual-report")
+            try requireSetup(row.existsOrWait(timeout: 8), "Missing skill in tool picker")
+            XCTAssertFalse(app.buttons["composer-tool-format-notes"].exists)
+            row.click()
+            try requireSetup(remove.existsOrWait(timeout: 5), "Picker did not attach a skill")
+            XCTAssertEqual(remove.label, "Remove skill annual-report")
+            XCTAssertEqual(editor.value as? String, "Keep ")
+            remove.click()
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(editor.value as? String, "Keep ")
+        }
+        draft("Keep ", in: app)
+        try checkSkillPicker()
+        primary(app)
+        XCTAssertEqual(editor.value as? String, "Keep ")
         for prefix in ["/", "@"] {
             draft("Keep " + prefix + "annual", in: app)
             try requireSetup(row.existsOrWait(timeout: 8) && row.isEnabled, "Missing skill suggestion")
@@ -832,16 +851,7 @@ extension MultplxUITests {
             remove.click()
             XCTAssertTrue(remove.waitForNonExistence(timeout: 5))
         }
-        button("chat-composer-tools", app).click()
-        let search = app.textFields["composer-tool-search"]
-        try requireSetup(search.existsOrWait(timeout: 5) && ownsForeground(app), "Tool search unavailable")
-        search.click()
-        search.typeText("annual-report")
-        try requireSetup(row.existsOrWait(timeout: 8), "Missing skill in tool picker")
-        XCTAssertFalse(app.buttons["composer-tool-format-notes"].exists)
-        row.click()
-        try requireSetup(remove.existsOrWait(timeout: 5), "Picker did not attach a skill")
-        remove.click()
+        try checkSkillPicker()
         button("chat-composer-tools", app).click()
         button("composer-tool-history", app).click()
         XCTAssertTrue(element("composer-activity", app).existsOrWait(timeout: 5))

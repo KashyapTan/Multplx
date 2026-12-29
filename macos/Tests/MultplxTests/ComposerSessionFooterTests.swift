@@ -169,7 +169,8 @@ struct ComposerSessionFooterTests {
         #expect(await peer.writes.isEmpty)
     }
 
-    @Test func composerButtonsKeepVisibleLabelsAndFullHitTargetsInBothThemes() async throws {
+    @Test(arguments: [true, false])
+    func composerButtonsKeepVisibleLabelsAndFullHitTargetsInBothThemes(compact: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var main = ChatFixture.agent(state: "idle", turn: nil)
@@ -178,19 +179,23 @@ struct ComposerSessionFooterTests {
         var snapshot = ChatFixture.projection([main])
         snapshot.providers[0].models = ["fixture"]
         snapshot.providers[0].efforts = ["fixture": ["low"]]
+        snapshot.workspaceSessionID = main.id
+        snapshot.workspaceSessions = [.init(id: main.id, title: "Today", updatedAtMs: 1,
+                                            activeCount: 1, pendingCount: 0)]
         let store = NativeHostStore(home: root.appending(path: "home"), transport: ChatPeer(snapshot))
         await store.refresh()
+        let draft = MessageDraft()
+        draft.text = "Draft"
+        #expect(AstraResources.icon("composer-send", size: ComposerMetrics.sendSize)?.isTemplate == true)
         for dark in [false, true] {
-            let menus = HStack(spacing: ComposerMetrics.controlSpacing) {
-                ComposerAddMenu(editorID: "test", pickFiles: {}, showTools: {})
-                ComposerSessionFooter(host: store, recipient: main, draft: MessageDraft(),
-                                      editorID: "test", writable: true, modelEditor: .constant(nil))
-            }
-            .frame(width: 220, height: 32)
-            .background(dark ? Color.black : Color.white)
-            .environment(\.colorScheme, dark ? .dark : .light)
-            .environment(\.accessibilityEnabled, true)
-            let view = HostedView(menus, width: 220, height: 32)
+            let content = MessageComposer(placeholder: "Message", editorID: "test", retainedDraft: draft,
+                                          recipient: main, compact: compact) { _, _ in Issue.record("Unexpected send") }
+                .frame(width: 396, height: 90)
+                .background(dark ? Color.black : Color.white)
+                .environment(store)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.accessibilityEnabled, true)
+            let view = HostedView(content, width: 396, height: 90)
             defer { view.close() }
             view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             let parts = view.widgetElements()
@@ -198,36 +203,65 @@ struct ComposerSessionFooterTests {
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
             let scale = CGFloat(rep.pixelsWide) / host.bounds.width
-            for (id, title, value) in [("test-add", "Add files, skills or tools", ""),
+            var heights: [CGFloat] = []
+            var trailingEdges: [ClosedRange<Int>] = []
+            for (id, title, value) in [("test-attach", "Attach files", ""),
+                                       ("test-reference", "Reference a chat", ""),
+                                       ("test-tools", "Skills and tools", ""),
                                        ("test-model", "Model", "fixture"),
-                                       ("test-effort", "Reasoning effort", "Default")] {
+                                       ("test-effort", "Reasoning effort", "Default"),
+                                       ("test-context", "Context window", ""),
+                                       ("test-send", "Send", "")] {
                 let item = try #require(parts.first { $0.id == id })
                 #expect(item.role == .button && item.label == title && item.isEnabled)
                 if !value.isEmpty { #expect(item.value == value) }
                 let screen = try #require(item.frame)
                 let frame = host.convert(view.window.convertFromScreen(screen), from: nil)
-                #expect(frame.width >= floor(ComposerMetrics.controlSize))
+                if value.isEmpty { #expect(abs(frame.width - 24) < 1) }
+                else { #expect(frame.width >= floor(ComposerMetrics.controlSize)) }
                 #expect(abs(frame.height - ComposerMetrics.controlSize) < 1)
-                // Count ink columns, excluding the chevron. AX alone missed
-                // the black 24pt SVG that AppKit substituted for the label.
+                // Measure visible artwork inside each target, excluding the
+                // provider, chevrons and the composer border.
                 let gap = ComposerMetrics.selectorSpacing
                 let end = frame.maxX - (value.isEmpty ? 0 : ComposerMetrics.chevronSize + gap)
-                let start = frame.minX + (id == "test-model" ? ComposerMetrics.iconSize + gap : 0)
+                let start = frame.minX + (id == "test-model" ? ComposerMetrics.providerSize + gap : 0)
                 let columns = Int(ceil(start * scale))..<Int(floor(end * scale))
-                let ink = columns.filter { x in
-                    (0..<rep.pixelsHigh).contains { y in
-                        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                        return dark ? color.redComponent > 0.25 : color.redComponent < 0.75
-                    }
+                let rows = Int(ceil(frame.minY * scale))..<Int(floor(frame.maxY * scale))
+                func ink(_ x: Int, _ y: Int) -> Bool {
+                    guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return dark ? color.redComponent > 0.25 : color.redComponent < 0.75
                 }
-                let width = CGFloat(ink.count) / scale
-                if value.isEmpty { #expect(width >= 6 && width <= ceil(ComposerMetrics.iconSize)) }
-                else { #expect(width > 12) }
+                // Include the chevrons when comparing the visible space
+                // between adjacent controls, independent of their hit areas.
+                let fullColumns = Int(ceil(frame.minX * scale))..<Int(floor(frame.maxX * scale))
+                let visible = fullColumns.filter { x in rows.contains { ink(x, $0) } }
+                if ["test-model", "test-effort", "test-context", "test-send"].contains(id) {
+                    let first = try #require(visible.first)
+                    let last = try #require(visible.last)
+                    trailingEdges.append(first...last)
+                }
+                let width = CGFloat(visible.filter(columns.contains).count) / scale
+                if value.isEmpty {
+                    let height = CGFloat(rows.filter { y in columns.contains { ink($0, y) } }.count) / scale
+                    #expect(width >= 10 && width <= 15, "\(id) width \(width)")
+                    #expect(height >= 10 && height <= 14, "\(id) height \(height)")
+                    heights.append(height)
+                } else {
+                    #expect(width > 12)
+                }
             }
+            #expect((heights.max() ?? 0) - (heights.min() ?? 0) <= 2)
+            let gaps = zip(trailingEdges, trailingEdges.dropFirst()).map { left, right in
+                CGFloat(right.lowerBound - left.upperBound - 1) / scale
+            }
+            #expect(gaps.count == 3)
+            #expect(gaps.allSatisfy { (10...13).contains($0) })
+            #expect((gaps.max() ?? 0) - (gaps.min() ?? 0) <= 2)
         }
     }
 
-    @Test func narrowFootersKeepSeparateTargetsForReferencesAndAnActiveTurn() async throws {
+    @Test(arguments: [CGFloat(0.8), 1, 1.3])
+    func narrowFootersKeepSeparateTargetsForReferencesAndAnActiveTurn(zoom: CGFloat) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var main = ChatFixture.agent()
@@ -249,22 +283,28 @@ struct ComposerSessionFooterTests {
         draft.text = "Keep this draft"
 
         for compact in [true, false] {
-            let zoom: CGFloat = 1.3
             let content = ChatQueueComposer(controller: chat, agent: main, canSend: true,
                                             onDraftStateChanged: { _ in }, compact: compact, stopTarget: main.target)
                 .workspaceScale(zoom)
                 .environment(host).environment(\.accessibilityEnabled, true)
             let view = HostedView(content, width: 332 * zoom, height: 180)
             defer { view.close() }
-            let leading = compact ? ["add", "reference"] : ["attach", "reference", "tools"]
+            let leading = ["attach", "reference", "tools"]
             let controls = leading + ["model", "effort", "context", "send"]
             let ids = controls.map { "chat-composer-" + $0 } + ["chat-stop"]
             let parts = view.widgetElements(scanVisibleContent: true)
             var previous: CGRect?
-            for id in ids {
+            for (index, id) in ids.enumerated() {
                 let frame = try #require(parts.first { $0.id == id }?.frame)
                 #expect(abs(frame.height - ComposerMetrics.controlSize * zoom) < 1)
-                #expect(frame.width >= floor(ComposerMetrics.controlSize * zoom))
+                if index < leading.count {
+                    #expect(abs(frame.width - 24 * zoom) < 1)
+                    if let previous { #expect(abs(frame.midX - previous.midX - 25.5 * zoom) < 1) }
+                } else if id == "chat-composer-context" || id == "chat-stop" {
+                    #expect(abs(frame.width - 24 * zoom) < 1)
+                } else {
+                    #expect(frame.width >= floor(ComposerMetrics.controlSize * zoom))
+                }
                 if let previous { #expect(previous.maxX < frame.minX) }
                 let local = view.host.convert(view.window.convertFromScreen(frame), from: nil)
                 #expect(view.host.bounds.contains(local))
@@ -284,12 +324,83 @@ struct ComposerSessionFooterTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test(arguments: [true, false], [CGFloat(0.8), 1, 1.3])
+    func sendAndStopShareOneTarget(compact: Bool, zoom: CGFloat) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let idle = ChatFixture.agent(state: "idle", turn: nil)
+        let active = ChatFixture.agent()
+        func projection(_ agent: NativeAgent, _ cursor: UInt64) -> NativeHostSnapshot {
+            var state = ChatFixture.projection([agent], cursor: cursor)
+            state.workspaceSessionID = agent.id
+            state.workspaceSessions = [.init(id: agent.id, title: "Today", updatedAtMs: 1,
+                                              activeCount: 1, pendingCount: 0)]
+            return state
+        }
+        let peer = ChatPeer(projection(idle, 2))
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let chat = ChatController()
+        chat.bind(host: host)
+        await host.refresh()
+        func composer(_ agent: NativeAgent) -> some View {
+            ChatQueueComposer(controller: chat, agent: agent, canSend: true, onDraftStateChanged: { _ in },
+                              compact: compact, stopTarget: agent.target, inChatModal: !compact)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .workspaceScale(zoom)
+                .environment(host).environment(\.accessibilityEnabled, true)
+        }
+        let view = HostedView(composer(idle), width: (zoom == 1 ? 424 : 332) * zoom, height: 280 * zoom)
+        defer { view.close() }
+        func action(_ id: String, enabled: Bool) async throws -> CGRect {
+            try await view.wait(for: id) {
+                view.widgetElements().contains { $0.id == id && $0.isEnabled == enabled }
+            }
+            let controls = view.widgetElements()
+            let frame = try #require(controls.first { $0.id == id }?.frame)
+            let context = try #require(controls.first { $0.id == "chat-composer-context" }?.frame)
+            #expect(context.maxX < frame.minX)
+            #expect(abs(frame.height - 27.6 * zoom) < 1)
+            let bounds = view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil))
+            #expect(bounds.contains(frame))
+            if id == "chat-stop" || !controls.contains(where: { $0.id == "chat-stop" }) {
+                let attach = try #require(controls.first { $0.id == "chat-composer-attach" }?.frame)
+                #expect(abs(frame.width - 24 * zoom) < 1)
+                #expect(abs((attach.minX - bounds.minX) - (bounds.maxX - frame.maxX)) < 1)
+            }
+            return frame
+        }
+        let send = try await action("chat-composer-send", enabled: false)
+        let context = try #require(view.widgetElements().first { $0.id == "chat-composer-context" }?.frame)
+        let draft = chat.drafts.drafts(for: idle.target).draft
+        draft.text = "Go"
+        #expect(try await action("chat-composer-send", enabled: true) == send)
+        draft.text = ""
+        await peer.updateComposerTurn(projection(active, 3))
+        await host.refresh()
+        view.host.rootView = composer(active)
+        let activeStop = try await action("chat-stop", enabled: true)
+        #expect(activeStop == send)
+        #expect(view.widgetElements().first { $0.id == "chat-composer-context" }?.frame == context)
+        draft.text = "Keep this draft"
+        let queue = try await action("chat-composer-send", enabled: true)
+        let stop = try await action("chat-stop", enabled: true)
+        #expect(queue.maxX < stop.minX && stop == send)
+        await peer.updateComposerTurn(projection(idle, 4))
+        await host.refresh()
+        view.host.rootView = composer(idle)
+        try await view.wait(for: "idle composer") { !view.widgetElements().contains { $0.id == "chat-stop" } }
+        let restored = try await action("chat-composer-send", enabled: true)
+        #expect(restored == send)
+        #expect(draft.text == "Keep this draft")
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func homeRemainsInsideReservedRailsAtEveryFittedSize() throws {
         #expect(ComposerMetrics.homeWidth > 396)
-        #expect(ComposerMetrics.actionDiameter < ComposerMetrics.controlSize)
+        #expect(ComposerMetrics.stopDiameter < ComposerMetrics.controlSize)
         let dimensions: [(CGFloat, CGFloat)] = [
             (ComposerMetrics.controlSize, 24), (ComposerMetrics.footerHeight, 18),
-            (ComposerMetrics.actionDiameter, 14.25), (ComposerMetrics.iconSize, 9.75),
+            (ComposerMetrics.stopDiameter, 14.25), (ComposerMetrics.providerSize, 9.75),
             (ComposerMetrics.controlFontSize, 8.25), (ComposerMetrics.controlSpacing, 4),
             (ComposerMetrics.selectorSpacing, 3), (ComposerMetrics.chevronSize, 7.5),
             (ComposerMetrics.footerGap, 2), (ComposerMetrics.footerInset, 8),
@@ -302,7 +413,7 @@ struct ComposerSessionFooterTests {
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: true, increasedContrast: false) == 1)
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: false, increasedContrast: true) == 1)
         #expect(ComposerMetrics.fillOpacity(reduceTransparency: true, increasedContrast: true) == 1)
-        #expect(ComposerMetrics.minimumEditorHeight == 28)
+        #expect(ComposerMetrics.minimumEditorHeight == 32)
         for width: CGFloat in [656, 850, 1100, 1440, 2400] {
             let area = try #require(TaskTileArea(CGSize(width: width, height: 800)))
             let left = (width - ComposerMetrics.homeWidth) / 2
@@ -310,4 +421,8 @@ struct ComposerSessionFooterTests {
             #expect(area.rail(right: true).minX - (width - left) >= 8)
         }
     }
+}
+
+private extension ChatPeer {
+    func updateComposerTurn(_ next: NativeHostSnapshot) { snapshot = next }
 }

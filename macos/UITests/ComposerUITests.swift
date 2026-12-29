@@ -285,16 +285,17 @@ extension ChatUITests {
         let rowHeight = 18 * scale
         let bottomInset = 6 * scale
         let target = 24 * scale
-        let edgeCenter = 8 * scale + target / 2
-        let pitch = target + 4 * scale
+        let iconWidth: CGFloat = 24
+        let iconPitch = iconWidth + 1.5
+        let edgeCenter = 8 * scale + iconWidth / 2
         let centerY = container.maxY - bottomInset - rowHeight / 2
         if home { XCTAssertEqual(container.width, 424, accuracy: 2) }
-        XCTAssertEqual(container.height, 8 + 28 + 2 * scale + rowHeight + bottomInset, accuracy: 1)
+        XCTAssertEqual(container.height, 8 + 32 + 2 * scale + rowHeight + bottomInset, accuracy: 1)
         XCTAssertEqual(editor.width, container.width - 28, accuracy: 2)
-        XCTAssertEqual(editor.height, 28, accuracy: 1)
+        XCTAssertEqual(editor.height, 32, accuracy: 1)
         XCTAssertEqual(editor.midX, container.midX, accuracy: 1)
 
-        let leading = home ? ["add", "reference"] : ["attach", "reference", "tools"]
+        let leading = ["attach", "reference", "tools"]
         let controls = leading + ["model", "effort", "context", "send"]
         var previous: CGRect?
         for (index, name) in controls.enumerated() {
@@ -305,18 +306,19 @@ extension ChatUITests {
             // The edges of a 27.6 pt target snap to whole or half points on 1× and 2× displays.
             XCTAssertGreaterThanOrEqual(frame.height, floor(target), name)
             XCTAssertLessThanOrEqual(frame.height, ceil(target), name)
-            XCTAssertGreaterThanOrEqual(frame.width, floor(target), name)
+            let width = name == "model" || name == "effort" ? target : iconWidth
+            XCTAssertGreaterThanOrEqual(frame.width, floor(width), name)
             XCTAssertGreaterThanOrEqual(frame.midY - rowHeight / 2, editor.maxY, name)
             XCTAssertEqual(frame.midY, centerY, accuracy: 1, name)
             if let previous { XCTAssertLessThan(previous.maxX, frame.minX, name) }
             previous = frame
 
-            // Model and effort widths depend on their labels. The remaining controls are square.
+            // Model and effort widths depend on their labels. The remaining controls have fixed widths.
             if name == "model" || name == "effort" { continue }
-            XCTAssertLessThanOrEqual(frame.width, ceil(target), name)
+            XCTAssertLessThanOrEqual(frame.width, ceil(width), name)
             let centerX = index < leading.count
-                ? container.minX + edgeCenter + CGFloat(index) * pitch
-                : container.maxX - edgeCenter - CGFloat(controls.count - 1 - index) * pitch
+                ? container.minX + edgeCenter + CGFloat(index) * iconPitch
+                : container.maxX - edgeCenter - CGFloat(controls.count - 1 - index) * iconPitch
             XCTAssertEqual(frame.midX, centerX, accuracy: 1, name)
         }
     }
@@ -453,18 +455,12 @@ extension ChatUITests {
         let app = try await launch(connectedChat: true)
         draft("Review invoice", in: app)
         func attachFiles() throws {
-            let name = "Add files, skills or tools"
-            let add = app.buttons["chat-composer-add"]
-            try requireSetup(add.existsOrWait(timeout: 5) && add.isHittable && ownsForeground(app),
-                             "Missing Home attachment menu")
-            try requireSetup(add.label == name || add.title == name, "Unnamed Home attachment menu")
-            add.click()
             let files = app.buttons["chat-composer-attach"]
             let tools = app.buttons["chat-composer-tools"]
-            try requireSetup(files.existsOrWait(timeout: 5) && files.isEnabled, "Missing file picker action")
-            try requireSetup(tools.exists && tools.isEnabled, "Missing skills and tools action")
-            XCTAssertEqual(files.label, "Attach files…")
-            XCTAssertEqual(tools.label, "Skills and tools…")
+            try requireSetup(files.existsOrWait(timeout: 5) && files.isHittable && files.isEnabled, "Missing file picker action")
+            try requireSetup(tools.exists && tools.isHittable && tools.isEnabled, "Missing skills and tools action")
+            XCTAssertEqual(files.label, "Attach files")
+            XCTAssertEqual(tools.label, "Skills and tools")
             try requireSetup(ownsForeground(app), "Lost foreground before choosing files")
             files.click()
         }

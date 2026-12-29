@@ -9,6 +9,7 @@ import os
 private actor PresentationPeer: NativeHostTransport {
     private var notify: (@Sendable (NativeHostChange) -> Void)?
     private var held = false
+    private var failure: NativeHostError?
     private var cursor: UInt64 = 1
     private var generation: UInt64 = 1
     private var readOnly = false
@@ -22,7 +23,10 @@ private actor PresentationPeer: NativeHostTransport {
         notify?(.changed(owner: "owner", cursor: cursor))
     }
 
-    func release() { held = false }
+    func release(failure: NativeHostError? = nil) {
+        self.failure = failure
+        held = false
+    }
     func disconnect() { notify?(.disconnected(.disconnected)) }
 
     func exchange(_ data: Data, id: String,
@@ -43,6 +47,7 @@ private actor PresentationPeer: NativeHostTransport {
         let deadline = ContinuousClock.now + .seconds(5)
         while held, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
         guard !held else { throw NativeHostError.timedOut }
+        if let failure { self.failure = nil; throw failure }
         let fixture = AgentFixture.snapshot(generation: generation)
         var next = NativeHostSnapshot(ownerID: fixture.ownerID, homeID: fixture.homeID, cursor: cursor,
                                       service: "foreground", readOnly: readOnly, observedAtMs: cursor)
@@ -50,6 +55,20 @@ private actor PresentationPeer: NativeHostTransport {
         next.projects = fixture.projects
         next.agents[0].messages = [NativeMessage(id: "reply", role: "assistant", text: "Update \(cursor)", status: "streaming")]
         return try JSONEncoder().encode(Frame(id: id, snapshot: next))
+    }
+}
+
+// Hold the stream consumer off the main actor while the host publishes
+// a failed snapshot and an immediate same-target recovery.
+@available(macOS 15, *)
+private final class DelayedConsumer: TaskExecutor {
+    let queue = DispatchQueue(label: "DelayedConsumer")
+    let waiting = OSAllocatedUnfairLock(initialState: false)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        waiting.withLock { $0 = true }
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 
@@ -131,6 +150,38 @@ struct HostPresentationTests {
         #expect(!host.hasLiveSnapshot)
         #expect(try pixels(host, .light) != light)
         #expect(try pixels(host, .dark) != dark)
+    }
+
+    @available(macOS 15, *)
+    @Test(arguments: [false, true])
+    func readinessRemembersFailedProjectionAcrossFastRecovery(fail: Bool) async throws {
+        let peer = PresentationPeer()
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        await host.refresh()
+        let target = try #require(host.snapshot?.main?.target)
+        await peer.advance()
+        try await waitForSettings { host.hasLiveSnapshot && !host.isReady }
+        let consumer = DelayedConsumer()
+        consumer.queue.suspend()
+        let review = Task {
+            await withTaskExecutorPreference(consumer) { await host.readySnapshot(for: target) }
+        }
+        do {
+            defer { consumer.queue.resume() }
+            try await waitForSettings { consumer.waiting.withLock { $0 } }
+            await peer.release(failure: fail ? .timedOut : nil)
+            if fail {
+                try await waitForSettings { host.problem == .timedOut }
+                await peer.advance()
+                await peer.release()
+            }
+            try await waitForSettings { host.isReady }
+            #expect(host.snapshot?.main?.target == target)
+        }
+        let result = await review.value
+        #expect(result?.cursor == (fail ? nil : 2))
+        #expect(await host.readySnapshot(for: target) != nil)
+        #expect(await peer.writes.isEmpty)
     }
 
     @Test func aSlowReadCannotKeepAnOldClickAlive() async throws {

@@ -42,7 +42,7 @@ import Testing
             view.window.setContentSize(CGSize(width: width, height: 400))
             // The scroll bridge installs its gutter on a later run loop pass.
             // SwiftUI may flatten the controls inside the nested scroll areas.
-            let ids = ["chat-composer-container", "chat-composer-add", "chat-composer-send"]
+            let ids = ["chat-composer-container", "chat-composer-attach", "chat-composer-send"]
             var elements = [HostedWidgetElement]()
             try await view.wait(for: "\(stage) at \(width) with \(ids)") {
                 view.host.layoutSubtreeIfNeeded()
@@ -61,7 +61,7 @@ import Testing
             #expect(elements.first { $0.id == "chat-composer-send" }?.isEnabled == true)
             let clip = scroll.contentView.convert(scroll.contentView.bounds, to: view.host)
             let composer = try frame("chat-composer-container")
-            let add = try frame("chat-composer-add")
+            let add = try frame("chat-composer-attach")
             let send = try frame("chat-composer-send")
             let leading = add.minX - composer.minX
             let trailing = composer.maxX - send.maxX

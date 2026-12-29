@@ -201,7 +201,7 @@ import Testing
                 return view.host.convert(view.window.convertFromScreen(screen), from: nil)
             }
             let composer = try frame("chat-composer-container")
-            let add = try frame("chat-composer-add")
+            let add = try frame("chat-composer-attach")
             let send = try frame("chat-composer-send")
             #expect(composer.minX >= clip.minX && composer.maxX <= clip.maxX)
             #expect(abs(composer.midX - view.host.bounds.midX) < 1)

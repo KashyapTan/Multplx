@@ -193,7 +193,7 @@ struct ComposerInvocationTests {
         #expect(!tools.open)
     }
 
-    @Test func compactMenuAndInlineKeyboardSelectionKeepDiscoveryExplicit() async throws {
+    @Test func composerButtonsAndInlineKeyboardSelectionKeepDiscoveryExplicit() async throws {
         let peer = ExtensionSettingsPeer([
             .catalog(try catalog([row(native: "$use-db")])),
             .catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
@@ -208,20 +208,13 @@ struct ComposerInvocationTests {
                 Issue.record("Completing a suggestion sent a message")
             }.environment(host).environment(\.accessibilityEnabled, true), width: 396, height: 230)
             defer { view.close() }
-            if !compact {
-                try await view.wait(for: "separate chat controls") {
-                    let labels = view.widgetElements().filter { $0.role == .button && $0.isEnabled }.map(\.label)
-                    return labels.contains("Attach files") && labels.contains("Skills and tools")
-                }
-                continue
-            }
-            try await view.wait(for: "enabled Home Add menu") {
-                view.widgetElements().contains {
-                    $0.id == "chat-composer-add" && $0.role == .button && $0.isEnabled
-                        && $0.label == "Add files, skills or tools"
-                }
+            try await view.wait(for: "separate attachment and skills controls") {
+                let buttons = view.widgetElements().filter { $0.role == .button && $0.isEnabled }
+                return buttons.contains { $0.id == "chat-composer-attach" && $0.label == "Attach files" }
+                    && buttons.contains { $0.id == "chat-composer-tools" && $0.label == "Skills and tools" }
             }
             #expect(await peer.kinds.isEmpty)
+            if !compact { continue }
             let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
             field.insertText("/use", replacementRange: NSRange(location: 0, length: 0))
             try await view.wait(for: "inline skill") {
@@ -232,6 +225,42 @@ struct ComposerInvocationTests {
             #expect(draft.text == "$use-db " && !draft.sending)
             #expect(await peer.kinds == ["library_list", "skills"])
         }
+    }
+
+    @Test(arguments: [true, false])
+    func scopedSkillAttachmentAndRemovalPreserveThePrompt(compact: Bool) async throws {
+        let peer = ExtensionSettingsPeer([
+            .catalog(try catalog([row(), row(name: "use-private", native: "$private", assigned: "child")])),
+            .catalog(#"{"skills":[],"warnings":[],"notice":""}"#)
+        ])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let agent = try #require(host.snapshot?.main)
+        let draft = MessageDraft()
+        draft.text = "Keep "
+        let composer = MessageComposer(placeholder: "Message", editorID: "chat-composer",
+                                       retainedDraft: draft, recipient: agent, compact: compact) { _, _ in
+            Issue.record("Selecting a skill submitted the prompt")
+        }
+        let view = HostedView(composer.environment(host).environment(\.accessibilityEnabled, true),
+                              width: 396, height: 300)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        #expect(await peer.kinds.isEmpty)
+        field.insertText("/use", replacementRange: NSRange(location: 5, length: 0))
+        try await view.wait(for: "available skill") {
+            view.widgetElements().contains { $0.id == "composer-tool-use-db" && $0.isEnabled }
+        }
+        #expect(!view.widgetElements().contains { $0.id == "composer-tool-use-private" })
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await view.wait(for: "attached skill") {
+            view.widgetElements().contains { $0.id == "chat-skill-remove" && $0.isEnabled }
+        }
+        #expect(draft.text == "Keep " && draft.attachments.map(\.reference) == [reference])
+        try await view.clickButton("Remove skill use-db")
+        try await view.wait(for: "removed skill") { draft.attachments.isEmpty }
+        #expect(draft.text == "Keep " && !draft.sending)
+        #expect(await peer.kinds == ["library_list", "skills"])
     }
 
     @Test func explicitPickerDiscoversNativeSkillsButTypingAloneDoesNotLaunchTheProvider() async throws {

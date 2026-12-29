@@ -43,35 +43,13 @@ extension AgentSettings {
     }
 }
 
-struct ComposerAddMenu: View {
-    let editorID: String
-    let pickFiles: () -> Void
-    let showTools: () -> Void
-
-    var body: some View {
-        AstraMenu("Add files, skills or tools", items: [
-            AstraMenuItem("Attach files…", icon: "paperclip", id: editorID + "-attach", action: pickFiles),
-            AstraMenuItem("Skills and tools…", icon: "skill", id: editorID + "-tools", action: showTools)
-        ]) {
-            AstraIcon("plus", size: ComposerMetrics.iconSize)
-                .foregroundStyle(AstraStyle.text)
-                .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-        }
-        .astraSelection(false)
-        .accessibilityIdentifier(editorID + "-add")
-        .help("Add files, skills or tools. Type / or @ in chat to search.")
-    }
-}
-
 struct ComposerSelectorLabel: View {
     let value: String
     var provider: ChatHarness? = nil
 
     var body: some View {
         HStack(spacing: ComposerMetrics.selectorSpacing) {
-            if let provider { ProviderMark(provider: provider, size: ComposerMetrics.iconSize) }
+            if let provider { ProviderMark(provider: provider, size: ComposerMetrics.providerSize) }
             Text(verbatim: value).lineLimit(1).truncationMode(.middle)
             AstraIcon("chevron-down", size: ComposerMetrics.chevronSize)
         }
@@ -125,7 +103,8 @@ struct ComposerSessionFooter: View {
                 Spacer(minLength: 0)
             }
             AstraIconButton("Context window", icon: "chart-pie", size: ComposerMetrics.iconSize,
-                            minimumTarget: ComposerMetrics.controlSize, selected: showContext) {
+                            minimumTarget: ComposerMetrics.controlSize, targetWidth: ComposerMetrics.iconTargetWidth,
+                            selected: showContext) {
                 showContext.toggle()
             }
             .accessibilityIdentifier(editorID + "-context")
@@ -167,6 +146,7 @@ struct ComposerSessionFooter: View {
                         review: captured, presentation: .popover, draft: draft) { _ in }
         }
         .onDisappear { modelEditor = nil }
+        .padding(.trailing, ComposerMetrics.selectorClearance)
 
         let levels = provider.flatMap { choice?.efforts(in: $0) } ?? []
         let supported = !levels.isEmpty && review.preferences != nil

@@ -310,7 +310,7 @@ struct ChatReferenceTests {
             field.setSelectedRange(selection)
             let anchor = field.accessibilityFrame()
             let button = try #require(hits(editorID + "-reference").first)
-            let plus = try #require(hits(editorID + (compact ? "-add" : "-attach")).first?.frame)
+            let plus = try #require(hits(editorID + "-attach").first?.frame)
             let shape = try #require(button.frame)
             #expect(hits(editorID + "-reference").count == 1 && button.label == "Reference a chat")
             #expect(shape.minX >= plus.maxX && abs(shape.midY - plus.midY) < 1)

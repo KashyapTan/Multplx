@@ -3,19 +3,25 @@ import Observation
 import Testing
 @testable import Multplx
 
-/// Claude's account check finishes after Cursor adoption commits but before
-/// the client receives that adoption snapshot. No provider executable runs.
+/// Overlap Claude's account check with Cursor discovery or adoption.
+/// No provider executable runs.
 @MainActor private final class AdoptionPeer: NativeHostTransport {
     weak var host: NativeHostStore?
     let change: String
     private let versions = ["codex": "0.174.0", "claude": "2.1.332", "cursor": "2026.12.01-abc"]
     private var cursor: UInt64 = 1
-    private var advanced = false
+    private let duringDiscovery: Bool
+    private var advances = 0
+    private var timedOut = false
+    private var advanced: Bool { advances == (duringDiscovery ? 2 : 1) }
     private(set) var detections = [String]()
     private(set) var adoptions = [String]()
     private(set) var previews = [String]()
 
-    init(_ change: String) { self.change = change }
+    init(_ change: String, duringDiscovery: Bool = false) {
+        self.change = change
+        self.duringDiscovery = duringDiscovery
+    }
 
     func exchange(_ request: Data, id: String, observe: @escaping @Sendable (NativeHostChange) -> Void) async throws -> Data {
         let body = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
@@ -28,17 +34,23 @@ import Testing
             return try JSONSerialization.data(withJSONObject: frame)
         }
         if op == "hello" || op == "snapshot" {
+            if advanced && change == "timeout" && !timedOut {
+                timedOut = true
+                throw NativeHostError.timedOut
+            }
             let data = try reply("snapshot", ["snapshot": snapshot()])
-            if adoptions.contains("cursor") && !advanced {
+            let overlap = duringDiscovery ? previews.contains("claude") : adoptions.contains("cursor")
+            if overlap && !advanced {
                 // Observe the newer event reaching the store before returning
                 // this older read. The event will schedule its own catch-up.
                 let store = try #require(host)
+                let before = advances
                 withObservationTracking { _ = store.isReady } onChange: {
-                    Task { @MainActor in self.advanced = true }
+                    Task { @MainActor in self.advances += 1 }
                 }
                 cursor += 1
                 observe(.changed(owner: "owner", cursor: cursor))
-                try await waitForSettings { self.advanced }
+                try await waitForSettings { self.advances > before }
             }
             return data
         }
@@ -75,14 +87,15 @@ import Testing
         let main: [String: Any] = ["name": "Main", "target": target, "state": "idle", "role": "orchestrator", "provider": "codex"]
         let providers = versions.map { provider, version -> [String: Any] in
             var row: [String: Any] = ["id": provider, "supports_cli_login": true, "state": "missing", "execution_blocked": true]
-            guard adoptions.contains(provider) else { return row }
-            row["state"] = "installed"
-            row["version"] = version
-            if previews.contains(provider) {
-                if provider == "claude" && !advanced {
-                    row["state"] = "connecting"
-                } else {
-                    row["preview"] = ["account": "fixture-" + provider, "verified_at_ms": 1]
+            if adoptions.contains(provider) {
+                row["state"] = "installed"
+                row["version"] = version
+                if previews.contains(provider) {
+                    if provider == "claude" && !advanced {
+                        row["state"] = "connecting"
+                    } else {
+                        row["preview"] = ["account": "fixture-" + provider, "verified_at_ms": 1]
+                    }
                 }
             }
             if advanced && provider == "cursor" {
@@ -101,15 +114,30 @@ import Testing
     }
 }
 
-@MainActor @Test(arguments: ["unrelated", "target", "session", "version", "account", "identity", "provider", "cancel"])
+@MainActor @Test(arguments: ["unrelated", "target", "session", "version", "account", "identity", "provider", "cancel", "timeout"])
 func providerAdoptionWaitsForOverlappingPreviewWithoutReplaying(change: String) async throws {
-    let peer = AdoptionPeer(change)
+    try await checkCursorPreview(change, duringDiscovery: false)
+}
+
+// Two events overtake successive reads, first the Claude preview receipt
+// and then the refresh joined at the start of queued Cursor discovery.
+@MainActor @Test(arguments: ["unrelated", "target", "session", "account", "provider", "timeout"])
+func providerDiscoveryWaitsForQueuedCursorPreview(change: String) async throws {
+    try await checkCursorPreview(change, duringDiscovery: true)
+}
+
+@MainActor private func checkCursorPreview(_ change: String, duringDiscovery: Bool) async throws {
+    let peer = AdoptionPeer(change, duringDiscovery: duringDiscovery)
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let host = NativeHostStore(home: home, transport: peer)
     peer.host = host
     await host.refresh()
     let connections = ProviderConnections(open: { _ in Issue.record("Unexpected login"); return false })
     connections.bind(host: host)
+    if change == "timeout" {
+        try await waitForSettings { host.problem == .timedOut }
+        await host.refresh()
+    }
     await connections.previewFinished(.cursor)
     if change == "cancel" {
         let setup = connections.setup(for: .cursor)
@@ -125,8 +153,9 @@ func providerAdoptionWaitsForOverlappingPreviewWithoutReplaying(change: String) 
     try await waitForSettings { host.isReady }
     let providers = ["codex", "claude", "cursor"]
     let expected = change == "unrelated" ? providers : ["codex", "claude"]
-    #expect(peer.detections == providers)
-    #expect(peer.adoptions == providers)
+    let scanned = duringDiscovery ? expected : providers
+    #expect(peer.detections == scanned)
+    #expect(peer.adoptions == scanned)
     #expect(peer.previews == expected)
     #expect(connections.availableProviders.filter { connections.setup(for: $0).canConnectTogether }.map(\.rawValue) == expected)
     #expect(connections.reviewedProviders.isEmpty)
