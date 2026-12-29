@@ -986,7 +986,9 @@ test_pi_process_exit_cleanup_stops_arm_child() {
   cat > "$repo/bin/mx-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 trap 'printf "cleaned\n" > "$MX_CLEANUP_LOG"; exit 0' TERM
-printf '%s\n' "$$" > "$MX_CHILD_PID_FILE"
+# The Node parent exits as soon as the PID file exists.
+printf '%s\n' "$$" > "$MX_CHILD_PID_FILE.tmp" || exit 1
+mv "$MX_CHILD_PID_FILE.tmp" "$MX_CHILD_PID_FILE" || exit 1
 while :; do sleep 1; done
 SH
   chmod +x "$repo/bin/mx-watch-arm.sh"
