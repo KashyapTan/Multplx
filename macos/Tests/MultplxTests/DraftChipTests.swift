@@ -108,7 +108,7 @@ struct DraftChipTests {
         }
     }
 
-    @Test func savedFilesHaveOrderedAccessibleLabelsWithoutExposingHandles() {
+    @Test func savedFilesHaveOrderedAccessibleLabelsWithoutExposingHandles() throws {
         let digest = String(repeating: "a", count: 64)
         let skill = ChatAttachment(reference: "skill_\(digest)_\(digest)_oncall")
         let first = ChatAttachment(reference: "/private/never-show-this.png")
@@ -117,11 +117,16 @@ struct DraftChipTests {
         let view = HostedView(AttachmentRow(attachments: files)
             .environment(\.accessibilityEnabled, true), width: 560, height: 60)
         defer { view.close() }
-        let labels = view.widgetElements().map(\.label)
-        #expect(labels.contains("Skill oncall"))
-        #expect(labels.contains("File 1 · Preview unavailable"))
-        #expect(labels.contains("File 2 · Preview unavailable"))
-        #expect(!labels.contains { $0.contains("never-show-this") || $0.contains("att_opaque") })
+        let elements = view.widgetElements()
+        // AppKit can expose a SwiftUI Text's spoken label as its static text value.
+        let skillText = try #require(elements.first { $0.id == "chat-skill" })
+        #expect(skillText.role == .staticText)
+        let spoken = skillText.label.isEmpty ? skillText.value : skillText.label
+        #expect(spoken == "Skill oncall")
+        let filesInOrder = elements.map(\.label).filter { $0.hasPrefix("File ") }
+        #expect(filesInOrder == ["File 1 · Preview unavailable", "File 2 · Preview unavailable"])
+        let exposed = elements.flatMap { [$0.id, $0.label, $0.value, $0.help] }
+        #expect(!exposed.contains { $0.contains("never-show-this") || $0.contains("att_opaque") || $0.contains(digest) })
         #expect(AttachmentChipLabel([skill, second], at: 1).name == "File")
         #expect(AttachmentChipLabel(files, at: 1).name == "File 1")
         #expect(AttachmentChipLabel(files, at: 2).name == "File 2")
