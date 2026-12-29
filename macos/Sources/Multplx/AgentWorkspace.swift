@@ -57,7 +57,7 @@ struct AgentWorkspace: View {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
                                     destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
                                     handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls,
-                                    allowsSideChat: source == nil) {
+                                    allowsSideChat: source == nil, threadProject: scope.threadProjectLabel) {
                 options
             }
             Divider()

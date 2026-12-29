@@ -155,6 +155,19 @@ private actor ThreadPeer: NativeHostTransport {
         }
     }
 
+    @Test func changedProjectInTheSameSessionStopsCreationBeforeTheWrite() async throws {
+        try await run(active: true) { workspace, peer, intent in
+            var previous = try #require(workspace.host.snapshot)
+            previous.agents[0].projectID = nil
+            let stale = try #require(WorkerThreadIntent(previous))
+            #expect(stale.target == intent.target && stale.projectID != intent.projectID)
+            await #expect(throws: NativeHostError.stale) {
+                try await workspace.chat.threadCreation.open(stale, in: workspace, from: nil)
+            }
+            #expect(await peer.writes.isEmpty)
+        }
+    }
+
     @Test func unavailableDraftStopsCreationBeforeTheWrite() async throws {
         try await run { workspace, peer, intent in
             let draft = workspace.chat.drafts.drafts(for: intent.target).draft

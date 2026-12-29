@@ -12,6 +12,12 @@ struct AgentWorkspaceScope {
 
     var target: NativeTarget { agent.target }
 
+    // A later change to the session default cannot retarget an existing thread.
+    var threadProjectLabel: String? {
+        guard agent.isIndividual, let project = node.task?.project, project.id == agent.projectID else { return nil }
+        return project.label(in: snapshot.projects)
+    }
+
     private func projectedAgent(in state: NativeHostSnapshot?) -> NativeAgent? {
         guard !changed, let state, target.ownerID == state.ownerID,
               state.workspaceSessionID == nil || snapshot.primary?.nativeTarget?.conversationID == state.workspaceSessionID,
