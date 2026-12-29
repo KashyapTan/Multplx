@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::Path};
 
 const RUNTIME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../macos/Runtime");
 const CONTRACT: &str = include_str!("../../../macos/Runtime/AGENTS.md");
+const PEER_QUEUE_GUIDANCE: &str = "Peer replies arrive through the queue after the active turn, so never pass `peer_id` or `message_id` to `mx_wait`.";
 
 fn inspected_files(path: &Path) -> usize {
     let meta = fs::symlink_metadata(path).unwrap();
@@ -200,6 +201,7 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
         }
         assert!(startup.contains("`next_before`"));
         assert!(startup.contains("`reply_to`"));
+        assert!(startup.contains(PEER_QUEUE_GUIDANCE));
         assert_eq!(
             startup.contains("When assignments overlap, you can"),
             matches!(role, "orchestrator" | "coordinator" | "sub-orchestrator")
@@ -313,6 +315,7 @@ fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
         assert!(startup.contains("Only humans merge"));
         assert!(startup.contains("Current Inbox"));
         assert!(startup.contains("list_peers") && startup.contains("send_peer"));
+        assert!(startup.contains(PEER_QUEUE_GUIDANCE));
         assert!(startup.contains("read_chat_reference"));
         assert!(!startup.contains("private-session"));
         assert!(!startup.contains("main orchestrator"));
