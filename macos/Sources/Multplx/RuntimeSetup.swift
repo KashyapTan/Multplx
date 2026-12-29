@@ -248,6 +248,9 @@ struct RuntimeSetup: View {
         .disabled(locked)
         .accessibilityLabel("Done").help("Close settings (Esc)")
         .accessibilityIdentifier("settings-close")
+        // At fractional zoom the pane's accessibility group can claim
+        // the pinned button's center even with room reserved in the header.
+        .accessibilitySortPriority(1)
     }
 
     private func cancel() {

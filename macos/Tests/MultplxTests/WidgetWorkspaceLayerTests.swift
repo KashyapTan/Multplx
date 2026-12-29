@@ -51,4 +51,36 @@ struct WidgetWorkspaceLayerTests {
             #expect(hit?.accessibilityIdentifier?() == id, "\(zoom)% \(id) at \(rect)")
         }
     }
+
+    @Test func settingsCloseReceivesHitsInANarrowZoomedViewport() async throws {
+        let name = "WidgetSettingsHitTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let workspace = Workspace(demo: true, welcomeDefaults: defaults)
+        workspace.zoom.set(130)
+        // Pin the content viewport independently of the test Mac's display
+        // and the workspace title bar's asynchronous fit to that display.
+        let viewport = CGSize(width: 1024, height: 642)
+        let settings = RuntimeSetup(workspace: workspace, restoreStatusItem: { "" },
+                                    displayLimit: viewport, onClose: workspace.closeSettings)
+            .defaultAppStorage(defaults)
+            .environment(workspace)
+            .environment(workspace.store)
+            .environmentObject(workspace.chat)
+            .environment(\.accessibilityEnabled, true)
+            .transaction { $0.disablesAnimations = true }
+        let view = HostedView(settings, width: viewport.width, height: viewport.height)
+        defer { view.close() }
+
+        func closeFrame() -> CGRect? {
+            view.widgetElements().first { $0.id == "settings-close" && $0.isEnabled && $0.role == .button }?.frame
+        }
+        try await view.wait(for: "Settings Close") { closeFrame()?.isEmpty == false }
+        let rect = try #require(closeFrame())
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let hit = view.host.accessibilityHitTest(center) as AnyObject?
+        let windowHit = view.window.accessibilityHitTest(center) as AnyObject?
+        #expect(hit?.accessibilityIdentifier?() == "settings-close")
+        #expect(windowHit?.accessibilityIdentifier?() == "settings-close")
+    }
 }
