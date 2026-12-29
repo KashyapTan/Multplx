@@ -37,7 +37,7 @@ npm test
 `npm run build` type-checks the examples and [SDK declarations](index.d.ts) with strict TypeScript and bundles each entry into a local script with esbuild.
 `npm test` also runs the shipped shell, SDK and compiled examples in isolated JavaScript fixtures with simulated clocks and host responses.
 The app ships only the JavaScript bridge and runs widgets without Node or a development server.
-Exercise the actual WebKit rendering, appearance, persistence and permission prompts separately on a disposable Mac.
+Exercise WebKit rendering, appearance, persistence and native actions separately on a disposable Mac.
 
 - [Whiteboard](examples/whiteboard) saves strokes with revision checks and supports touch, mouse, undo and redo.
   Draw inside the dotted area.
@@ -51,11 +51,12 @@ Exercise the actual WebKit rendering, appearance, persistence and permission pro
   If another window saved a newer board, your local marks stay visible in this window and automatic saves pause.
   Choose **Discard mine and reload** to replace the local sketch with the latest saved copy.
   Closing or hiding the widget can discard unsaved marks.
-- [Courtside](examples/scores) subscribes to NBA scores and displays the schedule date from `data.date`.
-  The broker's `asOf` timestamp records when it captured the data and may fall on a different day.
-  Stale schedules carry a **Cached** label even when the schedule is empty.
-  Scroll the game list to see additional matchups, or focus it and use the arrow keys.
-  It renders its preview without a live subscription.
+- [Readings](examples/readings) shows values from a [public JSON feed](#use-a-public-json-feed).
+  Replace its placeholder URL before staging it.
+  The cards use the calendar date from the source, which can differ from the date the host received it.
+  Empty lists show **No readings**, stale results carry a **Cached** label and unavailable data shows **No data**.
+  Scroll the list or focus it and use the arrow keys.
+  Preview and automated tests use no network.
 
 To create another package, copy either example to a new folder under `examples` and edit `manifest.json`, `index.html` and `main.ts`.
 Keep editable code in these files so the source travels with the runnable artifact.
@@ -64,22 +65,55 @@ Keep each of `html` and `source` within 192 KiB of UTF-8 and 384 KiB after JSON 
 The app does not compile edits to `source`.
 Update the runnable HTML whenever you change the source.
 
-Give the package to the intended authoring session and ask the agent to use `widget_guide` and `widget_stage` through `mx_application`.
+## Register and update a widget
+
+Give the package to an agent in a normal workspace chat and ask it to use `widget_guide` and `widget_stage` through `mx_application`.
+The agent can find existing widgets with `widget_list` and read their code with `widget_read`.
+Authoring sessions across projects in the same workspace can read and revise this source.
+Keep private data and credentials out of widget code.
+Authoring tools do not expose the saved document or grant access to Settings.
+Side Chat cannot author widgets.
+
+Keep the ID stable across revisions.
 The agent adds a unique `request_id` and the current item’s `expected_revision`, zero for a new ID.
 Use `widget_chunk` for fields that would put an encoded request over 32 KiB.
-Check `widget_status` after preview and any required native approval.
+Use `widget_edit` for precise changes to existing fields, or stage a replacement package to change the manifest.
+Multplx registers and installs new widgets and updates automatically after validation.
+Check `widget_status` for the requested `active.version` after preview.
 An active version with `provisional: true` still needs a successful live start.
 Open a declared surface and check the active version and `provisional` again after startup.
 A failed first start can restore the previous working version.
-Keep the ID stable across revisions and put only public content in source files.
-Settings controls placements, sharing with other agent sessions and access to integrations.
+Respect existing disablement, rejection and revocation when revising a widget.
+
+### Choose where to use it
+
+Declare the supported `surfaces` in the manifest.
+In **Settings → Widgets**, use the layout menu next to the widget's switch.
+**Show in** controls ongoing placement and **Open in** opens a view immediately.
+
+| Manifest surface | Menu | Destination |
+| --- | --- | --- |
+| `widget` | Show in | Home |
+| `sidebar` | Show in | Thread sidebar |
+| `chat` | Show in | Chat |
+| `composer` | Show in | Composer |
+| `expanded` | Open in | Large view |
+| `inspector` | Open in | Inspector |
+| `workspace` | Open in | Full workspace |
+| `window` | Open in | New window |
+
+New widgets appear on Home by default when they declare `widget`.
+Updates preserve existing placement choices for supported surfaces.
+Adding a surface to an existing widget makes it available in the menu.
+For Home, the enlarged view uses `expanded` when declared and falls back to `widget`.
+Tell the user where to open the widget, how to use it and which checks you performed.
 
 ## Startup and cleanup
 
 Register one `multplx.initialize(async ({preview,theme,surface}) => { ... })` before load.
 Await initial state restoration and the first render there.
 Throw if the stored state is incompatible so the preview fails safely.
-During initialization only `storage.read()` is available to restore declared storage.
+During initialization only `storage.read()` is available to restore saved data.
 Live widgets may also register subscriptions whose first request waits for native acceptance.
 The SDK rejects direct data reads, writes and proposals immediately during initialization, including calls through the read shorthands.
 Finish the initializer promptly so native validation can complete.
@@ -94,10 +128,10 @@ multplx.on("ready", async ({preview}) => {
   if (preview) return;
   const output = document.querySelector("output");
   try {
-    const {data} = await multplx.workspace.summary();
-    output.textContent = data ? String(data.active) : "Unavailable";
+    const {data, stale} = await multplx.workspace.summary();
+    output.textContent = data ? (stale ? "Cached · " : "") + data.active : "No data";
   } catch {
-    output.textContent = "Unavailable";
+    output.textContent = "No data";
   }
 });
 ```
@@ -114,7 +148,10 @@ The app can remove hidden frames immediately, so persist completed edits as they
 
 ## Store a document
 
-Declare `storage` for one revisioned JSON document shared by this widget's placements.
+Each widget automatically gets one revisioned JSON document shared across its views in this workspace.
+For local storage alone you can omit `permissions`, use `[]` or keep an explicit `["storage"]`.
+The host includes `storage` in the normalized manifest.
+Each widget can read only its own document.
 `await multplx.storage.read()` returns `{revision,value}`, initially `{revision:0,value:null}`.
 Use `await multplx.storage.write(revision, nextValue)` and keep the returned revision for the next edit.
 Serialize writes and show an unsaved state on failure.
@@ -143,40 +180,58 @@ If the user started editing, keep the local work visible and offer explicit conf
 The app can clear its [native notice](../../docs/mac-app.md#create-a-custom-widget) on a successful read, so show any unresolved edits in the widget itself.
 See the [whiteboard](examples/whiteboard/main.ts) for a complete implementation.
 
-## Read approved data
+## Read widget data
 
 Declare the operation name in `permissions`.
 `await multplx.data.read(name)` returns a snapshot with `version`, `data`, `asOf` in Unix milliseconds or null, `stale`, optional `error` and `retry_after_ms`.
-Handle unavailable data separately from an empty list.
+Catch rejected reads and handle snapshots with `data: null`.
+An unavailable snapshot has `version: 0` and can include a `reason` hint.
+Use `project` to suggest choosing a project.
+For `unavailable` or a missing hint, avoid guessing the cause.
+Keep the widget enabled and usable, show **No data** for unavailable information and explain which connection or project is needed.
+Point users to **Get help** on the notice in **Settings → Widgets**.
+Never substitute invented results.
+Label stale data as cached, and distinguish valid empty lists or zero counts from missing data.
 `multplx.data.subscribe(name, listener)` returns a synchronous unsubscribe function.
 It delivers changed snapshots, reports request failures with null data and stops refreshing while suspended.
 The SDK coalesces pending reads and follows the broker's refresh delays.
 A single data request to the native bridge has a 25-second timeout.
-A one-shot read waits up to 90 seconds for Jira or 45 seconds for other feeds, including time spent waiting for the broker.
+A one-shot read waits up to 45 seconds including time spent waiting for the broker.
 Keep network, polling, process and credential handling in the host.
 
 | Read shorthand | Projection |
 | --- | --- |
-| `multplx.http.get("nba.liveScores")` | Scores, periods, clock and game status |
-| `multplx.mcp.call("jira.assigned")` | Assigned open issue keys, summaries and status |
-| `multplx.cli.run("git.changes")` | Aggregate change counts for the approved project |
+| `multplx.cli.run("git.changes")` | Aggregate change counts for the selected project |
 | `multplx.workspace.summary()` | Agent, pending, project and active counts |
-| `multplx.http.get("public.weather")` | JSON from the exact approved manifest destination |
+| `multplx.http.get("public.readings")` | JSON from a fixed destination you declare in the manifest |
 
-For Jira the host uses an enabled global Tool library web server named `widget-jira` with only `jira_search` enabled and `readOnlyHint` true.
-Use a server that accepts `jql` equal to `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`, `fields` equal to `summary,status` and `limit` equal to 25.
-It must return an issues list with key, summary and status in structured or JSON text content.
-Keep the definition free of project, conversation, program and manual approval overrides.
-Widgets cannot supply alternate commands or query arguments.
-Jira approval is tied to the reviewed connection and sign-in.
-After a connection or sign-in change, or a host restart with saved credentials, [review Jira access again](../../docs/mac-app.md#connect-jira-to-a-widget).
+The host enables supported sources after validation, subject to project restrictions.
+Git counts use the current authorized checkout when unambiguous.
+Editing from a different project keeps the original project binding.
+If the project is unclear, direct the user to select it in the app.
+An older widget may reference a source the host no longer supports.
+To repair it, keep the widget ID, remove the obsolete declaration and update the code and manifest together.
+Use a supported operation or your own public feed.
+
+### Use a public JSON feed
 
 A manifest can declare up to three static public HTTPS feeds.
-This illustrative destination is a placeholder.
+For the Readings example replace the placeholder destination in [manifest.json](examples/readings/manifest.json) with the public URL you want to display.
 
 ```json
-{"id":"forecast","name":"Forecast","sdkVersion":1,"surfaces":["widget"],"permissions":["public.weather"],"sources":[{"name":"public.weather","url":"https://api.example.org/weather?city=denver"}]}
+{"id":"readings","name":"Readings","sdkVersion":1,"surfaces":["widget","expanded","sidebar","window"],"permissions":["public.readings"],"sources":[{"name":"public.readings","url":"https://data.example.org/readings.json"}]}
 ```
+
+This is the JSON shape used by the [example code](examples/readings/main.ts).
+
+```json
+{"date":"2026-12-31","readings":[{"label":"North wing","value":96,"unit":"visitors"}]}
+```
+
+The example validates up to 64 entries, each with a nonempty label, finite numeric value and unit string.
+Adapt the parser and display to your data before building.
+To change the destination later, update `sources` and stage the revised package with the current item revision.
+Keeping the feed name stable lets the same subscription use the new destination after validation.
 
 Use a unique name matching `^public\.[a-z][a-z0-9-]{0,31}$` and a matching permission for each feed.
 Keep each canonical ASCII DNS URL within 256 bytes and use simple public path components and query pairs.
@@ -187,9 +242,15 @@ Refreshes are at least five minutes apart.
 
 ## Request a native action
 
-Declare the matching permission and call the API from a deliberate user action.
-`multplx.agent.draft(text)` accepts up to 4096 UTF-8 bytes and `multplx.notifications.propose(text)` accepts up to 1024.
-`multplx.window.open()` also requires a declared `window` surface.
-These methods request native review and resolve with `{accepted:boolean}`.
-A draft still requires the user to send it.
+Declare the matching operation in `permissions` and call its API only from a deliberate user action.
+The app asks for confirmation at the time of the action.
+Check the returned `{accepted:boolean}` and respect refusals.
+
+- `multplx.agent.draft(text)` with `agent.draft` places up to 4096 UTF-8 bytes in an empty main draft.
+  Only the user can send it.
+- `multplx.window.open()` with `window.open` requests a new window and requires the `window` surface.
+  Declaring the surface alone lets the user open it from Settings.
+- `multplx.notifications.propose(text)` with `notifications.propose` submits up to 1024 UTF-8 bytes for a notification.
+  Acceptance does not guarantee delivery.
+
 Handle rejected promises for denied, stale, timed-out or unavailable requests.

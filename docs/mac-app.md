@@ -1175,7 +1175,7 @@ A development signature, closing the window or a successful foreground test does
 
 **Tasks** starts at the bottom left.
 To show a built-in widget, turn it on in **Settings → Widgets**.
-Use the three-dot menu for that widget’s layout options.
+Use the layout button beside the switch to arrange it.
 Turning one on never starts an agent or sends a message.
 
 On Home, drag the title to move a widget or drag a corner to resize it.
@@ -1220,21 +1220,26 @@ Ask from Home, an individual thread or a chat with a coordinator or worker.
 Side Chat cannot create or edit widgets.
 
 > Create a Home widget called Sketchpad with a pen and an eraser.
-> Save my drawing locally and let me expand the board.
+> Save my drawing as I work and let me expand the board.
 
-1. Find Sketchpad under **Settings → Widgets → Custom**.
-   While you see **Checking**, keep the workspace visible so Multplx can preview the widget offscreen.
-   Versions needing only local storage can activate automatically.
-2. When you see **On graph**, return to Home.
-   If the board is full, click the page count to cycle through widgets.
-   In a small window, open **Widgets** and select Sketchpad.
-   On the board, drag the title to move it, drag a corner to resize it or click the diagonal arrows to enlarge it.
-3. Draw a line, then ask in the same chat, “Add undo to Sketchpad and keep my drawing.”
+Keep the workspace visible while Multplx checks the widget offscreen.
+New widgets and updates install automatically after validation.
+If the board is full, click the page count to find Sketchpad.
+In a small window, open **Widgets** and select it.
 
-Multplx keeps code, permissions and saved data in the local workspace across restarts and app updates.
-You can install up to 128 custom widgets.
-Each widget shares one saved document of up to 96 KiB across its views.
-When you save in one view, other views can refresh automatically.
+Draw a line, then ask in another chat, “Add undo to Sketchpad and keep my drawing.”
+Open Sketchpad, draw a second line and undo it.
+
+Agents across all sessions and projects in this workspace can read and edit the code of every custom widget.
+Widget editing tools do not expose saved documents.
+Updated code can read its own widget’s saved data.
+Keep secrets out of prompts, widget code and URLs.
+
+#### Saved changes
+
+Each widget automatically gets its own local storage for one document of up to 96 KiB.
+Multplx keeps code and saved changes across restarts and app updates.
+When you save in one view, other views of that widget can refresh automatically.
 **Updated elsewhere** means another view saved a newer copy.
 **Save conflict** means the widget tried to save over a newer copy and that edit was rejected.
 To keep local edits, resolve them in the widget before closing it.
@@ -1242,67 +1247,57 @@ To replace them with the saved copy, click the notice and confirm **Discard and 
 Visible widgets reload when the workspace reconnects, even after the agent finishes.
 Hidden views stop refreshing and can lose unsaved edits.
 
-Expand the row in Settings for **Widget locations** where supported.
-Enable **Thread sidebar**, **Chat panel** or **Composer**, then select the widget there.
-Other options open an inspector, full workspace or separate window.
-**Hide on graph** removes only the Home view.
+#### Manage custom widgets
 
-#### Review widget access
+Open **Settings → Widgets** to manage up to 128 custom widgets in this workspace.
+The switch turns a widget on or off everywhere and keeps its data.
+Use the layout button beside the switch to see the available options.
 
-Each version requesting more than local storage needs your approval.
-When you see **Review access**, expand the row.
-Check each requested permission before approving that version or choose **Reject**.
-If you reject an update or its preview fails, the current version stays active.
+- **Show in** lets you choose Home, the thread sidebar, Chat or the composer.
+  Checkmarks show the selected locations.
+- **Open in** opens the inspector, full workspace or a separate window.
+- **Manage** lets you preview the widget in Settings, adjust its layout or restore the previous version while keeping your current data.
+  Confirming **Remove widget** permanently deletes all versions and saved data.
 
-Open the widget to try the new version.
-During preview and startup, it can read its saved data but cannot change it or fetch live data.
-If the new version fails to start, Multplx restores the last working version when available.
-A failed first install stays inactive.
-For later errors, expand the row for details and ask the agent to fix the widget.
-If the widget list fails to load, check the workspace connection and choose **Refresh widgets**.
+#### Widget data and actions
 
-Widgets have no direct access to files, shell commands or arbitrary websites.
-Keep secrets out of prompts, code and URLs.
+Widgets cannot browse arbitrary websites, read files or run shell commands.
+You decide whether to let a widget open a window, show a notification or create a draft.
+A message suggested by the widget needs an empty orchestrator composer.
+You choose when to send it.
 
-- Check each public HTTPS address because the site sees your IP address.
-  Each widget can use up to three fixed public JSON feeds without sign-in.
+- Workspace summaries show activity counts.
+- Git shows staged change counts for one registered project.
+  If needed, use **Manage → Choose project** or **Add a project**.
+  Editing the widget from another project keeps the original checkout.
+- To chart readings from your own source, give the agent a [public JSON feed](../sdk/widgets/README.md#read-widget-data) and describe the chart.
+  A widget can fetch up to three fixed HTTPS addresses automatically without sign-in.
+  Each site sees your IP address.
   Refreshes are at least five minutes apart.
-- NBA scores can be delayed or unavailable.
-- **Choose project** limits staged Git change counts to one registered checkout.
-  Workspace summaries contain activity counts only.
-- Widget requests to open a window, show a notification or create an orchestrator draft need separate review.
-  You send drafts yourself.
 
-#### Connect Jira to a widget
+#### Get help with missing data
 
-1. In a [personal MCP configuration](#where-multplx-looks), name a dedicated HTTPS server `widget-jira` and allow only [read-only `jira_search`](../sdk/widgets/README.md#read-approved-data).
-   For Codex, set `enabled_tools = ["jira_search"]` under `[mcp_servers.widget-jira]` alongside the server URL.
-2. Review and enable exactly one such server workspace-wide in [Tool library](#skills-and-mcp) and [sign in there](#signing-in-to-a-service).
-   The server must allow search without a separate prompt and work outside any single project or chat.
-3. Ask for a widget showing your open Jira issues.
-   In **Settings → Widgets**, expand its row and choose **Review Jira connection**.
-   Verify the full server address and connection identifier, then select the Jira permission and approve the version.
+If a source is unavailable or no longer supported, the widget stays installed with its saved data.
+**Showing older data** means you’re seeing a previous result.
+In **Settings → Widgets**, choose **Get help** where offered to prepare a message to the orchestrator.
+The draft contains only the widget ID and a short description of the problem.
+Edit the draft and send it when ready, or use **Switch saved drafts** to return to your earlier draft.
+Ask the agent to replace an unsupported source, or remove the widget in Settings.
 
-The widget can receive the key, summary and status of up to 25 issues every five minutes without seeing your credentials.
-If search fails, check sign-in and reopen the widget.
-A changed server or sign-in can require a new review, including after a restart.
-If Multplx reports a changed connection, [revoke and restore access](#share-restore-or-remove-a-widget) to review it again.
+#### Updates and recovery
 
-#### Share, restore or remove a widget
+During preview and startup, a widget can read its saved data but cannot change it or fetch live data.
+If preview fails, the current version stays active.
+If a new version fails to start, Multplx restores the last working version when available.
+A failed first install stays inactive.
+Ask the agent to fix a failed widget by name.
+If the list fails to load, check your workspace connection and choose **Refresh widgets**.
 
-Agents in the original session and project can read and edit the code.
-**Share source with other sessions** extends this to every session in the workspace.
-Editing tools omit saved data, but revised code can read it.
-Share only with sessions you trust.
-
-- **Revoke access** keeps local storage and withdraws other permissions.
-  After resolving any pending update, choose **Restore access**, review every permission and approve the installed version.
-  Restoring permissions leaves a disabled widget off.
-- **Roll back** checks the previous code again and keeps your current data.
-  Review any requested permissions before preview.
-- Switch the widget off to stop it everywhere and keep its data.
-  Multplx waits until you turn it back on to preview updates.
-  To erase all versions and data permanently, choose **Remove widget**, select **Delete saved data** and confirm.
+When you upgrade, Multplx automatically checks versions that were waiting for review.
+Rejected versions stay rejected and disabled widgets stay off.
+Updates to disabled widgets wait until you turn them on.
+Previously revoked access stays off.
+Use **Restore access** where offered and choose a project separately for Git.
 
 ### Read pull requests on Home
 

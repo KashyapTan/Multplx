@@ -20,6 +20,7 @@ pub(crate) struct Author<'a> {
     pub registry: &'a mut WidgetStore,
     pub uploads: &'a mut Uploads,
     pub scope: String,
+    pub project_id: Option<&'a str>,
     pub agent: String,
     pub turn: String,
 }
@@ -129,7 +130,6 @@ fn item(mut record: Value) -> Value {
                     | "error"
                     | "grants"
                     | "placements"
-                    | "shared"
                     | "provisional"
             )
         });
@@ -139,7 +139,6 @@ fn item(mut record: Value) -> Value {
 
 fn diagnose(mut record: Value) -> Value {
     let guidance = match record["state"].as_str() {
-        Some("pending") => "The candidate needs user review in Settings > Widgets.",
         Some("staging") => {
             "The candidate is awaiting a restricted preview. Check active.version and provisional after preview."
         }
@@ -246,7 +245,11 @@ impl Author<'_> {
         };
         bundle["request_id"] = json!(request_id);
         bundle["request_digest"] = json!(digest);
-        bounded(item(self.registry.stage(&self.scope, bundle)?))
+        bounded(item(self.registry.stage_from(
+            &self.scope,
+            self.project_id,
+            bundle,
+        )?))
     }
 
     fn edit(&mut self, edit: Edit) -> Result<Value, String> {
@@ -336,7 +339,6 @@ mod tests {
     #[test]
     fn diagnostics_expose_recovery_without_native_bindings() {
         for (state, hint) in [
-            ("pending", "review"),
             ("staging", "preview"),
             ("failed", "initialization"),
             ("disabled", "enable"),
@@ -344,10 +346,11 @@ mod tests {
             ("active", "lifecycle"),
         ] {
             let response = diagnose(item(
-                json!({"state":state,"error":"Failed.","project_id":"private","token":"private","document":"private"}),
+                json!({"state":state,"error":"Failed.","project_id":"private","token":"private","document":"private","shared":true}),
             ));
             assert!(response["diagnosis"].as_str().unwrap().contains(hint));
             assert!(!response.to_string().contains("private"));
+            assert!(response.get("shared").is_none());
         }
         let startup = diagnose(item(json!({"state":"active","provisional":true})));
         assert_eq!(startup["provisional"], true);

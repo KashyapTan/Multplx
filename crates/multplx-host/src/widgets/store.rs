@@ -7,6 +7,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use model::unsupported_source;
 use model::{Code, Entry, Manage, Release, Stage, text};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -76,17 +77,17 @@ fn lookup(db: &Connection, id: &str) -> Result<Option<Entry>> {
         .optional()
         .safe()?;
     match row {
-        Some((Some(payload), Some(checksum))) => unpack(id, (payload, checksum)).map(Some),
+        Some((Some(payload), Some(checksum))) => unpack(id, (payload, checksum))
+            .map(Entry::without_retired_grants)
+            .map(Some),
         Some((None, None)) => Err(DENIED.into()), // retired IDs cannot be recreated
         Some(_) => Err(UNAVAILABLE.into()),
         None => Ok(None),
     }
 }
 
-fn entry(db: &Connection, id: &str, actor: Option<&str>) -> Result<Entry> {
-    lookup(db, id)?
-        .filter(|e| actor.is_none_or(|a| e.editable(a)))
-        .ok_or_else(|| DENIED.into())
+fn entry(db: &Connection, id: &str) -> Result<Entry> {
+    lookup(db, id)?.ok_or_else(|| DENIED.into())
 }
 
 fn code(db: &Connection, id: &str, version: u64) -> Result<Code> {
@@ -105,6 +106,14 @@ fn code(db: &Connection, id: &str, version: u64) -> Result<Code> {
 }
 
 fn insert_code(db: &Connection, e: &Entry, input: Stage) -> Result<Release> {
+    if input
+        .manifest
+        .permissions
+        .iter()
+        .any(|name| unsupported_source(name))
+    {
+        return Err(INVALID.into());
+    }
     let id = &e.item.id;
     let version: u64 = db
         .query_row(
@@ -165,6 +174,60 @@ fn changed(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// v1 gated source access per session and required per-version review.
+// Migrate the live metadata in one writer transaction after the database
+// identity check. Immutable code, user documents and tombstones stay intact.
+fn migrate(db: &Connection) -> Result<()> {
+    // A competing opener may have upgraded the registry before our write lock.
+    match db
+        .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+        .safe()?
+    {
+        2 => return Ok(()),
+        1 => (),
+        _ => return Err(UNAVAILABLE.into()),
+    }
+    let mut select = db
+        .prepare("SELECT id,payload,checksum FROM entries WHERE payload IS NOT NULL LIMIT 129")
+        .safe()?;
+    let mut rows = select.query([]).safe()?;
+    let mut live = Vec::new();
+    while let Some(row) = rows.next().safe()? {
+        // Quarantine a damaged entry exactly as the catalog reader does.
+        if let Ok(entry) = decode(row) {
+            live.push(entry)
+        }
+    }
+    drop(rows);
+    if live.len() > 128 {
+        return Err(UNAVAILABLE.into());
+    }
+    for mut entry in live {
+        let revoked = db
+            .query_row(
+                "SELECT operation='revoke' FROM history WHERE id=?1
+             AND operation IN ('revoke','approve') ORDER BY revision DESC LIMIT 1",
+                [&entry.item.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .safe()?
+            .unwrap_or(false);
+        entry.migrate(revoked);
+        save(db, &mut entry.without_retired_grants(), "upgrade")?;
+    }
+    db.pragma_update(None, "user_version", 2).safe()
+}
+
+fn decode(row: &rusqlite::Row<'_>) -> Result<Entry> {
+    let id: String = row.get(0).safe()?;
+    let entry: Entry = unpack(&id, (row.get(1).safe()?, row.get(2).safe()?))?;
+    if entry.item.id != id {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(entry)
+}
+
 fn check_budget(entry: &Entry) -> Result<()> {
     // Bound each projection independently so a damaged or oversized row
     // cannot consume another widget's allowance. Reserve room for diagnostics,
@@ -179,7 +242,7 @@ fn check_budget(entry: &Entry) -> Result<()> {
     projection["state"] = "disabled".into();
     projection["enabled"] = false.into();
     projection["shared"] = false.into();
-    if serde_json::to_vec(&projection).safe()?.len() > 3968 {
+    if serde_json::to_vec(&projection).safe()?.len() > 4016 {
         return Err(FULL.into());
     }
     Ok(())
@@ -247,7 +310,7 @@ struct Receipt {
     result: Value,
 }
 
-fn receipt(db: &Connection, actor: &str, key: &str, request_digest: &str) -> Result<Option<Value>> {
+fn receipt(db: &Connection, key: &str, request_digest: &str) -> Result<Option<Value>> {
     let row = db
         .query_row(
             "SELECT id,payload,checksum FROM receipts WHERE request=?1",
@@ -263,7 +326,7 @@ fn receipt(db: &Connection, actor: &str, key: &str, request_digest: &str) -> Res
     if saved.request_digest != request_digest || saved.result["id"] != id {
         return Err(STALE.into());
     }
-    entry(db, &id, Some(actor))?;
+    entry(db, &id)?;
     Ok(Some(saved.result))
 }
 
@@ -295,12 +358,12 @@ impl WidgetStore {
         revision(&self.db)
     }
     pub(crate) fn catalog(&mut self) -> Result<Value> {
-        self.list(None)
+        self.list(false)
     }
-    pub(crate) fn catalog_for(&mut self, actor: &str) -> Result<Value> {
-        self.list(Some(actor))
+    pub(crate) fn catalog_for(&mut self, _actor: &str) -> Result<Value> {
+        self.list(true)
     }
-    fn list(&mut self, actor: Option<&str>) -> Result<Value> {
+    fn list(&mut self, agent: bool) -> Result<Value> {
         self.transaction(false, |db| {
             let mut stmt = db
                 .prepare(
@@ -314,15 +377,8 @@ impl WidgetStore {
             while let Some(row) = rows.next().safe()? {
                 // Corrupt metadata makes only its own ID unavailable. Never
                 // disclose which session owns a damaged entry.
-                let decoded = || -> Result<Entry> {
-                    let id: String = row.get(0).safe()?;
-                    unpack(&id, (row.get(1).safe()?, row.get(2).safe()?))
-                };
-                match decoded() {
-                    Ok(e) if actor.is_none_or(|a| e.editable(a)) => {
-                        items.push(e.value(actor.is_some())?)
-                    }
-                    Ok(_) => (),
+                match decode(row) {
+                    Ok(e) => items.push(e.without_retired_grants().value(agent)?),
                     Err(_) => damaged = true,
                 }
             }
@@ -330,7 +386,7 @@ impl WidgetStore {
                 return Err(UNAVAILABLE.into());
             }
             let mut catalog = json!({"revision":revision(db)?,"items":items});
-            if damaged && actor.is_none() {
+            if damaged && !agent {
                 catalog["warning"] =
                     json!("Some widgets could not be read. Their stored data is unchanged.");
             }
@@ -338,22 +394,19 @@ impl WidgetStore {
         })
     }
     pub(crate) fn status(&mut self, id: &str) -> Result<Value> {
-        self.transaction(false, |db| entry(db, id, None)?.value(false))
+        self.transaction(false, |db| entry(db, id)?.value(false))
     }
-    pub(crate) fn status_for(&mut self, id: &str, actor: &str) -> Result<Value> {
-        self.transaction(false, |db| entry(db, id, Some(actor))?.value(true))
+    pub(crate) fn status_for(&mut self, id: &str, _actor: &str) -> Result<Value> {
+        self.transaction(false, |db| entry(db, id)?.value(true))
     }
     pub(crate) fn read(&mut self, id: &str, version: u64) -> Result<Value> {
         self.transaction(false, |db| {
-            entry(db, id, None)?;
+            entry(db, id)?;
             code(db, id, version)?.value()
         })
     }
-    pub(crate) fn read_for(&mut self, id: &str, version: u64, actor: &str) -> Result<Value> {
-        self.transaction(false, |db| {
-            entry(db, id, Some(actor))?;
-            code(db, id, version)?.value()
-        })
+    pub(crate) fn read_for(&mut self, id: &str, version: u64, _actor: &str) -> Result<Value> {
+        self.read(id, version)
     }
 
     pub(crate) fn replay(
@@ -363,16 +416,26 @@ impl WidgetStore {
         request_digest: &str,
     ) -> Result<Option<Value>> {
         self.transaction(false, |db| {
-            receipt(
-                db,
-                actor,
-                &digest(actor, request_id.as_bytes()),
-                request_digest,
-            )
+            receipt(db, &digest(actor, request_id.as_bytes()), request_digest)
         })
     }
 
-    pub(crate) fn stage(&mut self, actor: &str, mut args: Value) -> Result<Value> {
+    // Widget source belongs to the host workspace. The caller's actor key
+    // still isolates retries and records authorship in the private audit.
+    #[cfg(test)]
+    pub(crate) fn stage(&mut self, actor: &str, args: Value) -> Result<Value> {
+        self.stage_from(actor, None, args)
+    }
+
+    pub(crate) fn stage_from(
+        &mut self,
+        actor: &str,
+        project_id: Option<&str>,
+        mut args: Value,
+    ) -> Result<Value> {
+        if project_id.is_some_and(|id| !text(id, 256)) {
+            return Err(INVALID.into());
+        }
         let supplied = args
             .as_object_mut()
             .ok_or(INVALID)?
@@ -391,12 +454,11 @@ impl WidgetStore {
         let key = digest(actor, input.request_id.as_bytes());
         let id = input.manifest.id.clone();
         self.transaction(true, |db| {
-            if let Some(result) = receipt(db, actor, &key, &request_digest)? {
+            if let Some(result) = receipt(db, &key, &request_digest)? {
                 return Ok(result);
             }
             let mut e = match lookup(db, &id)? {
-                Some(e) if e.editable(actor) => e,
-                Some(_) => return Err(DENIED.into()),
+                Some(e) => e,
                 None if input.expected_revision != 0 => return Err(DENIED.into()),
                 None => {
                     let (live, total): (usize, usize) = db
@@ -414,7 +476,7 @@ impl WidgetStore {
                 return Err(STALE.into());
             }
             let release = insert_code(db, &e, input)?;
-            e.stage(actor, release);
+            e.stage(actor, project_id, release);
             save(db, &mut e, "stage")?;
             let result = e.value(true)?;
             let (data, checksum) = pack(
@@ -445,7 +507,7 @@ impl WidgetStore {
         }
         let op = Manage::parse(request)?;
         self.transaction(true, |db| {
-            let mut e = entry(db, &op.id, None)?;
+            let mut e = entry(db, &op.id)?;
             if e.item.revision != op.expected_revision {
                 return Err(STALE.into());
             }
@@ -475,7 +537,7 @@ impl WidgetStore {
         }
         let signal: Signal = serde_json::from_value(request).map_err(|_| INVALID)?;
         self.transaction(true, |db| {
-            let mut e = entry(db, &signal.id, None)?;
+            let mut e = entry(db, &signal.id)?;
             if !e.item.enabled
                 || e.item.generation != signal.expected_generation
                 || e.item.active.as_ref().map(|r| r.version) != Some(signal.version)

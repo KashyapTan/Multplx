@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use ureq::http::Response;
 
 fn response(status: u16, mime: &str, data: impl Into<Vec<u8>>) -> Response<ureq::Body> {
@@ -15,7 +16,7 @@ fn public_destinations_are_plain_canonical_credential_free_and_direct() {
         "https://api.example.org/weather?city=denver",
         "https://api.example.org/v1/forecast?latitude=50.2&longitude=-89.5&daily=max,min",
         "https://data.example.org/",
-        SCOREBOARD,
+        "https://data.example.org/v1/current.json",
     ] {
         validate_source(valid).unwrap();
     }
@@ -66,24 +67,26 @@ fn public_destinations_are_plain_canonical_credential_free_and_direct() {
     ));
     assert!(
         fetch(
-            Some("https://localhost/"),
+            "https://localhost/",
             &|| false,
             &Cell::new(Dispatch::Checking)
         )
         .unwrap_err()
         .stop
     );
-    assert!(fetch(None, &|| true, &Cell::new(Dispatch::Checking)).is_err());
+    assert!(
+        fetch(
+            "https://data.example.org/",
+            &|| true,
+            &Cell::new(Dispatch::Checking)
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn public_json_has_bounded_structure_size_status_and_backoff() {
-    let decode_body = |data: String| {
-        decode(
-            response(200, "application/json; charset=utf-8", data),
-            false,
-        )
-    };
+    let decode_body = |data: String| decode(response(200, "application/json; charset=utf-8", data));
     assert_eq!(
         decode_body(r#"{"rows":[1,2]}"#.to_owned()).unwrap(),
         (json!({"rows":[1,2]}), 300)
@@ -98,12 +101,13 @@ fn public_json_has_bounded_structure_size_status_and_backoff() {
     ] {
         assert!(decode_body(bad).is_err());
     }
-    assert!(decode(response(200, "text/html", "{}"), false).is_err());
+    assert!(decode(response(200, "text/html", "{}")).is_err());
     for status in [301, 302, 401, 403, 404] {
-        let error = decode(
-            response(status, "application/json", "private upstream body"),
-            false,
-        )
+        let error = decode(response(
+            status,
+            "application/json",
+            "private upstream body",
+        ))
         .unwrap_err();
         assert!(error.stop);
         assert!(!error.message.contains("private upstream"));
@@ -113,49 +117,24 @@ fn public_json_has_bounded_structure_size_status_and_backoff() {
         reply
             .headers_mut()
             .insert("retry-after", "7200".parse().unwrap());
-        assert_eq!(decode(reply, false).unwrap_err().after, 7200);
+        assert_eq!(decode(reply).unwrap_err().after, 7200);
     }
     assert!(
-        !decode(response(500, "application/json", "{}"), false)
+        !decode(response(500, "application/json", "{}"))
             .unwrap_err()
             .stop
     );
 }
 
 #[test]
-fn scoreboard_projects_only_scores_status_clock_and_the_source_date() {
-    let game = json!({
-        "gameId":"0012500001","gameStatus":2,"gameStatusText":" Q4 1:03 ",
-        "period":4,"gameClock":"PT01M03.00S",
-        "homeTeam":{"teamTricode":"BOS","score":104,"extra":"ignored"},
-        "awayTeam":{"teamTricode":"NYK","score":106},
-        "links":"ignored"
-    });
-    let read = |games: Value| {
-        decode(
-            response(
-                200,
-                "application/json",
-                json!({"scoreboard":{"gameDate":"2026-02-13","games":games}}).to_string(),
-            ),
-            true,
-        )
-    };
-    let (board, delay) = read(json!([game])).unwrap();
+fn arbitrary_public_array_data_is_preserved_at_the_size_boundary() {
+    let data = json!([{"metric": "a", "samples":[true, null, -1.25]}]);
+    let mut exact = data.to_string();
+    exact.push_str(&" ".repeat(MAX_JSON - exact.len()));
     assert_eq!(
-        board,
-        json!({"date":"2026-02-13","games":[{
-            "id":"0012500001","period":4,"clock":"PT01M03.00S","status":"Q4 1:03",
-            "home":{"team":"BOS","score":104},"away":{"team":"NYK","score":106}
-        }]})
+        decode(response(200, "application/json", exact.clone())).unwrap(),
+        (data, 300)
     );
-    assert_eq!(delay, 30);
-    assert_eq!(read(json!([])).unwrap().1, 300);
-    assert!(read(json!(vec![&game; 33])).is_err());
-    let mut broken = game.clone();
-    broken["homeTeam"]["teamTricode"] = json!("<x>");
-    assert!(read(json!([broken])).is_err());
-    let mut broken = game;
-    broken["gameStatusText"] = json!("<iframe>");
-    assert!(read(json!([broken])).is_err());
+    exact.push(' ');
+    assert!(decode(response(200, "application/json", exact)).is_err());
 }

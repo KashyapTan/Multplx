@@ -104,14 +104,14 @@ test("subscription and read coalesce broker retries and pause across lifecycle c
     const f = fixture([plan()], ({type}) => type !== "request" ? ok(null) : ok(++reads === 1 ?
         {retry_after_ms: 500} : {
             version: 1, stale: reads > 3, asOf: 1704067200000,
-            data: {date: "2023-12-31", games: []}, retry_after_ms: 2000
+            data: {date: "2023-12-31", readings: []}, retry_after_ms: 2000
         }));
     const {widget, load} = f.child();
     load();
     await f.advance(16);
     const changes = [];
-    const unsubscribe = widget.data.subscribe("nba.liveScores", result => changes.push(result.stale));
-    const initial = widget.http.get("nba.liveScores");
+    const unsubscribe = widget.data.subscribe("public.readings", result => changes.push(result.stale));
+    const initial = widget.http.get("public.readings");
     await f.advance(499);
     assert.equal(reads, 1);
     await f.advance(1);
@@ -132,6 +132,61 @@ test("subscription and read coalesce broker retries and pause across lifecycle c
     assert.equal(f.tasks.size, 0);
 });
 
+test("missing setup returns an unavailable snapshot and a live view can read again", async () => {
+    const snapshots = ["unavailable", "project", "unavailable"].map(reason => ({
+        version: 0, asOf: null, stale: true, data: null, error: "No data", reason, retry_after_ms: 30000
+    }));
+    const f = fixture([plan()], ({request}) => request
+        ? ok(snapshots.shift() ?? {version: 1, asOf: 1, stale: false, data: {readings: []}, retry_after_ms: 300000})
+        : ok(null));
+    const {widget, load} = f.child();
+    load();
+    await f.advance(16);
+    for (const [name, reason] of [["public.weather", "unavailable"], ["git.changes", "project"],
+        ["public.readings", "unavailable"]]) {
+        const result = await widget.data.read(name);
+        assert.equal(result.version, 0);
+        assert.equal(result.data, null);
+        assert.equal(result.reason, reason);
+    }
+    const recovered = await widget.http.get("public.readings");
+    assert.equal(recovered.data.readings.length, 0);
+    assert.equal(recovered.reason, undefined);
+    assert.deepEqual(kinds(f), ["ready", "request", "request", "request", "request"]);
+    f.api.dispose();
+    assert.equal(f.tasks.size, 0);
+});
+
+test("retired source names reach only the host's declaration check, never an HTTP alias", async () => {
+    const f = fixture([plan()], ({request}) => {
+        if (!request) return ok(null);
+        return JSON.parse(request.args_json).name === "archive.dailyReport"
+            ? ok({version: 0, stale: true, data: null, asOf: null, reason: "unavailable", retry_after_ms: 300000})
+            : {ok: false, error: "Unknown operation"};
+    });
+    const {widget, load} = f.child();
+    load();
+    await f.advance(16);
+    for (const name of ["https://example.org", "run", "a.b.c", "public.BadName", "public." + "x".repeat(33),
+        "archive." + "X".repeat(64), "", true, {name: "public.readings"}]) {
+        await assert.rejects(widget.data.read(name), /Unknown/);
+        assert.throws(() => widget.data.subscribe(name, () => {}), /Unknown/);
+    }
+    await assert.rejects(widget.http.get("archive.dailyReport"), /Unsupported/);
+    await assert.rejects(widget.data.read("archive.dailyReport", {args: {}}), /Unsupported/);
+    assert.equal(calls(f).length, 0);
+    const retired = await widget.data.read("archive.dailyReport");
+    assert.equal(retired.data, null);
+    assert.equal(retired.reason, "unavailable");
+    await assert.rejects(widget.data.read("unknown.report"), /Unknown operation/);
+    assert.deepEqual(calls(f).map(m => m.request), [
+        {method: "data.read", args_json: '{"name":"archive.dailyReport"}'},
+        {method: "data.read", args_json: '{"name":"unknown.report"}'}
+    ]);
+    f.api.dispose();
+    assert.equal(f.tasks.size, 0);
+});
+
 test("opaque named methods, user proposals and storage errors propagate without ambient calls", async () => {
     const f = fixture([plan()], ({request}) => {
         if (!request) return ok(null);
@@ -144,13 +199,13 @@ test("opaque named methods, user proposals and storage errors propagate without 
     await f.advance(16);
     await assert.rejects(widget.http.get("https://example.org"), /Unsupported/);
     await assert.rejects(widget.cli.run("git push"), /Unsupported/);
-    await assert.rejects(widget.mcp.call("other"), /Unsupported/);
+    await assert.rejects(widget.http.get("public.readings", {query: "extra"}), /Unsupported/);
     await assert.rejects(widget.data.read("public.Bad Name"), /Unknown/);
     await assert.rejects(widget.storage.write(0, "🐬".repeat(35000)), /128 KiB/);
     await assert.rejects(widget.storage.write(0, JSON.parse("[".repeat(30) + "]".repeat(30))), /unavailable/);
     assert.equal(calls(f).length, 0);
     await assert.rejects(widget.storage.write(0, {color: 2}), /Revision conflict/);
-    await widget.mcp.call("jira.assigned");
+    await widget.data.read("public.readings");
     await widget.cli.run("git.changes");
     await widget.workspace.summary();
     await widget.http.get("public.weather");
@@ -158,7 +213,7 @@ test("opaque named methods, user proposals and storage errors propagate without 
     await widget.agent.draft("question");
     await widget.notifications.propose("ready");
     assert.deepEqual(calls(f).slice(1).map(({request}) => [request.method, JSON.parse(request.args_json)]), [
-        ["data.read", {name: "jira.assigned"}], ["data.read", {name: "git.changes"}],
+        ["data.read", {name: "public.readings"}], ["data.read", {name: "git.changes"}],
         ["data.read", {name: "workspace.summary"}], ["data.read", {name: "public.weather"}],
         ["window.open", {}], ["agent.draft", {text: "question"}], ["notifications.propose", {text: "ready"}]
     ]);
@@ -245,14 +300,14 @@ test("the ready acknowledgement gates live effects and subscriptions without blo
         if (type === "ready") return new Promise(resolve => acknowledge = resolve);
         return request?.method === "data.read" ? ok({
             version: 1, stale: false, asOf: 1704067200000,
-            data: {date: "2023-12-31", games: []}, retry_after_ms: 500
+            data: {date: "2023-12-31", readings: []}, retry_after_ms: 500
         }) : ok(null);
     });
     const {widget, load} = f.child();
     widget.initialize(async () => {
         await widget.storage.read();
-        widget.data.subscribe("nba.liveScores", () => snapshots++);
-        await assert.rejects(widget.data.read("nba.liveScores"), /multplx.on.*ready/);
+        widget.data.subscribe("public.readings", () => snapshots++);
+        await assert.rejects(widget.data.read("public.readings"), /multplx.on.*ready/);
         await assert.rejects(widget.workspace.summary(), /multplx.on.*ready/);
         await assert.rejects(widget.storage.write(0, {}), /multplx.on.*ready/);
         await assert.rejects(widget.window.open(), /multplx.on.*ready/);
@@ -280,7 +335,7 @@ test("failed, timed out and superseded ready acknowledgements cannot start work"
         const f = fixture([plan()], ({type}) => type === "ready" ?
             new Promise(resolve => acknowledge = resolve) : ok(null));
         const {widget, load} = f.child();
-        widget.initialize(() => { widget.data.subscribe("jira.assigned", () => assert.fail()); });
+        widget.initialize(() => { widget.data.subscribe("public.readings", () => assert.fail()); });
         widget.on("ready", () => assert.fail("stale acceptance"));
         load();
         await f.advance(20);
@@ -364,27 +419,27 @@ test("live shell checks the activation gate even if a child bypasses its SDK", a
     f.api.dispose();
 });
 
-test("coalesced one-shot reads cover native transit and both Jira phases", async () => {
+test("coalesced one-shot reads cover native transit and a slow public feed", async () => {
     let polls = 0, finish;
     const f = fixture([plan()], ({request}) => {
         if (!request) return ok(null);
         if (++polls === 1) return new Promise(resolve => finish = resolve);
-        if (polls <= 125) return ok({retry_after_ms: 500});
-        return ok({version: 4, data: {issues: []}, stale: false, retry_after_ms: 300000});
+        if (polls <= 45) return ok({retry_after_ms: 500});
+        return ok({version: 4, data: {readings: []}, stale: false, retry_after_ms: 300000});
     });
     const {widget, load} = f.child();
     load();
     await f.advance(16);
-    const result = Promise.all([widget.mcp.call("jira.assigned"), widget.data.read("jira.assigned")]);
+    const result = Promise.all([widget.http.get("public.readings"), widget.data.read("public.readings")]);
     await f.advance(19500);
     assert.equal(polls, 1);
     finish(ok({retry_after_ms: 500}));
-    await f.advance(62500);
+    await f.advance(22500);
     const [first, second] = await result;
     assert.equal(first.version, 4);
     assert.equal(first, second);
     await f.advance(10000);
-    assert.equal(polls, 126);
+    assert.equal(polls, 46);
     f.api.dispose();
     assert.equal(f.tasks.size, 0);
 });

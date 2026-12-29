@@ -30,7 +30,7 @@ const SCHEMA: &str = "
     CREATE TABLE documents (id TEXT PRIMARY KEY, payload TEXT NOT NULL, checksum TEXT NOT NULL) STRICT;
     CREATE TABLE receipts (request TEXT PRIMARY KEY, id TEXT NOT NULL,
         payload TEXT NOT NULL, checksum TEXT NOT NULL) STRICT;
-    PRAGMA user_version=1;
+    PRAGMA user_version=2;
 ";
 
 type Identity = (u64, u64);
@@ -244,7 +244,7 @@ impl WidgetStore {
         let journal: String = db
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
             .safe()?;
-        if (application, schema) != (APPLICATION, 1) || journal != "delete" {
+        if application != APPLICATION || !matches!(schema, 1 | 2) || journal != "delete" {
             return Err(UNAVAILABLE.into());
         }
         let owner: String = db
@@ -256,6 +256,10 @@ impl WidgetStore {
             return Err(UNAVAILABLE.into());
         }
         db.pragma_update(None, "max_page_count", 65536).safe()?;
-        Ok(Some(Self { db, location }))
+        let mut store = Self { db, location };
+        if schema == 1 {
+            store.transaction(true, super::migrate)?;
+        }
+        Ok(Some(store))
     }
 }

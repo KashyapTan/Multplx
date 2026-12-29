@@ -1,17 +1,14 @@
 use super::{Cell, Dispatch, Failure, MAX_JSON, Refresh};
 use crate::library;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Read;
 use url::Url;
 
-const SCOREBOARD: &str =
-    "https://cdn.nba.com/static/json/liveData/scoreboard/todaysScoreboard_00.json";
 const BAD_URL: &str = "Use a short public HTTPS JSON URL with a DNS name, plain path and static query. Omit credentials, ports and private data.";
 const UNAVAILABLE: &str = "The public JSON feed is unavailable or returned unsupported data.";
 const DENIED: &str =
     "The public feed denied this request. Check the source before reopening the widget.";
-const SCORES: &str = "The NBA scoreboard is unavailable or returned unsupported data.";
 
 pub(crate) fn validate_source(input: &str) -> Result<(), String> {
     if input.len() > 256
@@ -109,12 +106,11 @@ fn public_part(part: &str) -> bool {
 }
 
 pub(super) fn fetch(
-    source: Option<&str>,
+    endpoint: &str,
     cancelled: &dyn Fn() -> bool,
     dispatch: &Cell<Dispatch>,
 ) -> Refresh {
-    let endpoint = source.unwrap_or(SCOREBOARD);
-    if source.is_some() && validate_source(endpoint).is_err() {
+    if validate_source(endpoint).is_err() {
         return Err(Failure::stop(BAD_URL));
     }
     let request = library::mcp::widget_agent()
@@ -126,11 +122,11 @@ pub(super) fn fetch(
     }
     dispatch.set(Dispatch::Submitted);
     let response = request.call().map_err(|_| Failure::retry(UNAVAILABLE))?;
-    decode(response, source.is_none())
+    decode(response)
 }
 
-fn decode(mut response: ureq::http::Response<ureq::Body>, nba: bool) -> Refresh {
-    let error = Failure::retry(if nba { SCORES } else { UNAVAILABLE });
+fn decode(mut response: ureq::http::Response<ureq::Body>) -> Refresh {
+    let error = Failure::retry(UNAVAILABLE);
     match response.status().as_u16() {
         200 => {}
         429 | 503 => {
@@ -158,21 +154,18 @@ fn decode(mut response: ureq::http::Response<ureq::Body>, nba: bool) -> Refresh 
     {
         return Err(error);
     }
-    let limit = if nba { 512 * 1024 } else { MAX_JSON };
     let mut bytes = Vec::new();
     response
         .body_mut()
         .as_reader()
-        .take(limit as u64 + 1)
+        .take(MAX_JSON as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| error)?;
-    if bytes.len() > limit {
+    if bytes.len() > MAX_JSON {
         return Err(error);
     }
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| error)?;
-    if nba {
-        scoreboard(&body["scoreboard"]).ok_or(error)
-    } else if (body.is_object() || body.is_array())
+    if (body.is_object() || body.is_array())
         && bounded(&body, 0, &mut 8192)
         && !library::skills::sensitive_arguments(&body)
     {
@@ -192,60 +185,6 @@ fn bounded(value: &Value, depth: usize, nodes: &mut usize) -> bool {
         Value::Array(array) => array.iter().all(|v| bounded(v, depth + 1, nodes)),
         _ => true,
     }
-}
-
-fn team(value: &Value) -> Option<Value> {
-    let tricode = value["teamTricode"].as_str()?;
-    if tricode.len() != 3 || !tricode.bytes().all(|b| b.is_ascii_uppercase()) {
-        return None;
-    }
-    let score = value["score"].as_u64().filter(|s| *s < 1000)?;
-    Some(json!({"team":tricode,"score":score}))
-}
-
-fn scoreboard(value: &Value) -> Option<(Value, u64)> {
-    let date = value["gameDate"].as_str()?;
-    let games = value["games"].as_array()?;
-    if date.len() != 10
-        || !date.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        })
-        || games.len() > 32
-    {
-        return None;
-    }
-    let mut rows = Vec::with_capacity(games.len());
-    let mut live = false;
-    for game in games {
-        let id = game["gameId"].as_str()?;
-        let status = game["gameStatusText"].as_str()?.trim();
-        let clock = game["gameClock"].as_str()?;
-        if !(1..=16).contains(&id.len())
-            || !id.bytes().all(|b| b.is_ascii_digit())
-            || !(1..=64).contains(&status.len())
-            || !status
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" .:-/()".contains(&b))
-            || clock.len() > 32
-            || !clock
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.')
-        {
-            return None;
-        }
-        let period = game["period"].as_u64().filter(|p| *p < 100)?;
-        let home = team(&game["homeTeam"])?;
-        let away = team(&game["awayTeam"])?;
-        live |= game["gameStatus"] == 2;
-        rows.push(
-            json!({"id":id,"status":status,"clock":clock,"period":period,"home":home,"away":away}),
-        );
-    }
-    Some((
-        json!({"date":date,"games":rows}),
-        if live { 30 } else { 300 },
-    ))
 }
 
 #[cfg(test)]

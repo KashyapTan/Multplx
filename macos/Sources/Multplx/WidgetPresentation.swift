@@ -100,6 +100,27 @@ extension Workspace {
               providerReviewTarget == nil, sheet?.isNativeSheet != true, widgetItem(at: route) != nil else { return nil }
         return route
     }
+
+    func selectWidgetPlacement(_ placement: WidgetPlacement, for item: WidgetExtensionItem, open: OpenWindowAction) {
+        let registry = widgets.extensions
+        guard let destination = widgetDestination(item, on: placement),
+              let binding = registry.binding, registry.catalogLoaded, !registry.busy.contains(item.id),
+              registry.items.contains(item) else { return }
+        let source = sheet?.id
+        Task { [self] in
+            guard registry.binding == binding, registry.catalogLoaded, !registry.busy.contains(item.id),
+                  registry.items.contains(item), sheet?.id == source,
+                  widgetDestination(item, on: placement) == destination else { return }
+            await widgets.presentation.select(destination, item: item, perform: { placements in
+                await registry.perform(.place(placements), on: item)
+            }, current: {
+                guard registry.binding == binding, registry.catalogLoaded, sheet?.id == source,
+                      !filePreviews.isPresented, !findingAgent,
+                      providerReviewTarget == nil else { return nil }
+                return widgetItem(at: destination)
+            }, openWindow: { open(id: WidgetWindow.sceneID, value: $0) })
+        }
+    }
 }
 
 struct WidgetPlacementMenu: View {
@@ -123,26 +144,7 @@ struct WidgetPlacementMenu: View {
     private func option(_ placement: WidgetPlacement) -> AstraMenuItem {
         AstraMenuItem(placement.label, selected: placement.opensImmediately ? nil : item.mounted(on: placement.rawValue),
                       id: "widget-location-" + placement.rawValue) {
-            select(placement)
-        }
-    }
-
-    private func select(_ placement: WidgetPlacement) {
-        let registry = workspace.widgets.extensions
-        guard let destination = workspace.widgetDestination(item, on: placement),
-              let binding = registry.binding, registry.catalogLoaded, registry.items.contains(item) else { return }
-        let source = workspace.sheet?.id
-        Task {
-            guard registry.binding == binding, registry.catalogLoaded, registry.items.contains(item),
-                  workspace.sheet?.id == source, workspace.widgetDestination(item, on: placement) == destination else { return }
-            await workspace.widgets.presentation.select(destination, item: item, perform: { placements in
-                await registry.perform(.place(placements), on: item)
-            }, current: {
-                guard registry.binding == binding, registry.catalogLoaded, workspace.sheet?.id == source,
-                      !workspace.filePreviews.isPresented, !workspace.findingAgent,
-                      workspace.providerReviewTarget == nil else { return nil }
-                return workspace.widgetItem(at: destination)
-            }, openWindow: { open(id: WidgetWindow.sceneID, value: $0) })
+            workspace.selectWidgetPlacement(placement, for: item, open: open)
         }
     }
 }

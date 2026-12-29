@@ -151,18 +151,26 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         if (preview || !initialized) && rpc.method != "storage.read" { throw NativeHostError.stale }
         let conflicts = storage.conflicts
         switch rpc.method {
-        case "storage.read", "data.read":
+        case "data.read":
+            let read = registry.data.begin(rpc.args_json, for: item)
+            do {
+                let result = try await call(rpc.method, arguments: rpc.args_json)
+                registry.data.finish(read, with: result)
+                return result
+            } catch {
+                if current && !Task.isCancelled { registry.data.finish(read, with: nil) }
+                throw error
+            }
+        case "storage.read":
             // An undeclared read is a definitive refusal. Use the code
             // being checked, which can differ from the active release.
-            if rpc.method == "storage.read" {
-                let release = preview ? item.candidate : item.active
-                guard release?.manifest.permissions.contains("storage") == true else {
-                    throw WidgetExtensionFailure(message: "Storage access was not declared.")
-                }
+            let release = preview ? item.candidate : item.active
+            guard release?.manifest.permissions.contains("storage") == true else {
+                throw WidgetExtensionFailure(message: "Storage access was not declared.")
             }
             do {
                 let result = try await call(rpc.method, arguments: rpc.args_json)
-                if !preview && rpc.method == "storage.read" { storage.confirm(result, since: conflicts) }
+                if !preview { storage.confirm(result, since: conflicts) }
                 return result
             } catch {
                 if !initializedOnce { startupInterrupted = true }

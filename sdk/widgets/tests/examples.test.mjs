@@ -121,67 +121,97 @@ test("incompatible saved sketches fail preview and write conflicts keep a visibl
     edit.api.dispose();
 });
 
-function scores(snapshots) {
-    const f = fixture([plan()], ({request}) => {
+function readings(snapshots, preview = false) {
+    const {manifest} = JSON.parse(readFileSync(new URL("../dist/readings.json", import.meta.url)));
+    assert.deepEqual(manifest.permissions, ["public.readings"]);
+    assert.deepEqual(manifest.sources, [{name: "public.readings", url: "https://data.example.org/readings.json"}]);
+    const f = fixture([plan("a", preview)], ({request}) => {
         if (!request) return {ok: true, value: null};
-        assert.deepEqual(JSON.parse(request.args_json), {name: "nba.liveScores"});
-        return {ok: true, value: {retry_after_ms: 500, ...snapshots.shift()}};
+        assert.deepEqual(JSON.parse(request.args_json), {name: "public.readings"});
+        const next = snapshots.shift();
+        if (next instanceof Error) return {ok: false, error: next.message};
+        return {ok: true, value: {retry_after_ms: 500, ...next}};
     });
     const board = new Element(), stamp = new Element(), count = new Element();
     const child = f.child(0, {createElement: () => new Element(),
         querySelector: key => ({"#stamp": stamp, "#count": count, main: board})[key]});
-    child.run(example("scores"));
+    child.run(example("readings"));
     child.load();
     return {...f, board, stamp, count};
 }
 
-test("scores reuse cards and distinguish the schedule day, stale scores and unavailable data", async () => {
-    // Midnight in UTC has already crossed into a different calendar year from the schedule.
+test("readings reuse cards and distinguish the source date, stale readings and unavailable data", async () => {
+    // Midnight in UTC has already crossed into a different calendar year from the source.
     const asOf = Date.UTC(2027, 0, 1, 3, 30);
-    const game = score => ({id: "001", status: "Q4", period: 4, clock: "PT1M",
-        home: {team: "BOS", score: 98}, away: {team: "NYK", score}});
-    const f = scores([
-        {version: 1, asOf, stale: false, data: {date: "2026-12-31", games: [game(96)]}},
-        {version: 2, asOf, stale: false, data: {date: "2026-12-31", games: [game(97)]}},
-        {version: 2, asOf, stale: true, error: "Offline", data: {date: "2026-12-31", games: [game(97)]}},
-        {version: 0, asOf: null, stale: true, data: null, error: "Scores unavailable"}
+    const item = value => ({label: "North wing", value, unit: "visitors"});
+    const f = readings([
+        {version: 1, asOf, stale: false, data: {date: "2026-12-31", readings: [item(96)]}},
+        {version: 2, asOf, stale: false, data: {date: "2026-12-31", readings: [item(97)]}},
+        {version: 2, asOf, stale: true, error: "Offline", data: {date: "2026-12-31", readings: [item(97)]}},
+        {version: 0, asOf: null, stale: true, data: null, error: "Request unavailable"}
     ]);
     const {board, stamp} = f;
     await f.advance(16);
     const card = board.children[0];
-    const field = card.children[0].children[1];
+    const field = card.children[1];
     assert.equal(field.textContent, "96");
-    assert.equal(f.count.textContent, "1 game");
-    assert.equal(stamp.textContent, "Schedule · 2026-12-31");
+    assert.equal(f.count.textContent, "1 item");
+    assert.equal(stamp.textContent, "Readings · 2026-12-31");
     await f.advance(500);
     assert.equal(field.textContent, "97");
     assert.equal(board.children.length, 1);
     await f.advance(500);
-    assert.equal(stamp.textContent, "Cached · Schedule · 2026-12-31");
+    assert.equal(stamp.textContent, "Cached · Readings · 2026-12-31");
     assert.equal(board.dataset.stale, "true");
     await f.advance(500);
     assert.equal(card.removed, true);
-    assert.equal(stamp.textContent, "Scores unavailable");
+    assert.equal(stamp.textContent, "No data");
     assert.equal(f.count.textContent, "");
     f.api.dispose();
     assert.equal(f.tasks.size, 0);
 });
 
-test("empty schedules retain their source date and stale state, invalid dates stay unknown", async () => {
+test("readings recover in the same widget after the host denies a request", async () => {
+    const f = readings([
+        new Error("Internal details"),
+        {retry_after_ms: 500},
+        {version: 1, stale: false, data: {date: "2026-12-29", readings: []}},
+        {version: 2, stale: false, data: {date: "2026-12-29", readings: [
+            {label: "Quiet room", value: 0, unit: "visitors"}
+        ]}}
+    ]);
+    await f.advance(16);
+    assert.equal(f.stamp.textContent, "No data");
+    assert.equal(f.board.children.length, 0);
+    await f.advance(30000);
+    assert.equal(f.stamp.textContent, "No data");
+    await f.advance(500);
+    assert.equal(f.stamp.textContent, "No readings · 2026-12-29");
+    await f.advance(500);
+    assert.equal(f.count.textContent, "1 item");
+    assert.equal(f.board.children.length, 1);
+    assert.equal(f.board.children[0].children[1].textContent, "0");
+    assert.equal(f.messages.some(m => m.type === "error"), false);
+    assert.equal(f.messages.filter(m => m.type === "ready").length, 1);
+    f.api.dispose();
+    assert.equal(f.tasks.size, 0);
+});
+
+test("empty lists retain their source date and stale state, invalid dates stay unknown", async () => {
     const empty = (date, version, stale = false) => ({version, stale, asOf: Date.UTC(2028, 2, 1),
-        data: {date, games: []}, ...(stale ? {error: "Offline"} : {})});
-    const f = scores([empty("2028-02-29", 1), empty("2028-02-29", 1, true),
+        data: {date, readings: []}, ...(stale ? {error: "Offline"} : {})});
+    const f = readings([empty("2028-02-29", 1), empty("2028-02-29", 1, true),
         empty("2027-02-29", 2), empty("2028-13-20", 3, true), empty("bad date", 4)]);
     await f.advance(16);
-    assert.equal(f.stamp.textContent, "No games · 2028-02-29");
+    assert.equal(f.stamp.textContent, "No readings · 2028-02-29");
     await f.advance(500);
-    assert.equal(f.stamp.textContent, "Cached · No games · 2028-02-29");
+    assert.equal(f.stamp.textContent, "Cached · No readings · 2028-02-29");
     await f.advance(500);
-    assert.equal(f.stamp.textContent, "No games · Date unavailable");
+    assert.equal(f.stamp.textContent, "No readings · Date unavailable");
     await f.advance(500);
-    assert.equal(f.stamp.textContent, "Cached · No games · Date unavailable");
+    assert.equal(f.stamp.textContent, "Cached · No readings · Date unavailable");
     await f.advance(500);
-    assert.equal(f.stamp.textContent, "No games · Date unavailable");
+    assert.equal(f.stamp.textContent, "No readings · Date unavailable");
     f.api.dispose();
 });
 
@@ -453,18 +483,34 @@ test("legacy coordinates keep their positions and keyboard movement uses equal d
     view.api.dispose();
 });
 
-test("scores retain long team names, full game count and status beyond two rows", async () => {
-    const games = Array.from({length: 5}, (_, i) => ({id: String(i), status: "Final (2OT)",
-        period: 6, clock: "", home: {team: "Portland Trail Blazers", score: 125 + i},
-        away: {team: "Oklahoma City Thunder", score: 117}}));
-    const f = scores([{version: 1, asOf: 1704067200000, stale: false, data: {date: "2023-12-31", games}}]);
+test("readings retain long labels and exact text beyond two rows", async () => {
+    const labels = ["Main", "South", "North", "East", "Long <label> with literal markup"];
+    const data = {date: "2023-12-31", readings: labels.map((label, i) => ({label, value: i + 0.25, unit: "units"}))};
+    const f = readings([{version: 1, asOf: 1704067200000, stale: false, data}]);
     await f.advance(16);
-    assert.equal(f.count.textContent, "5 games");
+    assert.equal(f.count.textContent, "5 items");
     assert.equal(f.board.children.length, 5);
-    const [away, home, status] = f.board.children[4].children;
-    assert.equal(away.children[0].textContent, "Oklahoma City Thunder");
-    assert.equal(home.children[0].textContent, "Portland Trail Blazers");
-    assert.equal(home.children[1].textContent, "129");
-    assert.equal(status.textContent, "Final (2OT)");
+    const [label, value, unit] = f.board.children[4].children;
+    assert.equal(label.textContent, labels[4]);
+    assert.equal(value.textContent, "4.25");
+    assert.equal(unit.textContent, "units");
+    f.api.dispose();
+});
+
+test("the public feed validates external data and stays offline in preview", async () => {
+    const preview = readings([], true);
+    await preview.advance(166);
+    assert.deepEqual(preview.messages.map(m => m.type), ["ready", "heartbeat"]);
+    preview.api.dispose();
+    const valid = {label: "Meter", value: 1, unit: "units"};
+    const malformed = [false, {}, [], {readings: [null]}, {readings: [valid, {value: "1"}]},
+        {readings: [{...valid, label: " "}]}, {readings: Array(65).fill(valid)}];
+    const f = readings(malformed.map((data, i) => ({version: i + 1, stale: false, data})));
+    for (let i = 0; i < malformed.length; i++) {
+        await f.advance(i ? 500 : 16);
+        assert.equal(f.stamp.textContent, "No data");
+        assert.equal(f.board.children.length, 0);
+    }
+    assert.equal(f.messages.some(m => m.type === "error"), false);
     f.api.dispose();
 });

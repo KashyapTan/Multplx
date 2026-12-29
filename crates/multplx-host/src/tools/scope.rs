@@ -332,11 +332,11 @@ pub(crate) fn widget_task(text: &str) -> bool {
 #[test]
 fn widget_guidance_follows_product_requests_without_generic_extension_noise() {
     for task in [
-        "Build a live NBA scoreboard",
+        "Build a live scoreboard",
         "Whiteboard, please",
         "Review widget_stage",
         "A Multplx-extension",
-        "Update my Jira dashboard",
+        "Update my project dashboard",
         "Add a counter to my Home screen",
         "Keep persistent notes for my team",
         "A scratchpad on the sidebar",

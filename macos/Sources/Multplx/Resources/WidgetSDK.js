@@ -12,7 +12,6 @@
     const conflicts = new WeakSet();
     const pending = new Map();
     const feeds = new Map();
-    const sources = new Set(["nba.liveScores", "jira.assigned", "git.changes", "workspace.summary"]);
     let context, initialize, loaded = false, started = false, suspended = false, destroyed = false;
     let sequence = 0, paint, deadline, ready = false;
 
@@ -108,7 +107,11 @@
     }
 
     function source(name) {
-        if (!sources.has(name) && !isPublic(name)) throw new Error("Unknown data source");
+        // The host checks the exact declared source. An older widget may still
+        // name a retired projection, for which the host returns an unavailable snapshot.
+        if (typeof name !== "string" || !(name.startsWith("public.") ? isPublic(name)
+            : /^[a-z][a-z0-9-]{0,31}\.[a-z][a-zA-Z0-9-]{0,31}$/.test(name)))
+            throw new Error("Unknown data source");
         if (!started || suspended || destroyed) throw new Error("Widget is inactive");
         if (context.preview) throw new Error("Data unavailable in preview");
         if (!feeds.has(name) && feeds.size >= 7) throw new Error("Too many data sources");
@@ -193,9 +196,8 @@
         if (!ready) throw new Error("Call this method from multplx.on('ready', ...) after initialization");
         const feed = source(name);
         if (feed.readers.size >= 8) throw new Error("Too many data requests");
-        // Allow two 30-second MCP phases for Jira, or one 20-second HTTP
-        // fetch for other feeds, plus native transport and scheduling.
-        const deadline = name === "jira.assigned" ? 90000 : 45000;
+        // Bound the entire read including host transit and an upstream fetch.
+        const deadline = 45000;
         return new Promise((resolve, reject) => {
             const task = {resolve, reject, timer: setTimeout(() => {
                 feed.readers.delete(task);
@@ -221,10 +223,9 @@
         };
     }
 
-    function named(expected) {
+    function named(allowed) {
         return async (name, ...extra) => {
-            if (extra.length || (name !== expected && !(expected === "nba.liveScores" && isPublic(name))))
-                throw new Error("Unsupported operation");
+            if (extra.length || !allowed(name)) throw new Error("Unsupported operation");
             return read(name);
         };
     }
@@ -314,9 +315,8 @@
             write: (expected_revision, value) => request("storage.write", {expected_revision, value})
         }),
         data: Object.freeze({read, subscribe}),
-        http: Object.freeze({get: named("nba.liveScores")}),
-        mcp: Object.freeze({call: named("jira.assigned")}),
-        cli: Object.freeze({run: named("git.changes")}),
+        http: Object.freeze({get: named(isPublic)}),
+        cli: Object.freeze({run: named(name => name === "git.changes")}),
         workspace: Object.freeze({summary: () => read("workspace.summary")}),
         agent: Object.freeze({draft: text => request("agent.draft", {text})}),
         notifications: Object.freeze({propose: text => request("notifications.propose", {text})}),

@@ -937,6 +937,8 @@ impl Host {
                         let session = state
                             .session_of(&actor.conversation_id)
                             .ok_or_else(|| "Missing workspace session.".to_owned())?;
+                        // The workspace owns the source. Keep the original caller
+                        // binding for retries and derive any project from its assignment.
                         let scope =
                             tools::digest(&("widget-scope/v1", session, &chat.agent.project_id));
                         let (registry, uploads) = self.widgets.author(&self.home)?;
@@ -944,6 +946,7 @@ impl Host {
                             registry,
                             uploads,
                             scope,
+                            project_id: chat.agent.project_id.as_deref(),
                             agent: chat.tool_receipt("widget-agent/v1"),
                             turn: tools::digest(actor),
                         };

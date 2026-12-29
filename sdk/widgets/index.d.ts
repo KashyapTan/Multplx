@@ -8,7 +8,8 @@ export type Manifest = {
     name: string;
     sdkVersion: 1;
     surfaces: Surface[];
-    permissions: Permission[];
+    /** Local storage is built in. Declare each additional operation or data source used. */
+    permissions?: Permission[];
     sources?: { name: PublicSource; url: `https://${string}` }[];
 };
 
@@ -17,13 +18,8 @@ export type Lifecycle = "mount" | "suspend" | "resume" | "destroy" | "change" | 
 export type Unsubscribe = () => void;
 export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 export type Stored = { revision: number; value: JSONValue };
-export type Team = { team: string; score: number };
-export type Game = { id: string; status: string; period: number; clock: string; home: Team; away: Team };
-export type Issue = { key: string; summary: string; status: string };
 export type Projections = {
     [key: PublicSource]: JSONValue;
-    "nba.liveScores": { date: string; games: Game[] };
-    "jira.assigned": { issues: Issue[] };
     "git.changes": { staged: number; added: number; modified: number; deleted: number; other: number };
     "workspace.summary": { agents: number; pending: number; projects: number; active: number };
 };
@@ -33,6 +29,8 @@ export type Snapshot<K extends Source> = {
     stale: boolean;
     data: Projections[K] | null;
     error?: string;
+    /** Optional setup hint for an unavailable source. Check data for availability. */
+    reason?: "project" | "unavailable";
     retry_after_ms: number;
 };
 type Proposal = Promise<{ accepted: boolean }>;
@@ -56,8 +54,7 @@ export interface WidgetSDK {
         /** During live initialization this registers immediately and starts delivery after "ready". */
         subscribe<K extends Source>(name: K, callback: (snapshot: Snapshot<K>) => void): Unsubscribe;
     };
-    readonly http: { get<K extends "nba.liveScores" | PublicSource>(name: K): Promise<Snapshot<K>> };
-    readonly mcp: { call(name: "jira.assigned"): Promise<Snapshot<"jira.assigned">> };
+    readonly http: { get<K extends PublicSource>(name: K): Promise<Snapshot<K>> };
     readonly cli: { run(name: "git.changes"): Promise<Snapshot<"git.changes">> };
     readonly workspace: { summary(): Promise<Snapshot<"workspace.summary">> };
     readonly agent: { draft(text: string): Proposal };

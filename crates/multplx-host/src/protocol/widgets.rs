@@ -32,7 +32,6 @@ impl std::fmt::Debug for WidgetMountToken {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WidgetRequest {
     Catalog {},
-    JiraReview {},
     LiveReady {
         token: String,
     },
@@ -95,15 +94,13 @@ impl WidgetRequest {
             | Self::Unmount { token }
             | Self::PreviewResult { token, .. }
             | Self::Call { token, .. } => Some(token),
-            Self::Catalog {} | Self::JiraReview {} | Self::Manage { .. } | Self::Mount { .. } => {
-                None
-            }
+            Self::Catalog {} | Self::Manage { .. } | Self::Mount { .. } => None,
         }
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
         let valid = match self {
-            Self::Catalog {} | Self::JiraReview {} => true,
+            Self::Catalog {} => true,
             Self::Manage { request } => request.is_object() && request.to_string().len() <= 4096,
             Self::Mount { id, surface, .. } => id.len() <= 48 && surface.len() <= 32,
             Self::LiveReady { token }

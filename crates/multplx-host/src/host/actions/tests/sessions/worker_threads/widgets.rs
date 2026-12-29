@@ -4,7 +4,9 @@ use super::*;
 
 fn request_args(operation: &str, arguments: Value) -> Value {
     let action = match operation {
-        "widget_stage" | "widget_edit" | "widget_chunk" | "widget_approve" => "invoke",
+        "widget_stage" | "widget_edit" | "widget_chunk" | "widget_approve" | "widget_call" => {
+            "invoke"
+        }
         _ => "inspect",
     };
     let input = json!({"action":action,"operation":operation,"arguments":arguments});
@@ -215,10 +217,10 @@ fn direct_thread_chunk_isolation_utf8_reads_and_nested_author() {
     assert!(widget(&mut host, &child, "split", "widget_read", query).is_err());
     let mut nested = example();
     nested["manifest"]["id"] = json!("lineup");
-    nested["manifest"]["permissions"] = json!(["storage", "nba.liveScores"]);
+    nested["manifest"]["permissions"] = json!(["agent.draft", "workspace.summary"]);
     assert_eq!(
         widget(&mut host, &child, "nested", "widget_stage", nested).unwrap()["state"],
-        "pending"
+        "staging"
     );
     assert!(
         host.call(
@@ -241,10 +243,59 @@ fn direct_thread_chunk_isolation_utf8_reads_and_nested_author() {
     );
 }
 
+// Simulate successful renderer callbacks through the real native protocol.
+// Neither a native token nor a document is part of the authoring API.
+fn native(host: &mut Host, body: Value) -> Value {
+    let command = Command::Settings {
+        target: current(host),
+        action: crate::protocol::SettingsAction::Widgets {
+            request: Box::new(serde_json::from_value(body).unwrap()),
+            viewer: None,
+        },
+    };
+    let Reply::Settings { value, .. } = apply(host, &request("native-widget", command)) else {
+        panic!("expected widget settings")
+    };
+    assert_eq!(value["ok"], true, "{}", value["error"]);
+    value["value"].clone()
+}
+
+fn activate(host: &mut Host, item: &Value) -> Value {
+    assert_eq!(item["state"], "staging");
+    let mount = |item: &Value, preview: bool| {
+        json!({"action":"mount", "preview":preview,
+        "id":item["id"],"revision":item["revision"],"surface":"widget"})
+    };
+    let preview = native(host, mount(item, true));
+    let active = native(
+        host,
+        json!({"action":"preview_result","token":preview["token"],"ok":true}),
+    );
+    let live = native(host, mount(&active, false));
+    native(host, json!({"action":"live_ready","token":live["token"]}));
+    live["token"].clone()
+}
+
 #[test]
-fn private_widget_stays_in_its_session_and_side_chat_stays_read_only() {
-    let (_tmp, mut host, main) = fixture();
-    widget(&mut host, &main, "create", "widget_stage", example()).unwrap();
+fn sessions_share_widget_source_only_and_side_chat_stays_read_only() {
+    let (_tmp, mut host, main) = fixture_with_message("A private prompt");
+    let mut code = example();
+    code["manifest"]["permissions"] = json!(["workspace.summary"]);
+    code["source"] = json!("const label = 'Tally'");
+    let initial = widget(&mut host, &main, "create", "widget_stage", code.clone()).unwrap();
+    let token = activate(&mut host, &initial);
+    native(
+        &mut host,
+        json!({"action":"call","method":"storage.write","token":token,
+        "args_json":json!({"expected_revision":0,"value":"Saved document"}).to_string()}),
+    );
+    // The next session must be able to inspect the old code and replace
+    // its retired source through the normal authoring tools.
+    host.widgets
+        .author(&host.home)
+        .unwrap()
+        .0
+        .retire_source_fixture("tally", "legacy.metrics");
     apply(
         &mut host,
         &request(
@@ -264,38 +315,86 @@ fn private_widget_stays_in_its_session_and_side_chat_stays_read_only() {
     let other = current(&host);
     apply(&mut host, &send("new", &other, "Show my widgets"));
     let other = start(&mut host, other);
+    let catalog = widget(&mut host, &other, "list", "widget_list", json!({})).unwrap();
+    assert_eq!(catalog["items"][0]["id"], "tally");
+    let live = status(&mut host, &other);
+    assert_eq!(live["active"]["version"], 1);
     assert_eq!(
-        widget(&mut host, &other, "list", "widget_list", json!({})).unwrap()["items"],
-        json!([])
+        live["active"]["manifest"]["permissions"],
+        json!(["legacy.metrics", "storage"])
+    );
+    assert_eq!(live["provisional"], false);
+    assert!(live.get("shared").is_none());
+    let source = widget(
+        &mut host,
+        &other,
+        "read",
+        "widget_read",
+        json!({"id":"tally","version":1,"field":"source"}),
+    )
+    .unwrap();
+    assert_eq!(source["text"], code["source"]);
+    let exposed = json!([catalog, live, source]).to_string();
+    assert!(!exposed.contains("Saved document") && !exposed.contains("A private prompt"));
+    assert!(!exposed.contains(token.as_str().unwrap()));
+    assert!(
+        widget(
+            &mut host,
+            &other,
+            "document",
+            "widget_read",
+            json!({"id":"tally","version":1,"field":"storage"})
+        )
+        .is_err()
     );
     assert!(
         widget(
             &mut host,
             &other,
+            "call",
+            "widget_call",
+            json!({"method":"storage.read","token":token})
+        )
+        .is_err()
+    );
+
+    // A reused ID belongs to this session's own request namespace.
+    assert!(widget(&mut host, &other, "duplicate", "widget_stage", code.clone()).is_err());
+    code["expected_revision"] = live["revision"].clone();
+    code["source"] = json!("const label = 'Total'");
+    code["html"] = json!("<p>Total</p>");
+    let updated = widget(&mut host, &other, "replace", "widget_stage", code).unwrap();
+    let next = activate(&mut host, &updated);
+    let repaired = status(&mut host, &main);
+    assert_eq!(repaired["active"]["version"], 2);
+    assert_eq!(
+        repaired["active"]["manifest"]["permissions"],
+        json!(["workspace.summary", "storage"])
+    );
+    let saved = native(
+        &mut host,
+        json!({"action":"call","method":"storage.read","token":next,"args_json":"{}"}),
+    );
+    let document: Value = serde_json::from_str(saved["result_json"].as_str().unwrap()).unwrap();
+    assert_eq!(document["value"], "Saved document");
+
+    let (_dir, mut unrelated, root) = fixture();
+    let external = widget(&mut unrelated, &root, "list", "widget_list", json!({})).unwrap();
+    assert_eq!(external["items"], json!([]));
+    assert!(
+        widget(
+            &mut unrelated,
+            &root,
             "read",
             "widget_read",
             json!({"id":"tally","version":1})
         )
         .is_err()
     );
-    assert!(
-        widget(
-            &mut host,
-            &other,
-            "status",
-            "widget_status",
-            json!({"id":"tally"})
-        )
-        .is_err()
-    );
-    let mut args = example();
-    args["expected_revision"] = status(&mut host, &main)["revision"].clone();
-    assert!(widget(&mut host, &other, "replace", "widget_stage", args).is_err());
-    assert_eq!(status(&mut host, &main)["id"], "tally");
 }
 
 #[test]
-fn assignment_roles_can_stage_without_settings_or_cross_project_access() {
+fn assignment_roles_can_stage_workspace_widgets_without_broadening_their_scope() {
     for role in ["reviewer", "coordinator", "sub-orchestrator", "implementer"] {
         let (tmp, mut host, main) = fixture();
         let mut item =
@@ -328,11 +427,70 @@ fn assignment_roles_can_stage_without_settings_or_cross_project_access() {
                 .is_err()
         );
         let items = widget(&mut host, &main, "list", "widget_list", json!({})).unwrap();
-        assert_eq!(
-            items["items"].as_array().unwrap().is_empty(),
-            role == "implementer"
-        );
+        assert_eq!(items["items"][0]["id"], "tally");
     }
+}
+
+#[test]
+fn editing_from_a_second_project_does_not_switch_the_git_source() {
+    let (tmp, mut host, main) = fixture();
+    let project = reports::project(&tmp, &mut host, "first");
+    let other = reports::project(&tmp, &mut host, "second");
+    let begin = |host: &mut Host, id: &str, project: &str| {
+        apply(host, &thread(id, &main, Some(project)));
+        let target = host.store.state().chats[&format!("thread-{id}")]
+            .agent
+            .target
+            .clone();
+        apply(
+            host,
+            &send(
+                &format!("send-{id}"),
+                &target,
+                "Update the Git summary widget",
+            ),
+        );
+        start(host, target)
+    };
+    let author = begin(&mut host, "author", &project);
+    let mut args = example();
+    args["manifest"]["permissions"] = json!(["git.changes"]);
+    args["html"] = json!("<p>Changes</p>");
+    let staged = widget(&mut host, &author, "create", "widget_stage", args).unwrap();
+    activate(&mut host, &staged);
+    settle(&mut host, &author);
+
+    let editor = begin(&mut host, "editor", &other);
+    let current = status(&mut host, &editor);
+    assert!(current.get("project_id").is_none());
+    let read = widget(
+        &mut host,
+        &editor,
+        "html",
+        "widget_read",
+        json!({"id":"tally","version":1}),
+    )
+    .unwrap();
+    assert_eq!(read["text"], "<p>Changes</p>");
+    let mut change = json!({"id":"tally","version":1,"expected_revision":current["revision"],
+        "request_id":"rename","edits":[{"field":"html","old":"Changes","new":"Files"}],"project_id":other});
+    assert!(widget(&mut host, &editor, "forged", "widget_edit", change.clone()).is_err());
+    change.as_object_mut().unwrap().remove("project_id");
+    let revised = widget(&mut host, &editor, "edit", "widget_edit", change).unwrap();
+    assert!(revised.get("project_id").is_none());
+    activate(&mut host, &revised);
+    let item = host
+        .widgets
+        .author(&host.home)
+        .unwrap()
+        .0
+        .status("tally")
+        .unwrap();
+    assert_eq!(item["project_id"], project);
+    assert_eq!(item["active"]["version"], 2);
+    let view = call(&mut host, &editor, "inspect", "mx_inspect", json!({}));
+    assert_eq!(view["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(view["projects"][0]["id"], other);
 }
 
 #[test]

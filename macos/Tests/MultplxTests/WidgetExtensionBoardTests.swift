@@ -6,14 +6,15 @@ import Testing
     private func installation(_ id: String = "tasks", name: String = "Counter", revision: UInt64 = 1,
                               enabled: Bool = true, state: String = "active", active: Bool = true,
                               placements: [String] = ["widget"], permissions: [String] = [],
-                              sources: [WidgetExtensionSource]? = nil, grants: [String] = []) -> WidgetExtensionItem {
+                              sources: [WidgetExtensionSource]? = nil, grants: [String] = [],
+                              previous: UInt64? = nil, surfaces: [String] = ["widget", "expanded", "sidebar"]) -> WidgetExtensionItem {
         let manifest = WidgetExtensionManifest(id: id, name: name, sdkVersion: 1,
-                                              surfaces: ["widget", "expanded", "sidebar"],
+                                              surfaces: surfaces,
                                               permissions: permissions, sources: sources)
         let release = WidgetExtensionRelease(version: revision, manifest: manifest)
         return WidgetExtensionItem(id: id, revision: revision, generation: 1, enabled: enabled, state: state,
                                    active: active ? release : nil, candidate: state == "active" ? nil : release,
-                                   previous: nil, error: nil, grants: grants, placements: placements,
+                                   previous: previous, error: nil, grants: grants, placements: placements,
                                    projectID: nil, shared: false)
     }
 
@@ -70,9 +71,11 @@ import Testing
             let original = installation(state: state)
             #expect(layout.board([original]).map(\.id) == [.native(.tasks), .custom("tasks")])
         }
-        #expect(installation(state: "pending").statusLabel == "Review access")
-        #expect(installation(state: "failed").statusLabel == "Update failed")
-        #expect(installation(state: "rejected").statusLabel == "Update rejected")
+        #expect(installation(state: "failed").settingsIssue == "Update failed")
+        #expect(installation(state: "failed", active: false).settingsIssue == "Failed")
+        for state in ["active", "disabled", "pending", "staging", "rejected"] {
+            #expect(installation(state: state).settingsIssue == nil)
+        }
     }
 
     @Test func oneHundredRegistrationsPageAndEnlargeWithoutChangingNativeFootprints() throws {
@@ -120,36 +123,46 @@ import Testing
         #expect(slot(nil, rect: content.offsetBy(dx: 800, dy: 0)) == nil)
     }
 
-    @Test func accessReviewRequiresEveryGrantExactSourceRevisionAndCurrentProject() {
-        let source = WidgetExtensionSource(name: "public.weather", url: "https://example.org/weather?city=denver")
-        let permissions = ["git.changes", "public.weather", "storage"]
-        let item = installation(state: "pending", permissions: permissions, sources: [source])
-        let project = NativeProject(id: "checkout", name: "Demo", path: "/fixture/demo")
-        var review = WidgetAccessReview(reviewed: item)
-        review.checked = ["storage"]
-        #expect(review.approval(for: item, projects: [project]) == nil)
-        review.checked = Set(permissions)
-        #expect(review.approval(for: item, projects: [project]) == nil)
-        review.project = project
-        #expect(review.approval(for: item, projects: []) == nil)
-        #expect(review.approval(for: item, projects: [project]) == .approve(projectID: "checkout"))
-        let other = WidgetExtensionSource(name: source.name, url: "https://example.org/news")
-        let changed = installation(revision: 2, state: "pending", permissions: permissions, sources: [other])
-        #expect(review.approval(for: changed, projects: [project]) == nil)
-        for invalid in [installation(state: "pending", permissions: ["unknown"]),
-                        installation(state: "pending", permissions: [source.name]),
-                        installation(state: "pending", permissions: [source.name], sources: [source, source])] {
-            var selection = WidgetAccessReview(reviewed: invalid)
-            selection.checked = Set(invalid.candidate?.manifest.permissions ?? [])
-            #expect(selection.approval(for: invalid, projects: []) == nil)
-        }
+    @Test func locationChecksReflectPlacementIndependentlyOfPowerAndOpenActions() {
+        let locations = WidgetLocation.allCases
+        let all = installation(placements: ["widget", "chat", "inspector"], surfaces: locations.map(\.rawValue))
+        #expect(WidgetLocation.supported(by: all) == locations)
+        #expect(locations.filter { !$0.opens } == [.widget, .sidebar, .chat, .composer])
+        #expect(locations.filter(\.opens) == [.inspector, .workspace, .window])
+        #expect(locations.filter { $0.selected(in: all) == true } == [.widget, .chat])
+        #expect(locations.filter { $0.selected(in: all) == nil } == [.inspector, .workspace, .window])
+        #expect(all.onBoard(false) == .place(["chat", "inspector"]))
+        let disabled = installation(enabled: false)
+        #expect(WidgetLocation.widget.selected(in: disabled) == true)
+        #expect(!disabled.mounted(on: "widget"))
+        let hidden = installation(placements: [])
+        #expect(WidgetLocation.supported(by: hidden) == [.widget, .sidebar])
+        #expect(WidgetLocation.widget.selected(in: hidden) == false)
+        #expect(hidden.onBoard(true) == .place(["widget"]))
+        #expect(hidden.mounted(on: "expanded"))
+        #expect(WidgetLocation.supported(by: installation(active: false)).isEmpty)
+    }
+
+    @Test func retiredSourceDoesNotTurnOffAWidgetOrRequestAProject() throws {
+        let item = installation("calendar", name: "Schedule", permissions: ["retired.events"],
+                                grants: ["retired.events"])
+        let data = try JSONEncoder().encode(item)
+        let restored = try JSONDecoder().decode(WidgetExtensionItem.self, from: data)
+        #expect(restored.enabled)
+        #expect(!restored.needsProject([]))
+        #expect(restored.onBoard(false) == .place([]))
+        #expect(WidgetLocation.supported(by: restored) == [.widget, .sidebar])
+        #expect(try WidgetExtensionAction.remove.change(for: restored).id == restored.id)
+        let registry = SettingsRegistry(demo: false, widgets: [restored])
+        #expect(registry.search("Schedule").contains { $0.id == SettingsRegistry.widgetID(restored.id) })
+        #expect(registry.search("retired events").isEmpty)
     }
 
     @Test func settingsSearchIndexesNamesAcrossStatesWithoutIndexingUrlsOrGrants() {
         let source = WidgetExtensionSource(name: "public.weather", url: "https://example.org/specialfeed")
         let widgets = [
             installation(state: "pending", active: false, permissions: [source.name], sources: [source]),
-            installation("failed", name: "Score table", state: "failed", active: false),
+            installation("failed", name: "Schedule", state: "failed", active: false),
             installation("disabled", name: "Whiteboard", enabled: false)
         ]
         let registry = SettingsRegistry(demo: false, widgets: widgets)
@@ -224,49 +237,33 @@ extension WidgetExtensionBoardTests {
         #expect(single.slots.count == 34)
     }
 
-    @Test func regrantOnlyReviewsRevokedActiveCodeAndNeverBypassesPendingChanges() {
+    @Test func onlyEnabledGitWidgetsWithoutTheirProjectNeedAChoice() {
         let project = NativeProject(id: "checkout", name: "Demo", path: "/fixture/demo")
-        let source = WidgetExtensionSource(name: "public.weather", url: "https://example.org/news")
-        let permissions = ["storage", "git.changes", "public.weather"]
-        for state in ["active", "disabled", "failed", "rejected"] {
-            let item = installation(revision: 5, enabled: state != "disabled", state: state,
-                                    permissions: permissions, sources: [source])
-            #expect(item.restorableRelease == item.active)
-            var review = WidgetAccessReview(reviewed: item)
-            #expect(review.approval(for: item, projects: [project]) == nil)
-            review.checked = Set(permissions)
-            #expect(review.approval(for: item, projects: [project]) == nil)
-            review.project = project
-            #expect(review.approval(for: item, projects: [project]) == .regrant(projectID: "checkout", jiraPin: nil))
-            let replacement = installation(revision: 6, permissions: permissions, sources: [source])
-            #expect(review.approval(for: replacement, projects: [project]) == nil)
-        }
-        for state in ["pending", "staging", "unknown"] {
-            #expect(installation(state: state, permissions: permissions).restorableRelease == nil)
-        }
-        #expect(installation(permissions: permissions, sources: [source], grants: permissions).restorableRelease == nil)
-        #expect(installation(permissions: ["storage"]).restorableRelease == nil)
-        #expect(installation(state: "failed", active: false, permissions: permissions).restorableRelease == nil)
+        let sameName = NativeProject(id: "other", name: project.name, path: "/fixture/other")
+        #expect(!installation().needsProject([]))
+        #expect(!installation(enabled: false, permissions: ["git.changes"]).needsProject([project]))
+        #expect(!installation(state: "failed", active: false, permissions: ["git.changes"]).needsProject([project]))
+        var revoked = installation(permissions: ["git.changes"])
+        revoked.projectID = project.id
+        #expect(revoked.needsProject([project]))
+        var item = installation(permissions: ["git.changes"], grants: ["git.changes"])
+        #expect(item.needsProject([]))
+        #expect(item.needsProject([project]))
+        item.projectID = project.id
+        #expect(!item.needsProject([project]))
+        #expect(item.needsProject([sameName]))
+        let moved = NativeProject(id: project.id, name: project.name, path: "/fixture/moved")
+        #expect(!item.needsProject([moved]))
+        #expect(item.needsProject([moved], bindingMissing: true))
+        #expect(!installation().needsProject([moved], bindingMissing: true))
     }
 
-    @Test func jiraApprovalAndRestorationRequireTheReviewedConnection() {
-        let pin = String(repeating: "a", count: 64)
-        for state in ["pending", "active"] {
-            let item = installation(state: state, permissions: ["jira.assigned"])
-            var review = WidgetAccessReview(reviewed: item)
-            review.checked = ["jira.assigned"]
-            #expect(review.approval(for: item, projects: []) == nil)
-            review.jira = WidgetExtensionJiraReview(pin: "invalid", destination: "https://example.org",
-                                                     name: nil, identity: nil)
-            #expect(review.approval(for: item, projects: []) == nil)
-            review.jira = WidgetExtensionJiraReview(pin: pin, destination: "https://example.org",
-                                                     name: "widget-jira", identity: "sample")
-            let expected: WidgetExtensionAction = state == "pending" ? .approve(projectID: nil, jiraPin: pin)
-                                                                    : .regrant(projectID: nil, jiraPin: pin)
-            #expect(review.approval(for: item, projects: []) == expected)
-            review.clearConnector()
-            #expect(review.checked.isEmpty)
-            #expect(review.approval(for: item, projects: []) == nil)
+    @Test func recoveryRequiresAnEarlierVersionAndNoReplacementInProgress() {
+        #expect(!installation().canRollBack)
+        #expect(installation(revision: 3, previous: 2).canRollBack)
+        #expect(installation(revision: 3, state: "failed", previous: 1).canRollBack)
+        for state in ["pending", "staging"] {
+            #expect(!installation(revision: 3, state: state, previous: 2).canRollBack)
         }
     }
 }

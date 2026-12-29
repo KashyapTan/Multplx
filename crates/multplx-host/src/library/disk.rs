@@ -7,27 +7,7 @@ use rustix::io::Errno;
 use std::{
     fs::File,
     io::{Read, Write},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
 };
-
-// The writer invalidates outstanding asynchronous widget approvals as
-// soon as a catalog replacement succeeds. No reader must reopen the file
-// to do its final delivery check on the host's event loop.
-static WATCHES: Mutex<BTreeMap<PathBuf, Weak<AtomicBool>>> = Mutex::new(BTreeMap::new());
-
-pub(crate) fn watch_catalog(root: &Path) -> Arc<AtomicBool> {
-    let mut watches = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(flag) = watches.get(root).and_then(Weak::upgrade) {
-        return flag;
-    }
-    watches.retain(|_, flag| flag.strong_count() != 0);
-    let flag = Arc::new(AtomicBool::new(true));
-    watches.insert(root.to_owned(), Arc::downgrade(&flag));
-    flag
-}
 
 const FILE: &str = "tools-v1.json";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -124,14 +104,6 @@ pub(super) fn save(root: &Path, catalog: &Catalog) -> LibraryResult<()> {
     {
         let _ = unlinkat(&dir, stage.as_str(), AtFlags::empty());
         return Err(UNSAFE.into());
-    }
-    if let Some(flag) = WATCHES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(root)
-        .and_then(|flag| flag.upgrade())
-    {
-        flag.store(false, Ordering::Release);
     }
     dir.sync_all()
         .map_err(|_| "Refresh the tool library to check the last change.".into())

@@ -323,8 +323,6 @@ pub(crate) enum Request<'a> {
         query: Option<&'a str>,
         cursor: Option<&'a str>,
     },
-    // Restrict discovery before binding a widget call to its schema digest.
-    ReadOnlyList(&'a str),
     Call(&'a str, &'a Value, &'a str),
 }
 

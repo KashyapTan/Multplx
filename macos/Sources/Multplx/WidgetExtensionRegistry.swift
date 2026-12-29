@@ -4,6 +4,7 @@ import Observation
 /// Home-wide metadata only. The visible canvas owns its live documents and
 /// the preview queue keeps at most one transient candidate.
 @MainActor @Observable final class WidgetExtensionRegistry {
+    let data = WidgetExtensionData()
     private(set) var items: [WidgetExtensionItem] = []
     private var notice: String?
     var error: String? {
@@ -58,6 +59,7 @@ import Observation
 
     private func observe(_ scope: WidgetExtensionScope?, revision: UInt64, failure: String?) {
         if binding != scope {
+            data.retain([])
             storagePeers.removeAllObjects()
             loading?.cancel()
             loading = nil
@@ -144,6 +146,7 @@ import Observation
 
     private func replaceItems(_ entries: [WidgetExtensionItem]) {
         if items != entries {
+            data.retain(entries)
             items = entries
             attempted = attempted.filter { id, attempt in
                 items.contains { $0.id == id && $0.revision == attempt.revision && $0.enabled && $0.state == "staging" }
@@ -174,16 +177,17 @@ import Observation
     func canRetainWindow(_ item: WidgetExtensionItem) -> Bool {
         guard let change = changes[item.id] else { return true }
         switch change.action {
-        case .approve, .reject, .rollback, .share:
+        case .rollback:
             return item.retainsMount(of: change.item, on: "window")
-        case .regrant, .disable, .enable, .remove, .revoke, .place:
+        case .selectProject, .restore, .disable, .enable, .remove, .revoke, .place:
             return false
         }
     }
 
     @discardableResult
     func perform(_ action: WidgetExtensionAction, on item: WidgetExtensionItem) async -> Bool {
-        guard let gateway, let binding, available, items.contains(item), changes[item.id] == nil else { return false }
+        guard let gateway, let binding, available, items.contains(item), changes[item.id] == nil,
+              gateway.current(action) else { return false }
         changes[item.id] = (item, action)
         defer { if self.binding == binding { changes[item.id] = nil } }
         notice = nil
@@ -191,7 +195,7 @@ import Observation
             let change = try action.change(for: item)
             let result = try await gateway.send(.init(action: "manage", request: change),
                                                 in: binding, as: WidgetExtensionItem.self) {
-                self.items.contains(item)
+                self.items.contains(item) && gateway.current(action)
             }
             guard self.binding == binding else { return false }
             guard action == .remove ? result == nil : result?.id == item.id else { throw NativeHostError.invalidFrame }
@@ -205,28 +209,6 @@ import Observation
             await reconcile(item, receipt: nil)
             return false
         }
-    }
-
-    func jiraReview() async throws -> WidgetExtensionJiraReview {
-        struct Review: Decodable, Sendable {
-            let pin, destination, name, identity, error: String?
-            let retry_after_ms: Int?
-        }
-        guard let gateway, let binding, available else { throw NativeHostError.stale }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while ContinuousClock.now < deadline {
-            guard let review = try await gateway.send(.init(action: "jira_review"), in: binding, as: Review.self),
-                  binding == self.binding else { throw NativeHostError.stale }
-            if let failure = review.error { throw WidgetExtensionFailure(message: failure) }
-            if let delay = review.retry_after_ms {
-                try await Task.sleep(for: .milliseconds(max(100, min(2000, delay))))
-                continue
-            }
-            guard let pin = review.pin, pin.utf8.count == 64, pin.allSatisfy(\.isHexDigit),
-                  let destination = review.destination, !destination.isEmpty else { throw NativeHostError.invalidFrame }
-            return WidgetExtensionJiraReview(pin: pin, destination: destination, name: review.name, identity: review.identity)
-        }
-        throw WidgetExtensionFailure(message: "Couldn’t verify the Jira connector in time. Try again.")
     }
 
     func workspaceVisible(_ value: Bool) {

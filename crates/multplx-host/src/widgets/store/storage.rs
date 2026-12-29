@@ -54,19 +54,7 @@ impl WidgetStore {
         permission: &str,
     ) -> Result<()> {
         self.transaction(false, |db| {
-            entry(db, id, None)?.authorize(version, generation, permission)
-        })
-    }
-    pub(crate) fn jira_binding(
-        &mut self,
-        id: &str,
-        version: u64,
-        generation: u64,
-    ) -> Result<String> {
-        self.transaction(false, |db| {
-            let e = entry(db, id, None)?;
-            e.authorize(version, generation, "jira.assigned")?;
-            e.jira.ok_or_else(|| DENIED.into())
+            entry(db, id)?.authorize(version, generation, permission)
         })
     }
     pub(crate) fn preview_storage(
@@ -76,7 +64,7 @@ impl WidgetStore {
         revision: u64,
     ) -> Result<Value> {
         self.transaction(false, |db| {
-            let item = entry(db, id, None)?.item;
+            let item = entry(db, id)?.item;
             if !item.enabled
                 || item.state != State::Staging
                 || item.revision != revision
@@ -109,7 +97,7 @@ impl WidgetStore {
             _ => return Err(INVALID.into()),
         };
         self.transaction(change.is_some(), |db| {
-            let e = entry(db, id, None)?;
+            let e = entry(db, id)?;
             e.authorize(version, generation, "storage")?;
             if e.starting() && change.is_some() {
                 return Err(DENIED.into());

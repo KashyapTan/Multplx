@@ -10,7 +10,7 @@ const stage = examples.find(s => s.operation === "widget_stage");
 const {html, manifest} = stage.arguments;
 const script = html.split("<script>")[1].split("</script>")[0];
 
-function counter({preview = false, saved = {revision: 0, value: null}, respond = () => {}} = {}) {
+function counter({preview = false, surface = "widget", saved = {revision: 0, value: null}, respond = () => {}} = {}) {
     let click;
     const button = {disabled: true, addEventListener: (event, fn) => {
         assert.equal(event, "click");
@@ -18,7 +18,9 @@ function counter({preview = false, saved = {revision: 0, value: null}, respond =
     }};
     const status = {};
     const writes = [];
-    const f = fixture([plan("counter", preview)], ({request}) => {
+    const item = plan("counter", preview);
+    item.context.surface = surface;
+    const f = fixture([item], ({request}) => {
         if (!request) return {ok: true, value: null};
         const override = respond(request);
         if (override) return override;
@@ -40,7 +42,7 @@ function counter({preview = false, saved = {revision: 0, value: null}, respond =
 test("signed counter example stays read-only until ready and restores its saved count", async () => {
     assert.ok(Buffer.byteLength(guide) <= 8192);
     assert.ok(Buffer.byteLength(JSON.stringify(stage)) <= 32768);
-    assert.deepEqual(manifest.permissions, ["storage"]);
+    assert.deepEqual(manifest.permissions, []);
     const edit = examples.find(s => s.edits).edits[0];
     assert.equal(html.split(edit.old).length, 2);
     const f = counter();
@@ -64,6 +66,22 @@ test("signed counter example stays read-only until ready and restores its saved 
     assert.equal(preview.click(), undefined);
     assert.deepEqual(preview.writes, []);
     preview.api.dispose();
+});
+
+test("the signed example uses a single saved document across every advertised surface", async () => {
+    const surfaces = ["widget", "expanded", "sidebar", "chat", "composer", "inspector", "workspace", "window"];
+    assert.deepEqual([...manifest.surfaces].sort(), [...surfaces].sort());
+    const saved = {revision: 0, value: null};
+    for (const [count, surface] of surfaces.entries()) {
+        const f = counter({saved, surface});
+        await f.advance(16);
+        assert.equal(f.button.textContent, "Add one · " + count);
+        await f.click();
+        assert.deepEqual(f.writes, [{expected_revision: count, value: count + 1}]);
+        f.api.dispose();
+        assert.equal(f.tasks.size, 0);
+    }
+    assert.deepEqual(saved, {revision: 8, value: 8});
 });
 
 test("signed counter rereads concurrent edits and rejects incompatible saved data", async () => {

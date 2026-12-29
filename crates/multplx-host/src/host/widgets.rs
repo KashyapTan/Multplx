@@ -1,7 +1,11 @@
 //! Native render leases live only on this connection. SQLite owns catalog
 //! revisions, active generations and documents independently of chat receipts.
 use super::*;
-use crate::widgets::{author::Uploads, broker::Broker, store::WidgetStore};
+use crate::widgets::{
+    author::Uploads,
+    broker::{self, Broker},
+    store::{WidgetStore, unsupported_source},
+};
 use multplx_domain::project_registry::ProjectBinding;
 use serde_json::{Value, json};
 use std::{
@@ -50,6 +54,7 @@ struct Mount {
     window: bool,
     project: Option<ProjectBinding>,
     sources: BTreeMap<String, String>,
+    unsupported: Vec<String>,
     live: Arc<AtomicBool>,
     created: Instant,
     last_used: Instant,
@@ -259,10 +264,6 @@ impl Runtime {
                 }
                 result
             }
-            WidgetRequest::JiraReview {} => Ok(self
-                .broker
-                .get_or_insert_with(|| Broker::new(home))
-                .jira_review()),
             WidgetRequest::LiveReady { token } => {
                 let mount = self
                     .mounts
@@ -280,43 +281,19 @@ impl Runtime {
                 Ok(Value::Null)
             }
             WidgetRequest::Manage { request } => {
-                // activate, fail and runtime_error require an issued lease.
-                if !matches!(
-                    request["op"].as_str(),
-                    Some(
-                        "approve"
-                            | "reject"
-                            | "disable"
-                            | "enable"
-                            | "remove"
-                            | "revoke"
-                            | "place"
-                            | "rollback"
-                            | "share"
-                    )
-                ) {
-                    return Err(DENIED.into());
-                }
-                if let Some(id) = request["project_id"].as_str() {
-                    project(state, id)?;
-                }
-                let mut change = request.clone();
-                if change.get("_jira_binding").is_some() {
-                    return Err(DENIED.into());
-                }
-                if change["op"] == "approve" && contains(&change["grants"], "jira.assigned") {
-                    let pin = change
-                        .as_object_mut()
-                        .and_then(|m| m.remove("jira_pin"))
-                        .ok_or(DENIED)?;
-                    if !self.broker.as_mut().is_some_and(|broker| {
-                        pin.as_str().is_some_and(|pin| broker.accepts_jira_pin(pin))
-                    }) {
-                        return Err("Review the Jira connection again.".into());
+                // Installation and failure decisions require an issued lease.
+                match request["op"].as_str() {
+                    Some("select_project") => {
+                        project(state, request["project_id"].as_str().ok_or(DENIED)?)
+                            .ok_or("Choose a registered project.")?;
                     }
-                    change["_jira_binding"] = pin;
+                    Some(
+                        "disable" | "enable" | "remove" | "revoke" | "restore" | "place"
+                        | "rollback",
+                    ) => {}
+                    _ => return Err(DENIED.into()),
                 }
-                self.manage(home, change)
+                self.manage(home, request.clone())
             }
             WidgetRequest::Mount {
                 id,
@@ -375,7 +352,7 @@ impl Runtime {
                 m.admit()?;
                 let args: Value = serde_json::from_str(args_json).map_err(|_| INVALID)?;
                 let store = self.store.as_mut().ok_or(EXPIRED)?;
-                let result = call(state, m, store, &mut self.broker, home, method, args)?;
+                let result = call(state, m, store, &mut self.broker, method, args)?;
                 let encoded = result.to_string();
                 if encoded.len() > 128 * 1024 {
                     return Err("Widget result too large.".into());
@@ -432,21 +409,22 @@ impl Runtime {
             return Err("Widget code unavailable.".into());
         }
         let grants = if preview {
-            if contains(&manifest["permissions"], "storage") {
-                json!(["storage"])
-            } else {
-                json!([])
-            }
+            // Every release has a private document. Preview can only read it.
+            json!(["storage"])
         } else {
             item["grants"].clone()
         };
+        // A missing checkout leaves only Git disconnected. Never substitute
+        // the current conversation's project or another available checkout.
         let project = if contains(&grants, "git.changes") {
-            Some(project(state, item["project_id"].as_str().ok_or(DENIED)?)?)
+            item["project_id"]
+                .as_str()
+                .and_then(|id| project(state, id))
         } else {
             None
         };
-        // Never accept a URL from frame arguments. Retain only previously
-        // reviewed named sources from this exact immutable release.
+        // Only validated, named sources from the exact immutable release
+        // may supply a URL. Frame arguments can never change it.
         let mut sources = BTreeMap::new();
         if let Some(entries) = manifest["sources"].as_array() {
             for source in entries {
@@ -459,6 +437,16 @@ impl Runtime {
                 }
             }
         }
+        // An older release may reference an unavailable source. Preserve the
+        // name only to distinguish that case from undeclared frame input.
+        let unsupported = manifest["permissions"]
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|name| unsupported_source(name))
+            .map(str::to_owned)
+            .collect();
         let mut bytes = [0u8; 16];
         std::fs::File::open("/dev/urandom")
             .and_then(|mut file| file.read_exact(&mut bytes))
@@ -478,6 +466,7 @@ impl Runtime {
                 preview,
                 project,
                 sources,
+                unsupported,
                 surface: surface.into(),
                 window: contains(&manifest["surfaces"], "window"),
                 live: Arc::new(AtomicBool::new(true)),
@@ -505,13 +494,12 @@ fn contains(list: &Value, value: &str) -> bool {
         .is_some_and(|items| items.iter().any(|item| item == value))
 }
 
-fn project(state: &State, id: &str) -> Result<ProjectBinding, String> {
+fn project(state: &State, id: &str) -> Option<ProjectBinding> {
     state
         .projects
         .bindings()
         .into_iter()
         .find(|p| p.checkout_id == id)
-        .ok_or_else(|| "Choose a registered project.".into())
 }
 
 fn summary(state: &State) -> Value {
@@ -538,7 +526,6 @@ fn call(
     mount: &Mount,
     store: &mut WidgetStore,
     broker: &mut Option<Broker>,
-    home: &Path,
     method: &str,
     args: Value,
 ) -> ResultValue {
@@ -560,32 +547,28 @@ fn call(
         "data.read" if fields == 1 => {
             let name = args["name"].as_str().ok_or(INVALID)?;
             let source_url = mount.sources.get(name).map(String::as_str);
-            if source_url.is_none()
-                && !matches!(
-                    name,
-                    "nba.liveScores" | "workspace.summary" | "jira.assigned" | "git.changes"
-                )
-            {
+            if source_url.is_none() && !matches!(name, "workspace.summary" | "git.changes") {
+                if mount.unsupported.iter().any(|source| source == name) {
+                    return Ok(broker::unknown_source());
+                }
                 return Err(DENIED.into());
-            }
-            if name == "jira.assigned" {
-                let pin = store.jira_binding(id, version, generation)?;
-                return Ok(broker
-                    .get_or_insert_with(|| Broker::new(home))
-                    .read_jira(&pin, &mount.live));
             }
             store.authorize(id, version, generation, name)?;
             let binding = if name == "git.changes" {
-                let bound = mount.project.as_ref().ok_or(DENIED)?;
-                if &project(state, &bound.checkout_id)? != bound {
-                    return Err(DENIED.into());
+                // Eligibility alone never supplies a checkout. A missing or
+                // replaced registration yields a data-free setup hint.
+                let Some(bound) = mount.project.as_ref() else {
+                    return Ok(broker::missing_project());
+                };
+                if project(state, &bound.checkout_id).as_ref() != Some(bound) {
+                    return Ok(broker::missing_project());
                 }
                 Some(bound)
             } else {
                 None
             };
             let counts = (name == "workspace.summary").then(|| summary(state));
-            Ok(broker.get_or_insert_with(|| Broker::new(home)).read(
+            Ok(broker.get_or_insert_with(Broker::default).read(
                 id,
                 name,
                 binding,

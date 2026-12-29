@@ -77,7 +77,7 @@ pub(super) fn run(
         "Break the orbit counter on first use." => ("live", "Staged live failure"),
         "Create a star log." => ("stars", "Staged star log"),
         "Create a shared star log." => ("shared", "Staged shared star log"),
-        "Give the orbit counter draft access." => ("draft", "Requested draft access"),
+        "Give the orbit counter draft access." => ("draft", "Staged orbit draft"),
         _ => return None,
     };
     let (id, name) = if key == "shared" {
@@ -107,6 +107,7 @@ pub(super) fn run(
         "live" => "<p>Ready</p><script>multplx.initialize(({preview}) => { if (!preview) throw new Error('Live only'); });</script>".into(),
         "stars" => STARS.into(),
         "shared" => SHARED_STARS.into(),
+        "draft" => DRAFT.into(),
         "update" => COUNTER.replace("step = 1", "step = 2"),
         _ => COUNTER.to_owned(),
     };
@@ -114,24 +115,23 @@ pub(super) fn run(
     if matches!(key, "stars" | "shared") {
         surfaces.extend(["chat", "composer", "inspector"]);
     }
-    let mut permissions = vec!["storage"];
-    if key == "draft" {
-        permissions.push("agent.draft");
-    }
+    // The draft release must still read the counter without declaring storage.
+    let permission = if key == "draft" {
+        "agent.draft"
+    } else {
+        "storage"
+    };
     let item = application(
         "invoke",
         "widget_stage",
         json!({
             "request_id":format!("orbit-{key}-{revision}"),"expected_revision":revision,
             "manifest":{"id":id,"name":name,"sdkVersion":1,
-                "surfaces":surfaces,"permissions":permissions},
+                "surfaces":surfaces,"permissions":[permission]},
             "html":html
         }),
     );
-    assert_eq!(
-        item["state"],
-        if key == "draft" { "pending" } else { "staging" }
-    );
+    assert_eq!(item["state"], "staging");
     assert!(item["candidate"]["version"].is_u64());
     Some(reply.into())
 }
@@ -195,5 +195,23 @@ multplx.initialize(async ({surface, preview}) => {
         multplx.on('destroy', stop);
         render();
     });
+});
+</script>"#;
+
+// An unsent proposal can only come from a live click on the new release.
+const DRAFT: &str = r#"<style>
+body { display:grid; margin:0; height:100vh; place-items:center; }
+</style><button disabled></button><script>
+multplx.initialize(async () => {
+    const button = document.querySelector('button');
+    const state = await multplx.storage.read();
+    const count = state.value?.orbit_count ?? 0;
+    button.textContent = 'Suggest orbit ' + count;
+    multplx.on('ready', () => { button.disabled = false; });
+    button.onclick = async () => {
+        button.disabled = true;
+        await multplx.agent.draft('Orbit count: ' + count);
+        button.disabled = false;
+    };
 });
 </script>"#;

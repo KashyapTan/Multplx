@@ -25,9 +25,10 @@ struct WidgetExtensionItem: Identifiable, Codable, Equatable, Sendable {
     let grants, placements: [String]
     var projectID: String?
     var shared = false
+    var revoked: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, revision, generation, enabled, state, active, candidate, previous, error, grants, placements, shared
+        case id, revision, generation, enabled, state, active, candidate, previous, error, grants, placements, shared, revoked
         case projectID = "project_id"
     }
 
@@ -35,7 +36,7 @@ struct WidgetExtensionItem: Identifiable, Codable, Equatable, Sendable {
     var version: UInt64? { active?.version }
     var surfaces: [String] { active?.manifest.surfaces ?? [] }
 
-    /// Candidate and sharing metadata can change without replacing the
+    /// Candidate metadata can change without replacing the
     /// active renderer. Keep the same authority checks for every surface.
     func retainsMount(of prior: Self, on placement: String) -> Bool {
         id == prior.id && generation == prior.generation && active == prior.active &&
@@ -50,45 +51,32 @@ struct WidgetExtensionItem: Identifiable, Codable, Equatable, Sendable {
 }
 
 enum WidgetExtensionAction: Equatable, Sendable {
-    case approve(projectID: String?, jiraPin: String? = nil)
-    case regrant(projectID: String?, jiraPin: String? = nil)
-    case reject, disable, enable, remove, revoke, rollback
+    case selectProject(NativeProject)
+    case disable, enable, remove, revoke, restore, rollback
     case place([String])
-    case share(Bool)
 
     struct Change: Encodable, Sendable {
         let id: String
         let expectedRevision: UInt64
         var op: String
         var version: UInt64?
-        var grants, placements: [String]?
-        var projectID, jiraPin: String?
-        var shared: Bool?
+        var placements: [String]?
+        var projectID: String?
     }
 
     func change(for item: WidgetExtensionItem) throws -> Change {
         var change = Change(id: item.id, expectedRevision: item.revision, op: "")
         switch self {
-        case .approve(let projectID, let jiraPin), .regrant(let projectID, let jiraPin):
-            let release: WidgetExtensionRelease?
-            if case .approve = self {
-                release = item.state == "pending" ? item.candidate : nil
-            } else {
-                release = ["pending", "staging"].contains(item.state) ? nil : item.active
-            }
-            guard let release,
-                  release.manifest.permissions.contains("git.changes") == (projectID != nil),
-                  release.manifest.permissions.contains("jira.assigned") == (jiraPin != nil)
-            else { throw NativeHostError.stale }
-            change.op = "approve"
+        case .selectProject(let project):
+            guard let release = item.active, release.manifest.permissions.contains("git.changes"),
+                  !project.id.isEmpty else { throw NativeHostError.stale }
+            change.op = "select_project"
             change.version = release.version
-            change.grants = release.manifest.permissions
-            change.projectID = projectID
-            change.jiraPin = jiraPin
-        case .reject:
-            guard let candidate = item.candidate else { throw NativeHostError.stale }
-            change.op = "reject"
-            change.version = candidate.version
+            change.projectID = project.id
+        case .restore:
+            guard let version = item.version, item.revoked == true else { throw NativeHostError.stale }
+            change.op = "restore"
+            change.version = version
         case .disable: change.op = "disable"
         case .enable: change.op = "enable"
         case .remove: change.op = "remove"
@@ -100,9 +88,6 @@ enum WidgetExtensionAction: Equatable, Sendable {
         case .place(let placements):
             change.op = "place"
             change.placements = placements
-        case .share(let shared):
-            change.op = "share"
-            change.shared = shared
         }
         return change
     }
@@ -112,11 +97,6 @@ struct WidgetExtensionCatalog: Decodable, Sendable {
     let revision: UInt64
     let items: [WidgetExtensionItem]
     let warning: String?
-}
-
-struct WidgetExtensionJiraReview: Decodable, Equatable, Sendable {
-    let pin, destination: String
-    var name, identity: String?
 }
 
 /// A token is native-only. It never reaches the HTML or a durable snapshot.
@@ -228,6 +208,13 @@ struct WidgetExtensionFailure: LocalizedError, Sendable {
 
     var available: Bool { !handoff.pending && allowed() && host.hasLiveSnapshot }
     var scope: WidgetExtensionScope? { available ? WidgetExtensionScope(host) : nil }
+
+    // A menu can outlive its project. Recheck the complete choice, including
+    // its path, before sending only the registered ID to the host.
+    func current(_ action: WidgetExtensionAction) -> Bool {
+        guard case .selectProject(let project) = action else { return true }
+        return host.snapshot?.projects.contains(project) == true
+    }
 
     func current(_ target: NativeTarget) -> Bool {
         host.isReady && host.snapshot?.main?.target == target
