@@ -631,6 +631,32 @@ extension ExtensionSettingsTests {
             #expect(audience.destinations == Set(LibraryAudience.providers))
             #expect(audience.recipients == Set(LibraryAudience.roles).subtracting(["reviewer"]))
         }
+        try await view.selectAstraMenu(destinations, option: "Claude Code")
+        try await view.wait(for: "six reviewed roles including individual threads") {
+            view.widgetElements().contains { $0.label == "Codex, Cursor Agent · 6 roles" }
+        }
+        let shared = try #require(model.commonAccess)
+        #expect(LibraryAudience.names(shared.roles) ==
+                "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer, Individual threads")
+        #expect(await peer.kinds == ["library_scan"])
+    }
+
+    @Test func libraryReenablingOldAllRolesKeepsTheOriginalRecipients() async throws {
+        let legacy = ["orchestrator", "coordinator", "sub-orchestrator", "researcher", "implementer", "reviewer"]
+        var server = libraryRow("archive", source: "cursor", kind: "mcp", imported: true)
+        server["roles"] = legacy
+        server["providers"] = ["codex", "cursor"]
+        let peer = ExtensionSettingsPeer([try libraryScan([server])])
+        let host = await peer.connect()
+        defer { try? FileManager.default.removeItem(at: host.home) }
+        let model = LibraryModel()
+        await model.scan(host: host)
+        model.beginReview(of: try #require(model.visible.first))
+        let choice = try #require(model.review.first?.choice)
+        #expect(choice.enabled && choice.roles == legacy)
+        #expect(choice.accessSummary == "Codex, Cursor Agent · 6 roles")
+        #expect(LibraryAudience.names(choice.roles) ==
+                "Main chat, Coordinator, Sub-orchestrator, Researcher, Implementer, Reviewer")
         #expect(await peer.kinds == ["library_scan"])
     }
 
