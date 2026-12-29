@@ -4,7 +4,7 @@ import SwiftUI
 
 enum ComposerMetrics {
     static let homeWidth: CGFloat = 424
-    static let minimumEditorHeight: CGFloat = 28
+    static let minimumEditorHeight: CGFloat = 32
     static let editorTopInset: CGFloat = 8
     static let verticalTextInset: CGFloat = 6
 
@@ -14,13 +14,23 @@ enum ComposerMetrics {
     static let controlSize = footer(24)
     static let footerHeight = footer(18)
     static let controlSpacing = footer(4)
+    static let iconTargetWidth: CGFloat = 24
+    static let iconSpacing: CGFloat = 1.5
     static let selectorSpacing = footer(3)
+    // A 24pt context target includes ~6pt on each side of the artwork.
+    // Give the adjacent text selectors the same visible clearance.
+    static let selectorClearance = (iconTargetWidth - 12) / 2
     static let footerGap = footer(2)
     static let footerInset = footer(8)
     static let bottomInset = footer(6)
-    static let iconSize = footer(9.75)
+    // Match the ~12pt ink height of @. The plus and Send vectors
+    // have more whitespace around their paths than the other icons.
+    static let iconSize = footer(12)
+    static let plusSize = footer(13.5)
+    static let sendSize = footer(13)
+    static let providerSize = footer(9.75)
     static let chevronSize = footer(7.5)
-    static let actionDiameter = footer(14.25)
+    static let stopDiameter = footer(14.25)
     static let progressDiameter = footer(16)
     static let controlFontSize = footer(8.25)
     @MainActor static var controlFont: Font { .astra(size: controlFontSize, weight: .medium) }
@@ -226,22 +236,19 @@ struct MessageComposer: View {
 
             VStack(spacing: ComposerMetrics.footerGap) {
                 editor.padding(.horizontal, 14)
-                HStack(spacing: ComposerMetrics.controlSpacing) {
+                HStack(spacing: stop == nil ? ComposerMetrics.iconSpacing : ComposerMetrics.controlSpacing) {
                     if let sideChat {
                         SideChatSettings(agent: sideChat)
                     } else if let recipient {
-                        if !compact {
+                        HStack(spacing: ComposerMetrics.iconSpacing) {
                             attachButton
                             referenceButton
+                            toolsButton
+                                .astraPopover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
+                                              arrowEdge: .bottom) {
+                                    ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
+                                }
                         }
-                        toolsButton
-                            .foregroundStyle(AstraStyle.text)
-                            .disabled(busy || content.unconfirmed)
-                            .astraPopover(isPresented: Binding(get: { tools.presented }, set: { tools.presented = $0 }),
-                                     arrowEdge: .bottom) {
-                                ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
-                            }
-                        if compact { referenceButton }
                         if let host {
                             ComposerSessionFooter(host: host, recipient: recipient, draft: content,
                                                   editorID: editorID, writable: settingsWritable,
@@ -455,8 +462,8 @@ struct MessageComposer: View {
     @ViewBuilder private var referenceButton: some View {
         if let host, let recipient, let state = host.snapshot, state.workspaceSessionID != nil,
            !state.readOnly, !recipient.archived, recipient.reportingBlocker == nil {
-            AstraIconButton("Reference a chat", icon: "at-sign", size: ComposerMetrics.footer(12),
-                            minimumTarget: ComposerMetrics.controlSize,
+            AstraIconButton("Reference a chat", icon: "at-sign", size: ComposerMetrics.iconSize,
+                            minimumTarget: ComposerMetrics.controlSize, targetWidth: ComposerMetrics.iconTargetWidth,
                             selected: tools.showingChats, help: "Reference a chat") {
                 guard isEnabled, visible, !busy, !content.unconfirmed, modelEditor == nil,
                       !tools.presented, let editor = editorControl.view, !editor.hasMarkedText(),
@@ -473,21 +480,19 @@ struct MessageComposer: View {
         }
     }
 
-    @ViewBuilder private var toolsButton: some View {
-        if compact {
-            // Home groups file and tool selection in the existing + menu.
-            ComposerAddMenu(editorID: editorID, pickFiles: pickFiles, showTools: tools.show)
-        } else {
-            AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
-                            minimumTarget: ComposerMetrics.controlSize,
-                            help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
-                .accessibilityIdentifier(editorID + "-tools")
-        }
+    private var toolsButton: some View {
+        AstraIconButton("Skills and tools", icon: "skill", size: ComposerMetrics.iconSize,
+                        minimumTarget: ComposerMetrics.controlSize, targetWidth: ComposerMetrics.iconTargetWidth,
+                        help: "Find skills, tools and history. Type / or @ in chat.", action: tools.show)
+            .foregroundStyle(AstraStyle.text)
+            .disabled(busy || content.unconfirmed)
+            .accessibilityIdentifier(editorID + "-tools")
     }
 
     private var attachButton: some View {
-        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.iconSize,
-                        minimumTarget: ComposerMetrics.controlSize, action: pickFiles)
+        AstraIconButton("Attach files", icon: "plus", size: ComposerMetrics.plusSize,
+                        minimumTarget: ComposerMetrics.controlSize, targetWidth: ComposerMetrics.iconTargetWidth,
+                        action: pickFiles)
             .foregroundStyle(AstraStyle.text)
             .disabled(busy || content.unconfirmed)
             .accessibilityIdentifier(editorID + "-attach")
@@ -527,10 +532,15 @@ struct MessageComposer: View {
                 if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
                 stop.perform()
             } label: {
-                RoundedRectangle(cornerRadius: ComposerMetrics.footer(1))
-                    .frame(width: ComposerMetrics.footer(6), height: ComposerMetrics.footer(6))
+                Circle()
+                    .frame(width: ComposerMetrics.stopDiameter, height: ComposerMetrics.stopDiameter)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: ComposerMetrics.footer(1))
+                            .foregroundStyle(AstraStyle.base)
+                            .frame(width: ComposerMetrics.footer(6), height: ComposerMetrics.footer(6))
+                    }
             }
-            .buttonStyle(ComposerSendStyle())
+            .buttonStyle(ComposerActionStyle())
             .disabled(!stop.enabled)
             .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(".", modifiers: .command) : nil)
             .help("Stop this turn and pause this conversation’s queue (⌘.). Other agents continue.")
@@ -541,9 +551,9 @@ struct MessageComposer: View {
             sendingProgress
         } else {
             Button(action: submit) {
-                AstraIcon("arrow-up", size: ComposerMetrics.footer(9))
+                AstraIcon("composer-send", size: ComposerMetrics.sendSize)
             }
-            .buttonStyle(ComposerSendStyle())
+            .buttonStyle(ComposerActionStyle(width: ComposerMetrics.iconTargetWidth))
             .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
             .disabled(!ready)
             .help(sendLabel)
@@ -731,18 +741,17 @@ private struct ComposerProgress: NSViewRepresentable {
     }
 }
 
-private struct ComposerSendStyle: ButtonStyle {
+private struct ComposerActionStyle: ButtonStyle {
+    var width = ComposerMetrics.controlSize
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = Circle()
-        let fill = isEnabled ? AstraStyle.text : AstraStyle.text.opacity(0.53)
-        let ink = AstraStyle.base
-        return configuration.label
-            .frame(width: ComposerMetrics.actionDiameter, height: ComposerMetrics.actionDiameter)
-            .foregroundStyle(ink)
-            .background(fill, in: shape)
+        configuration.label
+            .foregroundStyle(AstraStyle.text.opacity(isEnabled ? 1 : 0.53))
+            // Keep the glyph anchored to the trailing edge when the
+            // compact Send target gives way to a full-width Stop target.
             .frame(width: ComposerMetrics.controlSize, height: ComposerMetrics.controlSize)
+            .frame(width: width, alignment: .trailing)
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }

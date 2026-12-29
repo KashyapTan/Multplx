@@ -228,7 +228,7 @@ struct SideChatSettings: View {
         let permission = agent.preferences.flatMap { AgentPermission(rawValue: $0.permission) }
         HStack(spacing: 5) {
             if let provider = ChatHarness(rawValue: agent.provider) {
-                ProviderMark(provider: provider, size: ComposerMetrics.iconSize)
+                ProviderMark(provider: provider, size: ComposerMetrics.providerSize)
             }
             Text(verbatim: model).lineLimit(1).truncationMode(.middle).help(model)
             if let permission {

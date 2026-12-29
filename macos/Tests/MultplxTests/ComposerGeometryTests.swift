@@ -78,7 +78,7 @@ struct ComposerGeometryTests {
         // The first level spans the full column, above both groups of controls.
         let column = ChatReadingWidth.comfortable.maximum
         #expect(abs(scroll.frame.width - (column - 2 * (8 + 6))) < 1)
-        #expect(abs(scroll.frame.height - 28) < 1)
+        #expect(abs(scroll.frame.height - 32) < 1)
         #expect(editor.font?.pointSize == 13)
         #expect(editor.font?.familyName == "Montserrat")
         // Recreate the stale document width reported by XCTest on first launch.
