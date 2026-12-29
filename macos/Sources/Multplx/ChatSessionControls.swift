@@ -72,6 +72,7 @@ private struct SessionActions: View {
         if agent.needsSessionRecovery == true && writable && !agent.archived {
             return agent.reason ?? "The provider session is unavailable. Try restoring the original installation and account first."
         }
+        if agent.canResumeChat && agent.queue.isEmpty { return "Turn stopped. Resuming won’t send your draft." }
         if agent.paused { return agent.reason ?? "Queue paused" }
         if !controller.hasLiveSnapshot || !writable || agent.archived { return "Read-only conversation" }
         return agent.reason
@@ -128,9 +129,13 @@ private struct SessionActions: View {
                 Button {
                     guard let intent else { return }
                     if intent.review != nil { resumeReview = intent }
-                    else { perform("Resuming queue…", for: intent.target) { try await controller.resume(intent.target, reviewed: intent) } }
+                    else {
+                        perform(intent.chatOnly ? "Resuming chat…" : "Resuming queue…", for: intent.target) {
+                            try await controller.resume(intent.target, reviewed: intent)
+                        }
+                    }
                 } label: {
-                    AstraLabel("Resume queue", icon: "play")
+                    AstraLabel(intent?.chatOnly == true ? "Resume chat" : "Resume queue", icon: "play")
                 }
                 .disabled(!writable || intent == nil || !controller.canDisplayQueueManagement(agent.target))
                 .accessibilityIdentifier("chat-resume")

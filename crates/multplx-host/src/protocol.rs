@@ -135,6 +135,11 @@ pub enum Command {
     Stop {
         target: Target,
     },
+    /// Unlike a reviewed queue resume, this cannot release any saved work.
+    ResumeChat {
+        target: Target,
+        account: String,
+    },
     Resume {
         target: Target,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -819,6 +824,7 @@ impl Command {
             | Self::InspectEdit { target, .. }
             | Self::Compact { target }
             | Self::Stop { target }
+            | Self::ResumeChat { target, .. }
             | Self::Resume { target, .. }
             | Self::Hold { target, .. }
             | Self::Edit { target, .. }
@@ -1317,6 +1323,9 @@ pub struct Agent {
     /// Requires distinct consent to interrupt and resume this exact session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_interrupt_and_follow_up: bool,
+    /// Snapshot only. Older hosts omit the guarded chat resume action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_resume_chat: bool,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -2033,7 +2042,8 @@ impl Request {
                 identifier(provider)?;
                 identifier(account)?;
             }
-            Command::Resume {
+            Command::ResumeChat { account, .. }
+            | Command::Resume {
                 account: Some(account),
                 ..
             } => identifier(account)?,

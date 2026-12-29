@@ -405,6 +405,7 @@ impl State {
                 compaction: None,
                 can_steer: false,
                 can_interrupt_and_follow_up: false,
+                can_resume_chat: false,
                 paused: false,
                 archived: false,
                 graph_hidden: false,

@@ -158,6 +158,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     mutating func prepareForOfflineCache() {
         promptSuggestion = nil
+        canResumeChat = false
         if turnVerification == "awaiting_exit" {
             turnVerification = "unverified"
             if state == "idle", target.turnID != nil { state = "uncertain" }
@@ -185,6 +186,8 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     /// Only supplied for the user Send which opened this exact revision.
     var followUpMessageID: String?
     @NativeFlag var paused: Bool = false
+    /// Only offered after a confirmed Stop with no saved queue to release.
+    @NativeFlag var canResumeChat: Bool = false
     @NativeFlag var archived: Bool = false
     @NativeFlag var graphHidden: Bool = false
     var retirementBlocker, completionBlocker, cancellationBlocker: String?
@@ -227,6 +230,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case turnVerification = "turn_verification"
         case projectProfileOverlap = "project_profile_overlap"
         case needsSessionRecovery = "needs_session_recovery"
+        case canResumeChat = "can_resume_chat"
         case canSteer = "can_steer"
         case canInterruptAndFollowUp = "can_interrupt_and_follow_up"
         case canCompact = "can_compact", compactUnavailable = "compact_unavailable", compaction

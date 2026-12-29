@@ -311,6 +311,7 @@ impl State {
             compaction: None,
             can_steer: false,
             can_interrupt_and_follow_up: false,
+            can_resume_chat: false,
             paused: false,
             archived: false,
             graph_hidden: false,
@@ -767,6 +768,10 @@ impl Host {
                 }
                 agent.needs_session_recovery =
                     self.needs_session_recovery(state, chat, &agent, &providers);
+                agent.can_resume_chat = include_history
+                    && agent.state == "interrupted"
+                    && !agent.needs_session_recovery
+                    && self.can_resume_chat(state, chat);
                 if chat.awaiting_model.is_none()
                     && agent.paused
                     && !agent.queue.is_empty()
@@ -893,9 +898,48 @@ impl Host {
         snapshot
     }
 
+    // A Stop can be part of a team pause. Keep review for outstanding
+    // children, answers, effects, or an unverified provider session.
+    fn can_resume_chat(&self, state: &State, chat: &Chat) -> bool {
+        let target = &chat.agent.target;
+        chat.queue.can_resume_chat()
+            && target.is_main()
+            && target.session_id.is_some()
+            && chat.pending_handoff.is_none()
+            && !chat.agent.needs_session_recovery
+            && !state
+                .upgrades
+                .session_unavailable(&chat.agent.provider, target)
+            && state.upgrades.blocked(&chat.agent.provider).is_none()
+            && !state.setup_pending(&chat.agent.provider, true)
+            && state.tree.state(target) == Ok("idle")
+            && chat.launch_account(state).is_ok()
+            && self.lifecycle_ready(state, target).is_ok()
+            && state.tree.quiescent(target).is_ok()
+            && !chat.agent.messages.iter().any(|m| {
+                matches!(
+                    m.status.as_str(),
+                    "steer_pending" | "steer_submitted" | "steer_unconfirmed"
+                )
+            })
+    }
+
     fn handle(&mut self, req: &Request) -> Result<Reply, Fault> {
         let previous = self.store.cursor();
-        let result = self.handle_approved(req, req, None);
+        // Reuse all ordinary resume checks, retaining the stricter wire
+        // intent for receipt replay and the final atomic queue check.
+        let result = if let Command::ResumeChat { target, account } = &req.command {
+            let resume = Request {
+                command: Command::Resume {
+                    target: target.clone(),
+                    account: Some(account.clone()),
+                },
+                ..req.clone()
+            };
+            self.handle_approved(&resume, req, None)
+        } else {
+            self.handle_approved(req, req, None)
+        };
         if previous != self.store.cursor() {
             self.prune_suggestions();
         }
@@ -1607,7 +1651,16 @@ impl Host {
                 setup = true;
             }
             command => {
+                if matches!(original.command, Command::ResumeChat { .. })
+                    && !self.can_resume_chat(&next, &next.chats[cid])
+                {
+                    return Err(Fault(
+                        "stale_target",
+                        "The chat changed. Review the conversation before resuming.".into(),
+                    ));
+                }
                 next.check_intake(cid, command)?;
+                let mut chat_stop = false;
                 match command {
                     Command::Resume { .. } => {
                         for message in next.chats[cid].queue.pending_messages() {
@@ -1667,6 +1720,10 @@ impl Host {
                         // a late app Stop before it pauses the replacement queue.
                         if let Some(turn) = &target.turn_id {
                             let chat = &next.chats[cid];
+                            chat_stop = main
+                                && matches!(original.command, Command::Stop { .. })
+                                && chat.active_guidance_target()
+                                && chat.execution.as_ref().is_some_and(|d| d.tools.is_empty());
                             if chat.agent.archived
                                 || !matches!(chat.queue.state(), "busy" | "blocked")
                                 || chat
@@ -1686,7 +1743,11 @@ impl Host {
                     }
                     _ => {}
                 }
-                let effect = next.chats.get_mut(cid).unwrap().apply(&id, command)?;
+                let chat = next.chats.get_mut(cid).unwrap();
+                let effect = chat.apply(&id, command)?;
+                if chat_stop && matches!(effect, Some(QueueEffect::Interrupt { .. })) {
+                    chat.queue.mark_chat_stop();
+                }
                 next.stage_references(cid, &id, command)?;
                 control = match effect {
                     None => None,

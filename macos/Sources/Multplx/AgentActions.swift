@@ -65,6 +65,7 @@ struct AgentResume: Encodable, Equatable, Sendable {
     private let account, version: String?
     private let provider: String
     let review: String?
+    let chatOnly: Bool
     private enum CodingKeys: String, CodingKey { case target, account }
 
     init?(_ target: NativeTarget, in snapshot: NativeHostSnapshot?) {
@@ -84,6 +85,10 @@ struct AgentResume: Encodable, Equatable, Sendable {
         account = verified.status == .connected ? info?.account : nil
         version = verified.version
         provider = agent.provider
+        chatOnly = agent.canResumeChat && agent.state == "interrupted" && target.taskID == "main" &&
+            target.turnID == nil && target.sessionID?.isEmpty == false && agent.queue.isEmpty &&
+            !agent.offersRecovery && agent.needsSessionRecovery != true && agent.hasPendingEffects == false &&
+            !needsReview && account?.isEmpty == false && info?.denialExpiry() == nil
         review = needsReview ? "Resume saved work with \(agent.provider.capitalized) · \(verified.display)?" : nil
     }
 }
@@ -240,7 +245,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
                   reviewed == current || (reviewed == nil && current.review == nil) else {
                 throw NativeHostError.stale
             }
-            return try await host.request(rawValue, current, id: id)
+            return try await host.request(current.chatOnly ? "resume_chat" : rawValue, current, id: id)
         }
         return try await host.request(rawValue, NativeTargetPayload(target: target), id: id)
     }

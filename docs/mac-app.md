@@ -476,6 +476,8 @@ When Steer is unavailable, the composer shows **Queue** and Return queues your m
 If the turn changes before Multplx can accept the request, check the conversation before trying again.
 The square **Stop turn** button remains available while you type in an active conversation.
 While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
+After a confirmed stop with no queued messages or outstanding work, choose **Resume chat** on Home or in the orchestrator conversation.
+Your draft stays unsent until you choose **Send**.
 Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
 A held edit keeps its place and blocks later messages.
 If recovery replaces the agent, edit any queued message with [chat references](#reference-another-chat) before resuming.

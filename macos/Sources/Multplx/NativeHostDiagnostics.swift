@@ -53,7 +53,7 @@ struct HostDiagnostic: Identifiable, Sendable {
         let name = operation.name
         switch name {
         case "health", "hello", "snapshot", "send", "start_side_chat", "answer", "decide", "batch", "inspect_batch", "inspect_send",
-             "stop", "handoff", "compact", "resume", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
+             "stop", "handoff", "compact", "resume", "resume_chat", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
              "cleanup", "retire", "cancel", "add_attachment", "remove_attachment", "adopt_provider",
              "sync_provider", "update_provider_cli",
              "create_group", "rename_group", "delete_group", "set_group_member", "rename_project", "review_project",
