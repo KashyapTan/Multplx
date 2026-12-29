@@ -405,6 +405,7 @@ impl State {
                 compaction: None,
                 can_steer: false,
                 can_interrupt_and_follow_up: false,
+                can_resume_chat: false,
                 paused: false,
                 archived: false,
                 graph_hidden: false,
@@ -419,6 +420,7 @@ impl State {
                 has_pending_effects: None,
                 turn_verification: None,
                 question_account_matches: None,
+                sent_file_previews: Default::default(),
             };
             if self.chats.contains_key(cid) {
                 return Err("Conversation already exists.".into());
@@ -1017,7 +1019,13 @@ impl Host {
         let value = if let Action::Application(request) = invocation.action {
             self.agent_application(&mut state, actor, &invocation.id, &request)?
         } else {
-            state.perform(&self.home, actor, &invocation.id, invocation.action)?
+            let result = state.perform(&self.home, actor, &invocation.id, invocation.action);
+            if image_status.is_some()
+                && let Err(reason) = &result
+            {
+                self.note_invalid_image(actor, reason)?;
+            }
+            result?
         };
         state.check_space_for(&actor.conversation_id)?;
         self.store.accept(

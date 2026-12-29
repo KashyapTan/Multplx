@@ -378,6 +378,7 @@ impl Outbox {
                     | Reply::Events { id, .. }
                     | Reply::Snapshot { id, .. }
                     | Reply::ChatImage { id, .. }
+                    | Reply::SentAttachment { id, .. }
                     | Reply::Artifact { id, .. }
                     | Reply::Changes { id, .. }
                     | Reply::Receipt { id, .. }

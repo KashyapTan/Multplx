@@ -238,8 +238,18 @@ impl ActiveTurn {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ChatStop {
+    Requested,
+    Confirmed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pause {
+    // Only a direct Stop followed by verified interruption can offer the
+    // empty chat action. New work or a replacement pause invalidates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_stop: Option<ChatStop>,
     failed: bool,
     reason: String,
 }
@@ -313,6 +323,22 @@ impl QueueState {
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    pub(crate) fn mark_chat_stop(&mut self) {
+        if let Some(pause) = &mut self.pause {
+            pause.chat_stop = self.pending.is_empty().then_some(ChatStop::Requested);
+        }
+    }
+
+    pub(crate) fn can_resume_chat(&self) -> bool {
+        self.active.is_none()
+            && self.pending.is_empty()
+            && self
+                .pause
+                .as_ref()
+                .is_some_and(|p| p.chat_stop == Some(ChatStop::Confirmed) && !p.failed)
+    }
+
     pub fn paused(&self) -> bool {
         self.pause.is_some()
     }
@@ -574,6 +600,7 @@ impl QueueState {
 
     fn pause(&mut self, failed: bool, reason: impl Into<String>) {
         self.pause = Some(Pause {
+            chat_stop: None,
             failed,
             reason: reason.into(),
         });
@@ -898,6 +925,9 @@ impl QueueState {
                     }));
                 }
                 self.message_ids.insert(message.id.clone());
+                if let Some(pause) = &mut self.pause {
+                    pause.chat_stop = None;
+                }
                 self.pending.push_back(Pending {
                     follow_up: None,
                     message,
@@ -1085,6 +1115,11 @@ impl QueueState {
                 let stopping = a.stopping;
                 let denied = a.denied();
                 let confirmed = outcome == Outcome::Interrupted && a.confirmed_stop();
+                if let Some(pause) = &mut self.pause {
+                    pause.chat_stop =
+                        (confirmed && !reconciled && pause.chat_stop == Some(ChatStop::Requested))
+                            .then_some(ChatStop::Confirmed);
+                }
                 self.active = None;
                 if outcome == Outcome::Failed {
                     self.pause(true, "Turn failed. Check the result before resuming");
@@ -1167,6 +1202,64 @@ mod tests {
             mode: Mode::Queue,
             expected_turn: None,
         }
+    }
+
+    #[test]
+    fn resume_chat_needs_direct_verified_interruption_not_just_an_empty_pause() {
+        let mut q = QueueState::new("main");
+        q.apply("one", send("first", vec![])).unwrap();
+        q.release().unwrap();
+        let id = q.active().unwrap().turn_id.clone();
+        let turn = "live".to_owned();
+        q.observe(
+            &id,
+            TurnEvent::Started {
+                provider_turn_id: turn.clone(),
+            },
+        )
+        .unwrap();
+        q.apply(
+            "stop",
+            QueueCommand::Stop {
+                turn_id: Some(turn.clone()),
+            },
+        )
+        .unwrap();
+        for (direct, outcome, expected) in [
+            (false, Outcome::Interrupted, false),
+            (true, Outcome::Failed, false),
+            (true, Outcome::Completed, false),
+            (true, Outcome::Interrupted, true),
+        ] {
+            let mut copy = q.clone();
+            if direct {
+                copy.mark_chat_stop();
+            }
+            copy.observe(&id, TurnEvent::Terminal { outcome }).unwrap();
+            assert!(!copy.can_resume_chat());
+            copy.observe(
+                &id,
+                TurnEvent::Verified {
+                    provider_turn_id: turn.clone(),
+                    outcome,
+                },
+            )
+            .unwrap();
+            assert!(copy.paused() && copy.items().is_empty());
+            assert_eq!(copy.can_resume_chat(), expected);
+            copy.end_session().unwrap();
+            assert!(!copy.can_resume_chat());
+        }
+        q.mark_chat_stop();
+        q.observe(
+            &id,
+            TurnEvent::Uncertain {
+                reason: "Lost acknowledgement".into(),
+            },
+        )
+        .unwrap();
+        q.close_quota_turn().unwrap();
+        assert!(!q.can_resume_chat());
     }
 
     #[test]

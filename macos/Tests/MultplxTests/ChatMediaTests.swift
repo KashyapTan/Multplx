@@ -416,6 +416,29 @@ extension ChatMediaTests {
 }
 
 extension ChatMediaTests {
+    @Test func imageFailureIsOnePublicNoticeWithoutAnExtraToolCall() throws {
+        for (marker, hint) in [("image-format", "encoding"), ("image-dimensions", "16,384")] {
+            var agent = ChatFixture.agent()
+            let failure = message("run:\(marker)", "system", "/private/hidden.png", status: "failed")
+            agent.messages = [
+                message("run:tool:1", "system", "Workspace tool", status: "failed"),
+                failure, failure,
+                message("run:answer", "assistant", "Finished")
+            ]
+            let rows = ChatTranscript.rows(for: agent)
+            let notices = rows.filter { $0.role == .imageFailure }
+            try #require(notices.count == 1)
+            #expect(notices[0].text.contains(hint))
+            #expect(notices[0].activity == nil)
+            #expect(rows.allSatisfy { !$0.text.contains("hidden.png") })
+            let steps = rows.flatMap { $0.activity?.entries ?? [] }
+            try #require(steps.count == 1)
+            #expect(steps[0].status == .failed)
+            #expect(ChatWorkRun.group(steps).first?.summary == "1 tool call")
+            #expect(ChatTranscript.recent(rows).map(\.text) == ["Finished"])
+        }
+    }
+
     @Test func omittedContentRetainsTheHostOutcomeAndNeverEchoesUnrecognizedText() throws {
         var agent = ChatFixture.agent()
         let partial = "Integration tool · Some result content could not be displayed"

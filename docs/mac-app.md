@@ -358,7 +358,8 @@ The reviewer can search by name or assignment and check who’s available.
 The test writer can reply without you linking the agents or relaying the question.
 Messages identify the sender and share text without granting access to the other conversation.
 
-A message can wake an idle agent or reach a busy agent during its turn or through its queue.
+A message can wake an idle agent.
+A busy agent finishes its current turn and handles any earlier queued work before receiving the message.
 Extra turns count toward [provider usage](#costs-and-limits).
 A message cannot override a pause, approve an action for you, transfer an assignment or reopen completed work.
 
@@ -476,6 +477,8 @@ When Steer is unavailable, the composer shows **Queue** and Return queues your m
 If the turn changes before Multplx can accept the request, check the conversation before trying again.
 The square **Stop turn** button remains available while you type in an active conversation.
 While typing in the Home composer, press **Command-Period** to stop that turn without sending the draft.
+After a confirmed stop with no queued messages or outstanding work, choose **Resume chat** on Home or in the orchestrator conversation.
+Your draft stays unsent until you choose **Send**.
 Open the full conversation to edit or delete queued messages and **Resume queue** when ready.
 A held edit keeps its place and blocks later messages.
 If recovery replaces the agent, edit any queued message with [chat references](#reference-another-chat) before resuming.
@@ -552,6 +555,15 @@ The provider receives the answer and can retain it.
 Decline requests for secrets and use the service's own login instead.
 Saving an answer, sending it and receiving acknowledgement happen separately.
 If delivery is uncertain, choose **Check delivery** before responding again.
+
+### Preview a sent attachment
+
+Expand your completed message in its original conversation and click **File** or a numbered file.
+Files follow the order in which you sent them.
+The preview shows plain text, including Markdown source, or the first frame of a PNG, JPEG, GIF or WebP image.
+It uses the saved copy and keeps links inactive.
+Previews require a live workspace and the account that owns the conversation.
+Files from earlier assignments or before a handoff may no longer be available.
 
 ### Open a local file
 

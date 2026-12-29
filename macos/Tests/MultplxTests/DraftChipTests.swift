@@ -97,13 +97,54 @@ struct DraftChipTests {
         let elements = view.widgetElements()
         let tray = try #require(elements.first { $0.id == "draft-attachments" }?.frame)
         for (index, file) in files.enumerated() {
-            let preview = try #require(elements.first { $0.label == "Preview " + file.name }?.frame)
-            let remove = try #require(elements.first { $0.label == "Remove " + file.name }?.frame)
+            let action = file.url == nil ? "File 4 · Preview unavailable" : "Preview " + file.name
+            let removal = file.url == nil ? "Remove File 4" : "Remove " + file.name
+            let preview = try #require(elements.first { $0.label == action }?.frame)
+            let remove = try #require(elements.first { $0.label == removal }?.frame)
             #expect(preview.minX == tray.minX + CGFloat(index * 95))
             #expect(preview.width == 68 && preview.height == 24)
             #expect(remove.minX == preview.maxX && remove.midY == preview.midY)
             #expect(remove.width == 24 && remove.height == 24)
         }
+    }
+
+    @Test func savedFilesHaveOrderedAccessibleLabelsWithoutExposingHandles() throws {
+        let digest = String(repeating: "a", count: 64)
+        let skill = ChatAttachment(reference: "skill_\(digest)_\(digest)_oncall")
+        let first = ChatAttachment(reference: "/private/never-show-this.png")
+        let second = ChatAttachment(reference: "att_opaque")
+        let files = [skill, first, second]
+        let view = HostedView(AttachmentRow(attachments: files)
+            .environment(\.accessibilityEnabled, true), width: 560, height: 60)
+        defer { view.close() }
+        let elements = view.widgetElements()
+        // AppKit can expose a SwiftUI Text's spoken label as its static text value.
+        let skillText = try #require(elements.first { $0.id == "chat-skill" })
+        #expect(skillText.role == .staticText)
+        let spoken = skillText.label.isEmpty ? skillText.value : skillText.label
+        #expect(spoken == "Skill oncall")
+        let filesInOrder = elements.map(\.label).filter { $0.hasPrefix("File ") }
+        #expect(filesInOrder == ["File 1 · Preview unavailable", "File 2 · Preview unavailable"])
+        let exposed = elements.flatMap { [$0.id, $0.label, $0.value, $0.help] }
+        #expect(!exposed.contains { $0.contains("never-show-this") || $0.contains("att_opaque") || $0.contains(digest) })
+        #expect(AttachmentChipLabel([skill, second], at: 1).name == "File")
+        #expect(AttachmentChipLabel(files, at: 1).name == "File 1")
+        #expect(AttachmentChipLabel(files, at: 2).name == "File 2")
+    }
+
+    @Test func draftRevisionsFavorTheDistinctEndAndKeepTheFullPreviewName() {
+        func staged(_ name: String) -> ChatAttachment {
+            ChatAttachment(id: UUID(), name: name, url: URL(fileURLWithPath: "/tmp/fixture"),
+                           isImage: false, byteCount: 1)
+        }
+        let first = staged("stock-1.md")
+        let second = staged("stock-2-new.md")
+        let revision = AttachmentChipLabel([first, second], at: 1)
+        #expect(revision.preferSuffix)
+        #expect(revision.name == "stock-2-new.md")
+        #expect(revision.action == "Preview stock-2-new.md")
+        #expect(!AttachmentChipLabel([second], at: 0).preferSuffix)
+        #expect(!AttachmentChipLabel([staged("other-2-new.md"), second], at: 1).preferSuffix)
     }
 
     @Test func overflowReachesLastAttachmentWithoutTruncatingItsActions() async throws {

@@ -6,7 +6,7 @@
 //! invalidate the read model; a missing cursor calls for a new snapshot.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 mod events;
@@ -135,6 +135,11 @@ pub enum Command {
     Stop {
         target: Target,
     },
+    /// Unlike a reviewed queue resume, this cannot release any saved work.
+    ResumeChat {
+        target: Target,
+        account: String,
+    },
     Resume {
         target: Target,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,6 +212,11 @@ pub enum Command {
         target: Target,
         image_id: String,
         offset: u64,
+    },
+    ReadSentAttachment {
+        target: Target,
+        message_id: String,
+        attachment_id: String,
     },
     SaveChatImage {
         target: Target,
@@ -819,6 +829,7 @@ impl Command {
             | Self::InspectEdit { target, .. }
             | Self::Compact { target }
             | Self::Stop { target }
+            | Self::ResumeChat { target, .. }
             | Self::Resume { target, .. }
             | Self::Hold { target, .. }
             | Self::Edit { target, .. }
@@ -836,6 +847,7 @@ impl Command {
             | Self::Retire { target }
             | Self::Cancel { target }
             | Self::ReadChatImage { target, .. }
+            | Self::ReadSentAttachment { target, .. }
             | Self::SaveChatImage { target, .. }
             | Self::AddAttachment { target, .. }
             | Self::RemoveAttachment { target, .. }
@@ -962,6 +974,13 @@ pub enum Reply {
         id: String,
         changes: Box<crate::projects::changes::Changes>,
     },
+    SentAttachment {
+        id: String,
+        message_id: String,
+        attachment_id: String,
+        mime: String,
+        data: String,
+    },
     ChatImage {
         id: String,
         image_id: String,
@@ -993,6 +1012,7 @@ impl std::fmt::Debug for Reply {
             Self::Receipt { .. } => "Receipt",
             Self::Error { .. } => "Error",
             Self::ChatImage { .. } => "ChatImage",
+            Self::SentAttachment { .. } => "SentAttachment",
             Self::Artifact { .. } => "Artifact",
             Self::Changes { .. } => "Changes",
         })
@@ -1238,6 +1258,9 @@ pub struct Agent {
     pub chat_reference: Option<ChatReference>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chat_references: BTreeMap<String, Vec<ChatReference>>,
+    /// Current app-only display hint. Each read independently checks the live row.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sent_file_previews: BTreeSet<String>,
     /// Saved originals remain discoverable when transcript rows are clipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_images: Vec<ChatImage>,
@@ -1317,6 +1340,9 @@ pub struct Agent {
     /// Requires distinct consent to interrupt and resume this exact session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_interrupt_and_follow_up: bool,
+    /// Snapshot only. Older hosts omit the guarded chat resume action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_resume_chat: bool,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -1895,6 +1921,14 @@ impl Request {
                     return Err("Invalid chat image reference.".into());
                 }
             }
+            Command::ReadSentAttachment {
+                message_id,
+                attachment_id,
+                ..
+            } => {
+                identifier(message_id)?;
+                identifier(attachment_id)?;
+            }
             Command::RemoveAttachment { attachment_id, .. } => identifier(attachment_id)?,
             Command::ReadEvidence { evidence_id, .. } => identifier(evidence_id)?,
             Command::Handoff {
@@ -2033,7 +2067,8 @@ impl Request {
                 identifier(provider)?;
                 identifier(account)?;
             }
-            Command::Resume {
+            Command::ResumeChat { account, .. }
+            | Command::Resume {
                 account: Some(account),
                 ..
             } => identifier(account)?,

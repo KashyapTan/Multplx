@@ -1,11 +1,12 @@
 import Foundation
 
 struct ChatMessage: Identifiable, Equatable {
-    enum Role: Equatable { case user, assistant, recovery, handoff, peer(PeerAttribution) }
+    enum Role: Equatable { case user, assistant, recovery, handoff, imageFailure, peer(PeerAttribution) }
     let id: String
     let role: Role
     var text: String
     var attachments: [ChatAttachment] = []
+    var sentFileTarget: NativeTarget?
     var chatReferences: [ChatReference] = []
     var images: [ChatImageItem] = []
     var model: String?
@@ -45,6 +46,21 @@ extension NativeMessage {
         guard role == "system", ["completed", "failed", "sent", "queued"].contains(status) else { return false }
         let prefix = id.hasPrefix("handoff-notice-") ? "handoff-notice-" : "handoff-"
         return hasSystemMarker(prefix)
+    }
+
+    // A local image rejection is a host notice about an existing action.
+    // Only the exact marker determines the explanation. Never use supplied text.
+    fileprivate var imageFailureNotice: String? {
+        guard role == "system", status == "failed" else { return nil }
+        let fields = id.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard fields.count == 2, !fields[0].isEmpty else { return nil }
+        switch fields[1] {
+        case "image-format":
+            return "Image not shown. The file appears damaged or its contents don’t match the extension. Check the image encoding before sharing it."
+        case "image-dimensions":
+            return "Image not shown. Resize the PNG to at most 16,384 pixels per side and 40 million pixels total."
+        default: return nil
+        }
     }
 
     // A verified child command denial is recorded on its parent. Only the
@@ -94,6 +110,13 @@ enum ChatTranscript {
         var group = "initial"
         var imageRows = [String: [Int]]()
         for message in agent.messages where seen.insert(message.id).inserted {
+            if let notice = message.imageFailureNotice {
+                if let work { rows.append(work.row) }
+                work = nil
+                rows.append(ChatMessage(id: message.id, role: .imageFailure, text: notice,
+                                        timestamp: message.recordedDate, status: message.status))
+                continue
+            }
             if let peer = message.peerNotice {
                 if let work { rows.append(work.row) }
                 work = nil
@@ -112,7 +135,9 @@ enum ChatTranscript {
                 if steer == nil { group = message.id }
                 let inspection = steer == .unconfirmed ? deliveries.first { $0.id == message.id } : nil
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
-                                        attachments: attachments, chatReferences: agent.references(for: message.id),
+                                        attachments: attachments,
+                                        sentFileTarget: message.canPreviewFiles(in: agent) ? agent.target : nil,
+                                        chatReferences: agent.references(for: message.id),
                                         model: message.recordedModel,
                                         timestamp: message.recordedDate, status: message.status,
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },

@@ -115,6 +115,30 @@ struct ChatReferenceTests {
         #expect(reviewer.subtitle == nil && reviewer.context == "Current · Idle")
     }
 
+    @Test func compactReferenceTitlesKeepTheDistinguishingWordAndFullHelp() {
+        func chat(_ name: String, _ id: String) -> ChatReference {
+            ChatReference(id: id, name: name, role: "researcher", sessionTitle: "Private context",
+                          state: "idle", updatedAtMs: 0, currentSession: true)
+        }
+        let pine = chat("Luna Pine 177 Compare these two synthetic quotes for the packing sheet", "pine")
+        let quill = chat("Luna Quill 177 Return only the supplied lines verbatim in a plain text block", "quill")
+        let longName = String(repeating: "Long", count: 12)
+        for (width, size): (CGFloat, CGFloat) in [(50, 9), (150, 11)] {
+            let font = NSFont.astra(ofSize: size, weight: .medium)
+            func labels(_ entries: [ChatReference]) -> [String] {
+                ChatReference.chipTitles(entries, width: width, font: font)
+            }
+            #expect(labels([pine, quill]) == ["Pine", "Quill"])
+            #expect(labels([quill, pine]) == ["Quill", "Pine"])
+            #expect(labels([first, second]) == ["1 · Writer", "2 · Writer"])
+            #expect(labels([first, chat("Reader", "reader")]) == ["Writer", "Reader"])
+            let long = labels([chat(longName + "a", "a"), chat(longName + "b", "b")])
+            #expect(long[0].hasPrefix("1 · ") && long[1].hasPrefix("2 · "))
+            #expect(labels([pine]) == [pine.title])
+        }
+        #expect(pine.help.contains(pine.title) && quill.help.contains(quill.title))
+    }
+
     @Test func caretAndDraftGuards() throws {
         for text in ["mail@example.com", "[text](@name", "code \u{60}say @name", "\u{60}\u{60}\u{60}sql\n@user",
                      "    @example", "https://site/@path", "literal \\@name", "from @name/other"] {

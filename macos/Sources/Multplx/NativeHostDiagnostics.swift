@@ -53,7 +53,7 @@ struct HostDiagnostic: Identifiable, Sendable {
         let name = operation.name
         switch name {
         case "health", "hello", "snapshot", "send", "start_side_chat", "answer", "decide", "batch", "inspect_batch", "inspect_send",
-             "stop", "handoff", "compact", "resume", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
+             "stop", "handoff", "compact", "resume", "resume_chat", "hold", "edit", "cancel_edit", "delete", "choose_models", "archive", "open",
              "cleanup", "retire", "cancel", "add_attachment", "remove_attachment", "adopt_provider",
              "sync_provider", "update_provider_cli",
              "create_group", "rename_group", "delete_group", "set_group_member", "rename_project", "review_project",
@@ -61,7 +61,7 @@ struct HostDiagnostic: Identifiable, Sendable {
              "verify_account", "refresh_usage", "sign_out", "reconcile", "cancel_login", "set_preferences",
              "read_workspace_sessions", "search_workspace", "search_chat_references", "create_workspace_session", "select_workspace_session",
              "create_worker_thread",
-             "read_session_pull_requests", "read_chat_image", "save_chat_image",
+             "read_session_pull_requests", "read_chat_image", "save_chat_image", "read_sent_attachment",
              "set_model", "read_dependencies", "read_decisions", "read_events", "mark_event", "quit_confirmed",
              "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work",
              "read_changes", "set_commit_identity", "read_evidence", "complete", "hide_from_graph", "restore_to_graph",

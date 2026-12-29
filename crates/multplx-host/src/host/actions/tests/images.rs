@@ -145,6 +145,152 @@ fn image_list_is_private_and_only_selected_captures_are_displayed_once() {
     assert_eq!(displayed(&host, &next), originals[1..]);
 }
 
+fn solid_png(width: u32, height: u32) -> Vec<u8> {
+    use flate2::{Compression, Crc, write::ZlibEncoder};
+    use std::io::Write;
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+        let mut crc = Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        png.extend((data.len() as u32).to_be_bytes());
+        png.extend(kind);
+        png.extend(data);
+        png.extend(crc.sum().to_be_bytes());
+    };
+    let mut header = width.to_be_bytes().to_vec();
+    header.extend(height.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &header);
+    chunk(b"sRGB", &[0]);
+    let mut encoder = ZlibEncoder::new(vec![], Compression::best());
+    let row = vec![0; 1 + width as usize * 3];
+    for _ in 0..height {
+        encoder.write_all(&row).unwrap();
+    }
+    let data = encoder.finish().unwrap();
+    chunk(b"IDAT", &data[..1]);
+    chunk(b"IDAT", &data[1..]);
+    chunk(b"IEND", &[]);
+    png
+}
+
+#[test]
+fn compressed_png_with_ancillary_and_split_data_chunks_is_shown_once() {
+    let png = solid_png(1536, 960);
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    fs::write(cwd.join("calibration.png"), &png).unwrap();
+    let show = json!({"action":"show","images":[{"path":"calibration.png"}]});
+    assert_eq!(
+        replay(&mut host, &actor, "show", "mx_images", show)["status"],
+        "shown"
+    );
+    let images = displayed(&host, &actor);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].size, png.len() as u64);
+}
+
+#[test]
+fn local_jpeg_and_webp_keep_their_original_formats() {
+    // One gray JPEG pixel and the red/green WebP from ChatImageTests.
+    const JPEG: &str = "/9j/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAALCAABAAEBAREA/8QAJgABAAAAAAAAAAAAAAAAAAAAABABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAAPwA//9k=";
+    const WEBP: &str = "UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAAA+w//Mf8x8VMqL/AQA=";
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    fs::write(cwd.join("sample.jpg"), STANDARD.decode(JPEG).unwrap()).unwrap();
+    fs::write(cwd.join("sample.webp"), STANDARD.decode(WEBP).unwrap()).unwrap();
+    let show = json!({"action":"show","images":[{"path":"sample.jpg"},{"path":"sample.webp"}]});
+    let saved = replay(&mut host, &actor, "show", "mx_images", show);
+    assert_eq!(saved["images"][0]["mime"], "image/jpeg");
+    assert_eq!(saved["images"][1]["mime"], "image/webp");
+    assert_eq!(displayed(&host, &actor).len(), 2);
+}
+
+#[test]
+fn png_viewer_dimensions_are_checked_before_any_shown_receipt() {
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    let path = cwd.join("wide.png");
+    let show = json!({"action":"show","images":[{"path":"wide.png"}]});
+    fs::write(&path, solid_png(16_385, 1)).unwrap();
+    let before = host.store.cursor();
+    for call in ["wide", "again"] {
+        let Err(Fault("invalid_state", reason)) =
+            host.call(&actor, call, "mx_images", show.clone())
+        else {
+            panic!("expected a PNG dimension error")
+        };
+        assert!(reason.contains("16,384") && reason.contains("40 million"));
+    }
+    assert!(displayed(&host, &actor).is_empty());
+    assert_eq!(host.store.cursor(), before + 1);
+    let snapshot = host.snapshot();
+    let rows = &snapshot.agents[0].messages;
+    let note = rows
+        .iter()
+        .find(|row| row.id.ends_with(":image-dimensions"))
+        .unwrap();
+    assert_eq!(note.role, "system");
+    assert_eq!(note.status, "failed");
+    assert!(!note.text.contains("wide.png"));
+
+    fs::write(&path, solid_png(16_384, 1)).unwrap();
+    assert_eq!(
+        replay(&mut host, &actor, "fixed", "mx_images", show)["status"],
+        "shown"
+    );
+    assert_eq!(displayed(&host, &actor).len(), 1);
+}
+
+#[test]
+fn malformed_local_png_never_reports_shown_or_leaks_the_path() {
+    let (_tmp, mut host, actor) = fixture();
+    let cwd = pin(&mut host, &actor);
+    let png = STANDARD.decode(PNG).unwrap();
+    fs::write(cwd.join("good.png"), &png).unwrap();
+    let path = cwd.join("private-chart.png");
+    let show = json!({"action":"show","images":[{"path":"good.png"},{"path":"private-chart.png"}]});
+    let mut wrong_signature = png.clone();
+    wrong_signature[0] = 0;
+    let mut bad_crc = png.clone();
+    bad_crc[32] ^= 1;
+    let mut invalid_length = png.clone();
+    invalid_length[33..37].copy_from_slice(&u32::MAX.to_be_bytes());
+    for bytes in [
+        &png[..8],
+        &png[..png.len() - 1],
+        &wrong_signature,
+        &bad_crc,
+        &invalid_length,
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let Err(Fault("invalid_state", reason)) =
+            host.call(&actor, "bad", "mx_images", show.clone())
+        else {
+            panic!("expected a format error")
+        };
+        assert_eq!(reason, super::super::images::INVALID_FORMAT);
+        assert!(displayed(&host, &actor).is_empty());
+    }
+    let snapshot = host.snapshot();
+    let warnings: Vec<_> = snapshot.agents[0]
+        .messages
+        .iter()
+        .filter(|m| m.role == "system" && m.status == "failed")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].text.contains("Image not shown"));
+    assert!(!warnings[0].text.contains("private-chart"));
+    fs::write(&path, &png).unwrap();
+    assert_eq!(
+        replay(&mut host, &actor, "fixed", "mx_images", show)["status"],
+        "shown"
+    );
+    assert_eq!(displayed(&host, &actor).len(), 1);
+}
+
 #[test]
 fn image_paths_stay_inside_the_current_writable_starting_directory() {
     let (tmp, mut host, actor) = fixture();
@@ -177,9 +323,7 @@ fn image_paths_stay_inside_the_current_writable_starting_directory() {
         "linked.png",
         ".hidden.png",
         "credentials.png",
-        "incorrect.jpg",
         "old.png",
-        "text.png",
         "large.png",
         "../outside.png",
         "absent.png",
@@ -192,6 +336,13 @@ fn image_paths_stay_inside_the_current_writable_starting_directory() {
         );
     }
     assert_eq!(host.store.cursor(), cursor);
+    assert!(displayed(&host, &actor).is_empty());
+
+    for bad in ["incorrect.jpg", "text.png"] {
+        let args = json!({"action":"show","images":[{"path":"charts/output.PNG"},{"path":bad}]});
+        assert!(host.call(&actor, "bad", "mx_images", args).is_err());
+    }
+    assert_eq!(host.store.cursor(), cursor + 1); // One format notice, no image receipt.
     assert!(displayed(&host, &actor).is_empty());
 
     let args =

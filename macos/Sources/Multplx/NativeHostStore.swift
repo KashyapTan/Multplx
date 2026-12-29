@@ -556,6 +556,7 @@ import HostBridge
         let readType: String? = switch operation {
         case "read_events": "events"
         case "read_chat_image": "chat_image"
+        case "read_sent_attachment": "sent_attachment"
         case "read_evidence", "read_work": "artifact"
         case "read_changes": "changes"
         case "read_performance": "performance"
@@ -603,7 +604,7 @@ import HostBridge
         let requestedAt = ContinuousClock.now
         let session = generation
         do {
-            (frame, response) = try await exchange(data, id: id, backgroundFrame: readType == "chat_image")
+            (frame, response) = try await exchange(data, id: id, backgroundFrame: readType == "chat_image" || readType == "sent_attachment")
         } catch {
             if (error as? NativeHostError)?.code == "not_sent" {
                 if shutdown { draining = false; invalidate(NativeHostError.disconnected) }

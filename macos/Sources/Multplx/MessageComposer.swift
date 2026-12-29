@@ -773,6 +773,7 @@ private enum DraftChipMetrics {
     static let target: CGFloat = 24
     static let gap: CGFloat = 3
     static let labelWidth = bezel.width - target
+    static let textWidth = labelWidth - icon - 3 - 2 // leading inset and icon spacing
 }
 
 private struct DraftChip<Label: View>: View {
@@ -815,6 +816,7 @@ private struct DraftChip<Label: View>: View {
 
 private struct DraftChipLabel<Icon: View>: View {
     let name: String
+    var truncation: Text.TruncationMode = .middle
     @ViewBuilder let icon: (CGFloat) -> Icon
 
     var body: some View {
@@ -822,7 +824,8 @@ private struct DraftChipLabel<Icon: View>: View {
             icon(DraftChipMetrics.icon)
             Text(verbatim: name)
                 .font(.astra(size: 9, weight: .medium))
-                .lineLimit(1).truncationMode(.middle)
+                .lineLimit(1).truncationMode(truncation)
+                .minimumScaleFactor(truncation == .head ? 0.93 : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.leading, 3)
@@ -936,6 +939,7 @@ struct AttachmentRow: View {
     var onRemove: ((ChatAttachment) -> Void)? = nil
     var chats: [ChatReference] = []
     var onRemoveChat: ((ChatReference) -> Void)? = nil
+    var sentRow: (target: NativeTarget, id: String)?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -974,12 +978,14 @@ struct AttachmentRow: View {
     }
 
     private func chips(reveal: ((Int) -> Void)? = nil) -> some View {
-        HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
+        let titles = ChatReference.chipTitles(chats, width: onRemoveChat == nil ? 150 : DraftChipMetrics.textWidth,
+                                              font: .astra(ofSize: onRemoveChat == nil ? 11 : 9, weight: .medium))
+        return HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
             ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
                 if let onRemoveChat {
                     DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
                               removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
-                        DraftChipLabel(name: chat.title) { ChatReferenceAvatar(chat: chat, size: $0) }
+                        DraftChipLabel(name: titles[index], truncation: .tail) { ChatReferenceAvatar(chat: chat, size: $0) }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
                             .accessibilityIdentifier("chat-reference")
@@ -987,7 +993,7 @@ struct AttachmentRow: View {
                     }
                     .modifier(DraftChipFocus(index: index, reveal: reveal))
                 } else {
-                    ChatReferenceChip(chat: chat)
+                    ChatReferenceChip(chat: chat, title: titles[index])
                 }
             }
             ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
@@ -1004,7 +1010,9 @@ struct AttachmentRow: View {
                 } else if attachment.isSkill {
                     skillChip(attachment)
                 } else {
-                    AttachmentChip(attachment: attachment, onRemove: onRemove)
+                    let sent = sentRow.flatMap { SentAttachment(target: $0.target, messageID: $0.id, file: attachment) }
+                    AttachmentChip(attachment: attachment, chip: AttachmentChipLabel(attachments, at: index),
+                                   sent: sent, onRemove: onRemove)
                         .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
                 }
             }
@@ -1012,20 +1020,51 @@ struct AttachmentRow: View {
     }
 }
 
+/// Only staged files have a local name. Keep saved handles opaque and
+/// number files in send order, excluding skills and chat references.
+struct AttachmentChipLabel {
+    let name: String
+    let action: String
+    let preferSuffix: Bool
+
+    init(_ attachments: [ChatAttachment], at index: Int) {
+        let attachment = attachments[index]
+        if attachment.url == nil {
+            let files = attachments.indices.filter { !attachments[$0].isSkill }
+            name = files.count > 1 ? "File \(files.prefix { $0 < index }.count + 1)" : "File"
+            action = "\(name) · Preview unavailable"
+            preferSuffix = false
+        } else {
+            name = attachment.name
+            action = "Preview \(attachment.name)"
+            // For similarly prefixed revisions, keep the end of the stem
+            // and extension together. Preserve distinct starts otherwise.
+            preferSuffix = attachments.contains { other in
+                guard other.url != nil, other.id != attachment.id else { return false }
+                let prefix = zip(attachment.name, other.name).prefix { $0 == $1 }
+                let suffix = zip(attachment.name.reversed(), other.name.reversed()).prefix { $0 == $1 }
+                return prefix.count > suffix.count
+            }
+        }
+    }
+}
+
 private struct AttachmentChip: View {
     let attachment: ChatAttachment
+    let chip: AttachmentChipLabel
+    let sent: SentAttachment?
+    @Environment(NativeHostStore.self) private var host: NativeHostStore?
     let onRemove: ((ChatAttachment) -> Void)?
     @State private var preview: CGImage?
-    @State private var unavailable = false
     @Environment(FilePreviewNavigation.self) private var previews: FilePreviewNavigation?
 
     var body: some View {
         Group {
             if let onRemove {
-                DraftChip(removeLabel: "Remove \(attachment.name)", removeID: "draft-file-remove",
+                DraftChip(removeLabel: "Remove \(chip.name)", removeID: "draft-file-remove",
                           remove: { onRemove(attachment) }) {
                     previewButton {
-                        DraftChipLabel(name: attachment.name) { size in
+                        DraftChipLabel(name: chip.name, truncation: chip.preferSuffix ? .head : .middle) { size in
                             if let preview {
                                 Image(decorative: preview, scale: 1).resizable().scaledToFill()
                                     .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 3))
@@ -1047,25 +1086,28 @@ private struct AttachmentChip: View {
         }
     }
 
-    private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-        Button {
-            // A saved handle is opaque. Explain it in place so the
-            // replay editor and its unsent text remain on screen.
-            if attachment.url == nil {
-                unavailable = true
-            } else {
-                previews?.open(FilePreviewRequest(attachment: attachment))
-            }
-        } label: { label() }
-        .buttonStyle(.plain)
-        .astraSelection(false)
-        .disabled(attachment.url != nil && previews == nil)
-        .astraPopover(isPresented: $unavailable, arrowEdge: .bottom) {
-            Text(FilePreviewFailure.attachment.localizedDescription)
-                .font(.astra(.callout)).padding(12).frame(maxWidth: 250)
+    @ViewBuilder private func previewButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if attachment.url != nil || (sent != nil && host?.canRead(sent) == true && previews != nil) {
+            let action = sent == nil ? chip.action : "Preview \(chip.name)"
+            Button {
+                if let sent {
+                    guard host?.canRead(sent) == true else { return }
+                    previews?.open(FilePreviewRequest(sent: sent, name: chip.name))
+                } else {
+                    previews?.open(FilePreviewRequest(attachment: attachment))
+                }
+            } label: { label() }
+            .buttonStyle(.plain)
+            .astraSelection(false)
+            .disabled(previews == nil)
+            .help(Text(verbatim: action))
+            .accessibilityLabel(Text(verbatim: action))
+        } else {
+            label()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: chip.action))
+                .help(Text(verbatim: chip.action))
         }
-        .help("Preview \(attachment.name)")
-        .accessibilityLabel("Preview \(attachment.name)")
     }
 
     private var contents: some View {
@@ -1077,7 +1119,7 @@ private struct AttachmentChip: View {
             } else {
                 AstraIcon(attachment.isImage ? "image" : "file-text")
             }
-            Text(attachment.name)
+            Text(verbatim: chip.name)
                 .font(.astra(size: 13, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.middle)

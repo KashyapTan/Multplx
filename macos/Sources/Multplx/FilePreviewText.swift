@@ -6,6 +6,7 @@ struct FilePreviewText: NSViewRepresentable {
     let text: String
     let line: Int?
     let prose: Bool
+    var selectable = true
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollablePlainDocumentContentTextView()
@@ -15,7 +16,7 @@ struct FilePreviewText: NSViewRepresentable {
         guard let view = scroll.documentView as? NSTextView else { return scroll }
         view.drawsBackground = false
         view.isEditable = false
-        view.isSelectable = true
+        view.isSelectable = selectable
         view.isRichText = false
         view.importsGraphics = false
         view.isAutomaticLinkDetectionEnabled = false

@@ -14,6 +14,8 @@ const PAGE: usize = 32;
 const INACTIVE: &str = "Image delivery requires the current active turn.";
 const MISSING: &str =
     "That image is unavailable. List the images for this turn and select a current id.";
+pub(super) const INVALID_FORMAT: &str = "Image not shown. The file appears damaged or its contents don’t match the extension. Check the image encoding before sharing it.";
+const INVALID_DIMENSIONS: &str = "Image not shown. Resize the PNG to at most 16,384 pixels per side and 40 million pixels total.";
 const UNREADABLE: &str = "Use a new PNG, JPEG, WebP or GIF in this turn's writable starting directory. Each file must be at most 16 MiB and the selection at most 32 MiB.";
 
 struct Available<'a> {
@@ -175,10 +177,7 @@ impl State {
                 }
                 ImageInput::Path(path) => {
                     let root = directory.ok_or(UNREADABLE)?;
-                    Selection::Import(
-                        root.read(Path::new(path), &mut remaining)
-                            .ok_or(UNREADABLE)?,
-                    )
+                    Selection::Import(root.read(Path::new(path), &mut remaining)?)
                 }
             };
             selections.push(selection);
@@ -193,6 +192,33 @@ impl State {
 }
 
 impl Host {
+    // A failed selection must not commit the staged action or acknowledge
+    // pending work. Record each host-authored explanation once per turn.
+    pub(super) fn note_invalid_image(&mut self, actor: &Target, reason: &str) -> Result<(), Fault> {
+        let (marker, text) = match reason {
+            INVALID_FORMAT => ("image-format", INVALID_FORMAT),
+            INVALID_DIMENSIONS => ("image-dimensions", INVALID_DIMENSIONS),
+            _ => return Ok(()),
+        };
+        let mut next = self.store.state().clone();
+        let chat = next.chat(actor)?;
+        let id = format!("{}:{marker}", actor.execution_id);
+        if !chat.agent.messages.iter().any(|row| row.id == id) {
+            chat.agent.messages.push(Message {
+                id,
+                timestamp_ms: Some(now()),
+                actual_model: None,
+                role: "system".into(),
+                status: "failed".into(),
+                text: text.into(),
+                attachments: vec![],
+                images: vec![],
+            });
+            self.store.commit(next)?;
+        }
+        Ok(())
+    }
+
     /// A final Markdown response can include unrelated or unavailable links.
     /// Skip them independently and never let a bad link fail the turn.
     pub(in crate::host) fn show_output_files(
@@ -209,7 +235,7 @@ impl Host {
         let selections: Vec<_> = paths
             .iter()
             .take(MAX_IMAGES)
-            .filter_map(|path| root.read(path, &mut remaining).map(Selection::Import))
+            .filter_map(|path| root.read(path, &mut remaining).ok().map(Selection::Import))
             .collect();
         if selections.is_empty() {
             return Err(UNREADABLE.into());

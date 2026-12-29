@@ -210,7 +210,63 @@ pub(crate) fn mime(data: &[u8]) -> &'static str {
     }
 }
 
+// A single verified registration. Never carry the original name, private
+// index, or unrelated attachment contents across the inspection boundary.
+pub(crate) struct SentFile {
+    id: String,
+    digest: String,
+    size: u64,
+}
+
+impl SentFile {
+    pub(crate) fn read(
+        self,
+        root: &Path,
+        id: String,
+        message_id: String,
+    ) -> Result<crate::protocol::Reply> {
+        let home = private_directory_handle(root, false).map_err(|_| STORAGE)?;
+        let artifacts = child_directory(&home, "artifacts", false)?;
+        let dir = child_directory(&artifacts, "attachments", false)?;
+        let bytes = verified_bytes(&dir, &self.id, self.size, &self.digest)?;
+        let mime = mime(&bytes);
+        let data = match mime {
+            "text/plain" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" => {
+                base64(&bytes)
+            }
+            _ => String::new(),
+        };
+        Ok(crate::protocol::Reply::SentAttachment {
+            id,
+            message_id,
+            attachment_id: self.id,
+            mime: mime.into(),
+            data,
+        })
+    }
+}
+
+fn verified_bytes(dir: &File, id: &str, size: u64, digest: &str) -> Result<Vec<u8>> {
+    let bytes = read(dir, id)?;
+    if bytes.len() as u64 != size || hash(&bytes) != digest {
+        return Err(INVALID.into());
+    }
+    Ok(bytes)
+}
+
 impl Attachments {
+    pub(crate) fn sent_file(&self, target: &Target, id: &str) -> Result<SentFile> {
+        let record = self.record(&recipient(target)?, id)?;
+        if !record.pinned || record.size > LIMIT {
+            return Err(INVALID.into());
+        }
+        Ok(SentFile {
+            id: id.into(),
+            size: record.size,
+            digest: record.digest.clone(),
+        })
+    }
+
     /// Keep unsent drafts and queued file references usable only in this
     /// same home's recovered conversation. Prior sent files stay historical.
     pub(crate) fn recover_pending(
@@ -423,10 +479,7 @@ impl Attachments {
                 if !record.pinned {
                     return Err(INVALID.into());
                 }
-                let bytes = read(&dir, id)?;
-                if bytes.len() as u64 != record.size || hash(&bytes) != record.digest {
-                    return Err(INVALID.into());
-                }
+                let bytes = verified_bytes(&dir, id, record.size, &record.digest)?;
                 Ok(Attachment {
                     name: record.name.clone(),
                     mime: mime(&bytes).into(),

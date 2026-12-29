@@ -49,6 +49,7 @@ enum FilePreviewLoader {
         guard !Task.isCancelled else { return .failure(.unavailable) }
         let snapshot = store.snapshot
         switch request.source {
+        case .sent(let item, _): return await store.preview(item)
         case .artifact(let file):
             return await catalog(file, store: store)
         case .route(let route):
@@ -236,7 +237,7 @@ enum FilePreviewLoader {
         return bytes
     }
 
-    private static func thumbnail(_ bytes: Data) -> CGImage? {
+    static func thumbnail(_ bytes: Data) -> CGImage? {
         // ImageIO receives only raster candidates. In particular, SVG is
         // untrusted markup and goes through the static document reader.
         let raster = bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) || bytes.starts(with: [255, 216, 255])

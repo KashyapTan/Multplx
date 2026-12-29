@@ -23,6 +23,23 @@ extension NativeAgent {
 }
 
 extension ChatController {
+    // Keep local delivery failures and unfinished edits on the full review path.
+    func homeResume(for agent: NativeAgent) -> AgentResume? {
+        guard agent.canResumeChat, main == agent, canDisplayQueueManagement(agent.target),
+              providerReady(agent), questions(for: agent).isEmpty,
+              let intent = AgentResume(agent.target, in: snapshot), intent.chatOnly else { return nil }
+        let saved = drafts.drafts(for: agent.target)
+        guard saved.deliveries.isEmpty, saved.edit == nil, !saved.managing, saved.storageProblem == nil,
+              !saved.draft.busy, !saved.draft.unconfirmed, !saved.draft.changingSettings else { return nil }
+        return intent
+    }
+
+    func resumeFromHome(_ intent: AgentResume) async throws {
+        try await prepareChatAction(intent.target)
+        guard let main, homeResume(for: main) == intent else { throw NativeHostError.stale }
+        try await resume(intent.target, reviewed: intent)
+    }
+
     // Open the existing queue disclosure only. Reviewing cannot release a message.
     func prepareQueueReview(_ agent: NativeAgent) {
         guard main == agent, hasLiveSnapshot, agent.hasPausedMessages,
@@ -46,6 +63,7 @@ struct OrbitHomeChat: View {
     // inter-row gap is part of the estimate, not the last visible row.
     private static let compactRowHeight: CGFloat = 22
     private static let rowSpacing: CGFloat = 3
+    @State private var failedResume: NativeTarget?
     @State private var recentHeight: CGFloat = 0
     @State private var inputHeight: CGFloat = ceil(ComposerMetrics.minimumHeight)
     @State private var dockHeight: CGFloat?
@@ -138,14 +156,26 @@ struct OrbitHomeChat: View {
                     UsageDenialNotice(expiry: expiry, providerID: main.provider, connections: workspace.providerConnections,
                                       refresh: controller.refresh)
                 }
-                if !writable || main.needsReconciliation || main.paused || main.hasRecoveryNotice ||
+                if writable, failedResume != main.target, let intent = controller.homeResume(for: main) {
+                    Button {
+                        Task {
+                            do { try await controller.resumeFromHome(intent) }
+                            catch { failedResume = intent.target }
+                        }
+                    } label: {
+                        AstraLabel("Resume chat", icon: "play")
+                    }
+                    .buttonStyle(AstraButtonStyle())
+                    .accessibilityIdentifier("home-resume-chat")
+                    .help("Resume this conversation without sending your draft.")
+                } else if !writable || main.needsReconciliation || main.paused || main.hasRecoveryNotice ||
                     (main.state == "stopping" && !main.continuingCursorConversation) {
                     Button {
                         if writable { controller.prepareQueueReview(main) }
                         workspace.showPrimaryChat()
                     } label: {
                         Text(!writable ? "Read-only · Review conversation" :
-                                main.homeReviewLabel)
+                                failedResume == main.target ? "Check resume status · Review conversation" : main.homeReviewLabel)
                     }
                     .font(.astra(.caption)).buttonStyle(.plain).foregroundStyle(.orange)
                     .accessibilityIdentifier("chat-review-session")

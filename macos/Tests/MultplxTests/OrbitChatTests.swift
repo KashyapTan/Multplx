@@ -4,6 +4,54 @@ import Testing
 @testable import Multplx
 
 @Suite @MainActor struct OrbitChatTests {
+    @Test func homeResumeUnpausesOnlyTheReviewedEmptyStopAndLeavesTheDraftAlone() async throws {
+        var stopped = ChatFixture.agent(state: "interrupted", turn: nil)
+        stopped.paused = true
+        stopped.canResumeChat = true
+        stopped.hasPendingEffects = false
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([stopped]))
+        let draft = chat.drafts.drafts(for: stopped.target).draft
+        draft.text = "Keep this draft"
+        let intent = try #require(chat.homeResume(for: stopped))
+        #expect(!chat.canSend(stopped))
+        let idle = ChatFixture.agent(state: "idle", turn: nil)
+        await peer.afterWrite(ChatFixture.projection([idle], cursor: 3))
+        try await chat.resumeFromHome(intent)
+        #expect(chat.canSend(idle))
+        #expect(draft.text == "Keep this draft")
+        await #expect(throws: NativeHostError.self) { try await chat.resumeFromHome(intent) }
+        let writes = await peer.writes
+        #expect(writes.map(\.op) == ["resume_chat"])
+        #expect(writes.first?.target == stopped.target)
+        #expect(writes.first?.text == nil && writes.first?.attachments == nil)
+    }
+
+    @Test func homeResumeKeepsLegacyPausesUnsettledWorkAndLocalFailuresOnReview() async throws {
+        var stopped = ChatFixture.agent(state: "interrupted", turn: nil)
+        stopped.paused = true
+        stopped.hasPendingEffects = false
+        let (legacy, _) = try await ChatFixture.open(ChatFixture.projection([stopped]))
+        #expect(legacy.homeResume(for: stopped) == nil)
+        stopped.canResumeChat = true
+        let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([stopped]))
+        let intent = try #require(chat.homeResume(for: stopped))
+        let drafts = chat.drafts.drafts(for: stopped.target)
+        drafts.draft.deliveryID = "unconfirmed"
+        #expect(chat.homeResume(for: stopped) == nil)
+        await #expect(throws: NativeHostError.self) { try await chat.resumeFromHome(intent) }
+        #expect(await peer.writes.isEmpty)
+        var pending = stopped
+        pending.hasPendingEffects = true
+        var queued = stopped
+        queued.queue = [NativeQueueItem(id: "late", text: "Retained", held: true)]
+        for changed in [pending, queued] {
+            let (updated, transport) = try await ChatFixture.open(ChatFixture.projection([changed]))
+            #expect(updated.homeResume(for: changed) == nil)
+            await #expect(throws: NativeHostError.self) { try await updated.resume(changed.target, reviewed: intent) }
+            #expect(await transport.writes.isEmpty)
+        }
+    }
+
     @Test func failedWorkerPreservesDraftAndHomeReviewOnlyExpandsTheSavedQueue() async throws {
         var main = ChatFixture.agent(state: "failed", turn: nil)
         main.paused = true

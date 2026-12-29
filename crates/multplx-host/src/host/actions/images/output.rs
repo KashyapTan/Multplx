@@ -66,7 +66,26 @@ impl OutputDirectory {
             .is_ok_and(|now| now.dev() == pinned.dev() && now.ino() == pinned.ino())
     }
 
-    pub(super) fn read(&self, path: &Path, remaining: &mut usize) -> Option<ImagePayload> {
+    pub(super) fn read(
+        &self,
+        path: &Path,
+        remaining: &mut usize,
+    ) -> Result<ImagePayload, &'static str> {
+        let (data, mime) = self.read_file(path, remaining).ok_or(UNREADABLE)?;
+        // Only diagnose the format after the entire authorized read succeeds.
+        if crate::attachments::mime(&data) != mime {
+            return Err(INVALID_FORMAT);
+        }
+        if mime == "image/png" {
+            let (width, height) = png_dimensions(&data).ok_or(INVALID_FORMAT)?;
+            if !fits_viewer(width, height) {
+                return Err(INVALID_DIMENSIONS);
+            }
+        }
+        ImagePayload::from_bytes(data, Some(mime)).ok_or(UNREADABLE)
+    }
+
+    fn read_file(&self, path: &Path, remaining: &mut usize) -> Option<(Vec<u8>, &'static str)> {
         let relative = path.strip_prefix(&self.path).unwrap_or(path);
         let relative = relative.strip_prefix(".").unwrap_or(relative);
         let mime = output_type(relative)?;
@@ -102,8 +121,61 @@ impl OutputDirectory {
         {
             return None;
         }
-        ImagePayload::from_bytes(data, Some(mime))
+        Some((data, mime))
     }
+}
+
+// Check the framing of a signature-matched PNG before issuing a shown receipt.
+// Leave pixel decoding to ImageIO. Walk the bounded file once, without
+// allocating from chunk lengths or inflating potentially large pixel data.
+fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let (_, mut bytes) = data.split_first_chunk::<8>()?;
+    let mut dimensions = None;
+    let mut pixels = false;
+    while let Some((length, chunk)) = bytes.split_first_chunk::<4>() {
+        let len = u32::from_be_bytes(*length) as usize;
+        let (kind, rest) = chunk.split_first_chunk::<4>()?;
+        let (body, rest) = rest.split_at_checked(len)?;
+        let (expected, next) = rest.split_first_chunk::<4>()?;
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(body);
+        if crc.sum() != u32::from_be_bytes(*expected) {
+            return None;
+        }
+        match kind {
+            b"IHDR" if dimensions.is_none() && len == 13 => {
+                let (width, rest) = body.split_first_chunk::<4>()?;
+                let height = rest.first_chunk::<4>()?;
+                dimensions = Some((u32::from_be_bytes(*width), u32::from_be_bytes(*height)));
+            }
+            b"IHDR" => return None,
+            _ if dimensions.is_none() => return None,
+            b"IDAT" => pixels |= len > 0,
+            b"IEND" if pixels && len == 0 && next.is_empty() => return dimensions,
+            b"IEND" => return None,
+            _ => {}
+        }
+        bytes = next;
+    }
+    None
+}
+
+// Keep the chat viewer limit aligned with ChatImageLoader.dimensionsFit.
+fn fits_viewer(width: u32, height: u32) -> bool {
+    (1..=16_384).contains(&width)
+        && (1..=16_384).contains(&height)
+        && u64::from(width) * u64::from(height) <= 40_000_000
+}
+
+#[test]
+fn viewer_limits_include_the_boundary_without_decoding_pixels() {
+    assert!(fits_viewer(1, 16_384));
+    assert!(fits_viewer(8_000, 5_000));
+    assert!(!fits_viewer(8_000, 5_001));
+    assert!(!fits_viewer(1, 16_385));
+    assert!(!fits_viewer(u32::MAX, u32::MAX));
+    assert!(!fits_viewer(0, 1));
 }
 
 fn unchanged(before: &Metadata, after: &Metadata) -> bool {

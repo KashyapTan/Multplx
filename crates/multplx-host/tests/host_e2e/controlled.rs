@@ -333,6 +333,58 @@ fn explicit_login_cancellation_requires_ack_and_never_adopts_a_racing_login() {
 
 #[test]
 #[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
+fn resume_chat_requires_a_confirmed_empty_stop_and_never_sends_a_message() {
+    let lab = Lab::new();
+    let mut host = lab.connected();
+    for round in 1..=2 {
+        host.queue("wait");
+        let live = host.busy();
+        host.main(json!({"op":"stop"}));
+        let stopped = host.until(|s| agent(s, "main")["state"] == "interrupted");
+        let main = agent(&stopped, "main");
+        assert_eq!(main["paused"], true);
+        assert_eq!(main["queue"], json!([]));
+        assert_eq!(main["can_resume_chat"], true);
+        assert_eq!(
+            main_target(&stopped)["session_id"],
+            main_target(&live)["session_id"]
+        );
+        let mut resume = json!({"op":"resume_chat","target":main_target(&stopped),
+            "account":codex(&stopped)["account"],"id":format!("resume-{round}")});
+        if round == 1 {
+            let mut wrong = resume.clone();
+            wrong["account"] = json!("other");
+            wrong["id"] = json!("wrong-account");
+            host.reject(wrong);
+            let saved = host.accept(resume.clone());
+            assert_eq!(host.accept(resume), saved);
+            let idle = host.idle();
+            assert_eq!(agent(&idle, "main")["paused"], false);
+            assert_ne!(agent(&idle, "main")["can_resume_chat"], true);
+            assert_eq!(lab.inputs(), ["wait"]);
+        } else {
+            // A later send to the same stopped target invalidates the empty
+            // action even if that item is removed before the click arrives.
+            host.queue("keep this");
+            let queued = host.read("snapshot");
+            assert_eq!(main_target(&queued), main_target(&stopped));
+            assert_ne!(agent(&queued, "main")["can_resume_chat"], true);
+            assert_eq!(host.reject(resume.clone())["code"], "stale_target");
+            host.main(json!({"op":"delete","item_id":agent(&queued,"main")["queue"][0]["id"]}));
+            resume["id"] = json!("after-delete");
+            host.reject(resume);
+            let held = host.read("snapshot");
+            assert_eq!(agent(&held, "main")["paused"], true);
+            assert_eq!(agent(&held, "main")["queue"], json!([]));
+        }
+    }
+    host.quit();
+    lab.no_children();
+    assert_eq!(lab.inputs(), ["wait", "wait"]);
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to compile and pin the controlled peer"]
 fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() {
     let lab = Lab::new();
     let mut host = lab.connected();
@@ -385,6 +437,7 @@ fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() 
         "Stopped before sending. Review the queue before resuming."
     );
     assert!(paused["context_window"].is_null());
+    assert_ne!(paused["can_resume_chat"], true);
     assert_eq!(paused["queue"][1]["client_message_id"], "second");
     assert_eq!(paused["queue"][1]["text"], "next input");
     for id in ["original", "second"] {
@@ -741,6 +794,7 @@ fn stopping_and_steering_main_leave_nested_children_running_until_their_own_outc
             && agent(s, "main")["state"] != "stopping"
     });
     assert_descendants(&stopped, &active);
+    assert_ne!(agent(&stopped, "main")["can_resume_chat"], true);
     assert_eq!(lab.inputs().len(), 3, "Stop submitted a turn");
     host.main(json!({"op":"resume"}));
     host.queue("wait");

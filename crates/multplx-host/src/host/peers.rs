@@ -1,6 +1,6 @@
 //! Peer notes are authenticated data, independent of child commands, decisions,
 //! evidence and chat references. Keep the existing provider inventory and the
-//! normal scheduler. Only this owner can assign an origin or attempt a steer.
+//! normal scheduler. Only this owner can assign an origin.
 use super::*;
 use crate::{application::Values, coordinator::key, providers::SteerStatus, tools::digest};
 use events::search::{label, public};
@@ -24,6 +24,7 @@ pub(super) struct Note {
     intent: String,
     at: u64,
     reply_to: Option<String>,
+    // Retain historical steer receipts for idempotent retries and recovery.
     steer: bool,
     may_queue: bool,
 }
@@ -391,8 +392,7 @@ impl State {
         let Some(hash) = sender.active_peer() else {
             return true;
         };
-        // A peer-only wake can start one matching return turn. An additional
-        // message to an already working recipient can still steer in place.
+        // A peer-only wake can start one matching return turn.
         self.peers.get(hash).is_some_and(|original| {
             original.sender == recipient
                 && original.reply_to.is_none()
@@ -433,8 +433,8 @@ impl State {
         Ok(())
     }
 
-    // A proof of non-delivery can be converted to one ordinary routed input.
-    // No mailbox retry on unconfirmed delivery, crash or lost acknowledgement.
+    // For an older peer steer, only proven non-delivery permits one queued
+    // fallback. Human steers and unconfirmed deliveries never auto-retry.
     pub(super) fn observe_steer(
         &mut self,
         target: &Target,
@@ -586,15 +586,10 @@ impl Host {
         }
         let at = now();
         state.check_peer_limits(actor, &sender, &send.peer_id, at)?;
-        let may_queue = state.may_wake(source, &send.peer_id, send.reply_to.as_deref());
-        // A human may deliberately queue the next turn while the current
-        // one can still receive guidance. Never overtake an earlier route.
-        let steer = !recipient.queue.pending_route(&recipient.routed)
-            && self.check_steer(state, &target, BusyMode::Steer).is_ok();
-        if !steer && !may_queue {
+        if !state.may_wake(source, &send.peer_id, send.reply_to.as_deref()) {
             return Err(CHAIN.to_owned().into());
         }
-        let mut input = queue::Message {
+        let input = queue::Message {
             id: format!("peer-in-{hash}"),
             text: format!("From {}\n{}", source.peer_name(), send.text),
             attachments: vec![],
@@ -624,36 +619,18 @@ impl Host {
                 intent: fingerprint,
                 at,
                 reply_to: send.reply_to,
-                steer,
-                may_queue,
+                steer: false,
+                may_queue: true,
             },
         );
-        let control = if steer {
-            // A steering attempt does not reserve a queue ticket. Its own
-            // durable note and transcript receipt fence duplicates, leaving
-            // the queue ID free for one verified non-delivery fallback.
-            let chat = next.chat(&target)?;
-            chat.routed.insert(input.id.clone());
-            let row = chat.submission_row(&input, "steer_pending", Some(at));
-            chat.agent.messages.push(row);
-            next.quote_peer(&target.conversation_id, &mut input)?;
-            Some(Control::Steer {
-                id: input.id,
-                text: input.text,
-                attachments: vec![],
-            })
-        } else {
-            next.route(&target, input)?;
-            None
-        };
+        // An accepted steer can replace a streaming answer even when the
+        // provider completes the turn. Only a human may choose that tradeoff.
+        next.route(&target, input)?;
         next.check_space_for(&actor.conversation_id)?;
-        let value = replay(steer);
+        let value = replay(false);
         self.store
             .accept(receipt, intent, next, "peer", &value.to_string())?;
         self.schedule = true;
-        if let Some(control) = control {
-            self.submit(&target, control)?;
-        }
         Ok(value)
     }
 }

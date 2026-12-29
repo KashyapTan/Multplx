@@ -189,21 +189,17 @@ fn cross_branch_question_and_reply_wake_only_the_addressed_workers() {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic providers"]
-fn busy_steer_or_single_fifo_fallback_never_interrupts() {
-    for (provider, reject) in [("codex", false), ("codex", true), ("cursor", false)] {
+fn busy_peers_finish_their_answer_before_queued_messages() {
+    for (cursor, prior_work) in [(false, false), (false, true), (true, true)] {
         let lab = Lab::new();
         let mut host = lab.connected();
-        let cursor = provider == "cursor";
         let held = if cursor {
             connect(&lab, &mut host, "cursor");
             lab.mark("hold-cursor-turn");
             "controlled busy cursor"
         } else {
-            "wait"
+            "print sheet"
         };
-        if reject {
-            lab.mark("reject-steer");
-        }
         let mut start = batch(held);
         if cursor {
             start["items"][0]["provider"] = json!("cursor");
@@ -214,70 +210,47 @@ fn busy_steer_or_single_fifo_fallback_never_interrupts() {
             let a = agent(s, "leaf");
             a["state"] == "busy"
                 && a["target"]["turn_id"].is_string()
-                && (cursor || a["can_steer"] == true)
+                && (cursor || (a["can_steer"] == true && answer(s, "leaf") == "First line"))
         });
         let target = &agent(&live, "leaf")["target"];
-        host.accept(
-            json!({"op":"send","target":target,"mode":"queue","text":"Existing user work"}),
-        );
+        if prior_work {
+            host.accept(
+                json!({"op":"send","target":target,"mode":"queue","text":"Existing user work"}),
+            );
+        }
         host.queue("peer fixture notify leaf");
         let sent = host.idle();
-        let expected = if cursor {
-            "Notice queued"
-        } else {
-            "Notice steer_pending"
-        };
-        assert!(answer(&sent, "main").ends_with(expected), "{sent}");
-        let fallback = reject || cursor;
-        let observed = host.until(|s| {
-            let a = agent(s, "leaf");
-            assert_eq!(&a["target"], target);
-            if fallback {
-                a["queue"][1]["routed"] == true
-            } else {
-                a["messages"].as_array().unwrap().iter().any(|m| {
-                    m["role"] == "system"
-                        && m["text"] == "From Orchestrator\nNew finding"
-                        && m["status"] == "steer_accepted"
-                })
-            }
-        });
-        let queue = &agent(&observed, "leaf")["queue"];
-        assert_eq!(queue[0]["text"], "Existing user work");
-        assert_eq!(
-            queue.as_array().unwrap().len(),
-            if fallback { 2 } else { 1 }
-        );
+        assert_eq!(&agent(&sent, "leaf")["target"], target);
         if cursor {
             fs::remove_file(lab.controls.join("hold-cursor-turn")).unwrap();
         } else {
-            lab.mark("finish-wait");
+            lab.mark("finish-sheet");
         }
         let done = host.until(|s| idle(s, "leaf"));
-        let actual = inputs(&lab, agent(&done, "leaf"));
-        assert_eq!(&actual[..2], [held, "Existing user work"]);
-        assert_eq!(actual.len(), if fallback { 3 } else { 2 });
-        if fallback {
-            assert_eq!(envelope(&actual[2])["text"], "New finding");
-        }
-        let events = lab.events();
-        assert!(
-            !events
-                .iter()
-                .any(|e| e["event"] == "interrupt" || e["event"] == "turn/interrupt")
-        );
-        let steers: Vec<_> = events
-            .iter()
-            .filter(|e| e["event"] == "turn/steer")
-            .collect();
-        assert_eq!(steers.len(), usize::from(!cursor));
+        let leaf = agent(&done, "leaf");
         if !cursor {
-            assert_eq!(steers[0]["turn"], target["turn_id"]);
-            assert_eq!(
-                envelope(steers[0]["data"].as_str().unwrap())["text"],
-                "New finding"
-            );
+            let history = leaf["messages"].as_array().unwrap();
+            let first = history.iter().find(|m| m["role"] == "assistant").unwrap();
+            assert_eq!(first["text"], "First line\nLast line", "{history:?}");
+            assert_eq!(first["status"], "completed");
         }
+        assert!(answer(&sent, "main").ends_with("Notice queued"), "{sent}");
+        let queue = &agent(&sent, "leaf")["queue"];
+        let index = usize::from(prior_work);
+        assert_eq!(queue.as_array().unwrap().len(), index + 1);
+        assert_eq!(queue[index]["routed"], true);
+        let actual = inputs(&lab, leaf);
+        assert_eq!(actual.len(), index + 2);
+        assert_eq!(actual[0], held);
+        if prior_work {
+            assert_eq!(queue[0]["text"], "Existing user work");
+            assert_eq!(actual[1], "Existing user work");
+        }
+        assert_eq!(envelope(&actual[index + 1])["text"], "New finding");
+        assert!(!lab.events().iter().any(|e| matches!(
+            e["event"].as_str(),
+            Some("interrupt" | "turn/interrupt" | "turn/steer")
+        )));
         host.quit();
         lab.no_children();
     }

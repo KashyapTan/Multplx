@@ -16,6 +16,32 @@ extension ChatReference {
         label.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 
+    /// Work only from the already visible titles. Full labels and context
+    /// stay on the accessibility, help and removal controls.
+    static func chipTitles(_ chats: [Self], width: CGFloat, font: NSFont) -> [String] {
+        let titles = chats.map(\.title)
+        guard titles.count > 1 else { return titles }
+        let words = titles.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+        let keys = words.map { Set($0.map(normalized)) }
+        func fits(_ text: String) -> Bool {
+            (text as NSString).size(withAttributes: [.font: font]).width <= width
+        }
+        return titles.indices.map { index in
+            let title = titles[index]
+            let others = titles.indices.filter { $0 != index }
+            if fits(title), !others.contains(where: { normalized(titles[$0]) == normalized(title) }) {
+                return title
+            }
+            if let word = words[index].first(where: { word in
+                !others.contains(where: { keys[$0].contains(normalized(word)) })
+            }), fits(word) {
+                return word
+            }
+            // Identical or very long names still need a visible distinction.
+            return "\(index + 1) · \(title)"
+        }
+    }
+
     var subtitle: String? {
         guard sameTitle else { return role == "orchestrator" ? name : sessionTitle }
         let label = switch role {
@@ -132,12 +158,13 @@ struct ChatReferenceEntry: View {
 
 struct ChatReferenceChip: View {
     let chat: ChatReference
+    let title: String
 
     var body: some View {
         HStack(spacing: 5) {
             ChatReferenceAvatar(chat: chat, size: 20)
-            Text(verbatim: chat.title)
-                .lineLimit(1).truncationMode(.middle)
+            Text(verbatim: title)
+                .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: 150, alignment: .leading)
                 .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
                 .accessibilityIdentifier("chat-reference")
