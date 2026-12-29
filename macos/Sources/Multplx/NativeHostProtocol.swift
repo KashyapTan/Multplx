@@ -159,6 +159,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     mutating func prepareForOfflineCache() {
         promptSuggestion = nil
         canResumeChat = false
+        sentFilePreviews = nil
         if turnVerification == "awaiting_exit" {
             turnVerification = "unverified"
             if state == "idle", target.turnID != nil { state = "uncertain" }
@@ -176,6 +177,8 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     // user rows in this destination, including messages still in the queue.
     var chatReference: ChatReference?
     var chatReferences: [String: [ChatReference]]?
+    /// Live display hint only. Missing on older hosts and in the offline cache.
+    var sentFilePreviews: Set<String>?
     /// Parent disposition at the snapshot cursor. Missing on older hosts.
     var parentDelivered: Bool?
     /// Completion of this revision only. Older hosts may not report a time.
@@ -223,6 +226,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case reportedContext = "context_window", savedImages = "saved_images"
         case promptSuggestion = "prompt_suggestion"
         case chatReference = "chat_reference", chatReferences = "chat_references"
+        case sentFilePreviews = "sent_file_previews"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"
         case archiveBlocker = "archive_blocker", reportingBlocker = "reporting_blocker", canArchive = "can_archive"
         case completionBlocker = "completion_blocker", cancellationBlocker = "cancellation_blocker"

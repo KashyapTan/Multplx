@@ -6,7 +6,7 @@
 //! invalidate the read model; a missing cursor calls for a new snapshot.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 mod events;
@@ -1258,6 +1258,9 @@ pub struct Agent {
     pub chat_reference: Option<ChatReference>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub chat_references: BTreeMap<String, Vec<ChatReference>>,
+    /// Current app-only display hint. Each read independently checks the live row.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub sent_file_previews: BTreeSet<String>,
     /// Saved originals remain discoverable when transcript rows are clipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_images: Vec<ChatImage>,

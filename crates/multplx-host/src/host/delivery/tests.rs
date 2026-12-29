@@ -903,7 +903,12 @@ fn sent_file_fixture(temp: &TempDir, bytes: &[u8]) -> (Host, Target, String) {
     );
     state.chat(&target).unwrap().account = Some("fixture".into());
     assert!(state.sent_attachment(&target, FIRST, &file).is_err());
-    let chat = state.chat(&target).unwrap();
+    complete_file_send(state.chat(&target).unwrap());
+    host.store.commit(state).unwrap();
+    (host, target, file)
+}
+
+fn complete_file_send(chat: &mut Chat) {
     let Some(QueueEffect::Start { turn_id, message }) = chat.queue.release().unwrap() else {
         panic!()
     };
@@ -919,8 +924,61 @@ fn sent_file_fixture(temp: &TempDir, bytes: &[u8]) -> (Host, Target, String) {
             },
         )
         .unwrap();
-    host.store.commit(state).unwrap();
-    (host, target, file)
+}
+
+#[test]
+fn sent_file_buttons_follow_handoff_and_reopening_even_when_separator_is_clipped() {
+    for reopen in [false, true] {
+        let temp = TempDir::new().unwrap();
+        let (mut host, mut target, file) = sent_file_fixture(&temp, b"example");
+        assert!(host.snapshot().agents[0].sent_file_previews.contains(FIRST));
+        assert!(
+            host.snapshot_for(&target.conversation_id).agents[0]
+                .sent_file_previews
+                .is_empty()
+        );
+        let mut state = host.store.state().clone();
+        if reopen {
+            let chat = state.chat(&target).unwrap();
+            target.revision += 1;
+            chat.agent.target = target.clone();
+            chat.follow_up = Some((target.clone(), RETRY.into()));
+            state.tree = Tree::new(&target, DEFAULT_ACTIVE_TURNS, 1);
+        } else {
+            let chat = state.chat(&target).unwrap();
+            chat.handoff = Some(
+                serde_json::from_value(serde_json::json!({
+                    "id":"transfer", "source":target, "provider":"codex",
+                    "input":"next", "hold_saved":false
+                }))
+                .unwrap(),
+            );
+            let mut boundary = chat.agent.messages[0].clone();
+            boundary.id = crate::coordinator::key("handoff", &["transfer", "queued"]);
+            boundary.role = "system".into();
+            boundary.attachments.clear();
+            chat.agent.messages.push(boundary);
+        }
+        let chat = state.chat(&target).unwrap();
+        chat.apply(RETRY, &send(&target, vec![file.clone()]))
+            .map_err(|e| e.1)
+            .unwrap();
+        complete_file_send(chat);
+        assert!(state.sent_attachment(&target, FIRST, &file).is_err());
+        assert!(state.sent_attachment(&target, RETRY, &file).is_ok());
+        host.store.commit(state).unwrap();
+        let mut snapshot = host.snapshot();
+        let agent = &mut snapshot.agents[0];
+        agent.messages.retain(|row| row.role == "user");
+        assert_eq!(agent.messages.len(), 2);
+        assert_eq!(agent.sent_file_previews, [RETRY.to_string()].into());
+        assert!(
+            host.store.state().chats[&target.conversation_id]
+                .agent
+                .sent_file_previews
+                .is_empty()
+        );
+    }
 }
 
 fn preview(host: &mut Host, target: &Target, handle_id: &str, switch_account: bool) -> Reply {

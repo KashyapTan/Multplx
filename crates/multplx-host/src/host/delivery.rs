@@ -79,6 +79,57 @@ impl Chat {
 }
 
 impl State {
+    // Derive display hints from the full transcript before clipping. A retained
+    // row can predate the handoff or reopening that created the current binding.
+    fn sent_rows(&self, target: &Target) -> Option<(&Chat, &[Message])> {
+        self.check(target).ok()?;
+        let chat = &self.chats[&target.conversation_id];
+        if !self.in_selected_session(&target.conversation_id)
+            || target.is_side_chat()
+            || chat.bound_account(self).is_err()
+            || chat.pending_handoff.is_some()
+        {
+            return None;
+        }
+        Some((chat, chat.side_rows(&self.tree).ok()?))
+    }
+
+    pub(super) fn project_sent_files(&self, agent: &mut Agent) {
+        let Some((chat, rows)) = self.sent_rows(&agent.target) else {
+            return;
+        };
+        for row in rows {
+            if row.role != "user"
+                || row.status != "completed"
+                || row.attachments.is_empty()
+                || !chat.queue.accepted_send(&row.id)
+                || chat.routed.contains(&row.id)
+                || chat.queue.outstanding(&row.id)
+            {
+                continue;
+            }
+            let mut files = row
+                .attachments
+                .iter()
+                .filter(|id| id.starts_with("att_"))
+                .peekable();
+            if files.peek().is_some()
+                && files.all(|id| self.attachments.sent_file(&agent.target, id).is_ok())
+            {
+                agent.sent_file_previews.insert(row.id.clone());
+            }
+        }
+        // Reject ambiguous message IDs without indexing the entire history.
+        if !agent.sent_file_previews.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            for row in rows {
+                if agent.sent_file_previews.contains(&row.id) && !seen.insert(&row.id) {
+                    agent.sent_file_previews.remove(&row.id);
+                }
+            }
+        }
+    }
+
     /// Only a completed direct composer row in the current assignment can
     /// authorize a preview. A pinned ID alone can also belong to an old edit.
     pub(super) fn sent_attachment(
@@ -88,24 +139,14 @@ impl State {
         handle: &str,
     ) -> Result<crate::attachments::SentFile, String> {
         const UNAVAILABLE: &str = "This file is unavailable in the current conversation.";
-        self.check(target).map_err(|_| UNAVAILABLE)?;
-        let chat = &self.chats[&target.conversation_id];
-        if !self.in_selected_session(&target.conversation_id)
-            || target.is_side_chat()
-            || chat.bound_account(self).is_err()
-            || chat.pending_handoff.is_some()
-            || !chat.queue.accepted_send(message)
+        let (chat, rows) = self.sent_rows(target).ok_or(UNAVAILABLE)?;
+        if !chat.queue.accepted_send(message)
             || chat.routed.contains(message)
             || chat.submission_state(message) != Some(SubmissionState::Settled)
         {
             return Err(UNAVAILABLE.into());
         }
-        // Do not reach behind an account handoff or a reopened assignment.
-        let mut matches = chat
-            .side_rows(&self.tree)
-            .map_err(|_| UNAVAILABLE)?
-            .iter()
-            .filter(|row| row.id == message);
+        let mut matches = rows.iter().filter(|row| row.id == message);
         let row = matches.next().ok_or(UNAVAILABLE)?;
         if matches.next().is_some()
             || row.role != "user"

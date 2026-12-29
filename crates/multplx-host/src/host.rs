@@ -326,6 +326,7 @@ impl State {
             has_pending_effects: None,
             turn_verification: None,
             question_account_matches: None,
+            sent_file_previews: Default::default(),
         };
         Chat {
             agent,
@@ -761,6 +762,7 @@ impl Host {
                     agent.can_compact = false;
                 } else if include_history {
                     state.project_references(chat, &mut agent);
+                    state.project_sent_files(&mut agent);
                 }
                 chat.project_assignment_actions(state, &mut agent);
                 if include_history && agent.parent_id.is_some() && !agent.target.is_side_chat() {
@@ -888,6 +890,7 @@ impl Host {
                 for row in agent.messages.drain(..n) {
                     if row.role == "user" {
                         agent.chat_references.remove(&row.id);
+                        agent.sent_file_previews.remove(&row.id);
                     }
                 }
             }

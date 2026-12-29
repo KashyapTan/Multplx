@@ -50,9 +50,25 @@ struct SentAttachmentTests {
     private func sender() -> NativeAgent {
         var main = ChatFixture.agent(state: "idle", turn: nil)
         main.questionAccountMatches = true
+        main.sentFilePreviews = ["original"]
         main.messages = [NativeMessage(id: "original", role: "user", text: "Read", status: "completed",
                                        attachments: [file])]
         return main
+    }
+
+    @Test func retainedHistoryOnlyOffersTheHostSelectedRowEvenWithoutTheSeparator() throws {
+        var main = sender()
+        main.historyTruncated = true
+        main.messages.insert(.init(id: "previous", role: "user", text: "Read", status: "completed",
+                                   attachments: [file]), at: 0)
+        let live = try JSONDecoder().decode(NativeAgent.self, from: JSONEncoder().encode(main))
+        let rows = ChatTranscript.rows(for: live)
+        #expect(rows.map(\.id) == ["previous", "original"])
+        #expect(rows.first?.sentFileTarget == nil)
+        #expect(rows.last?.sentFileTarget == live.target)
+        main.prepareForOfflineCache()
+        #expect(main.sentFilePreviews == nil)
+        #expect(ChatTranscript.rows(for: main).allSatisfy { $0.sentFileTarget == nil })
     }
 
     @Test func explicitClickRoutesTheCurrentSentRowOnlyAndLeavesTextInert() async throws {

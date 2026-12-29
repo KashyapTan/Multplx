@@ -420,6 +420,7 @@ impl State {
                 has_pending_effects: None,
                 turn_verification: None,
                 question_account_matches: None,
+                sent_file_previews: Default::default(),
             };
             if self.chats.contains_key(cid) {
                 return Err("Conversation already exists.".into());

@@ -20,6 +20,7 @@ struct SentAttachment: Encodable, Hashable, Sendable {
 extension NativeMessage {
     func canPreviewFiles(in agent: NativeAgent) -> Bool {
         !attachments.isEmpty && role == "user" && status == "completed" &&
+            agent.sentFilePreviews?.contains(id) == true &&
             agent.questionAccountMatches == true && !agent.handoffPending && agent.target.taskID != "side_chat"
     }
 }
