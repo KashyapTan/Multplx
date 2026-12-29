@@ -241,6 +241,36 @@ fn check_library_guidance(inventory: &[Value]) {
 }
 
 #[test]
+fn conversational_answers_and_delegated_writing_have_distinct_delivery_guidance() {
+    for role in ["orchestrator", "coordinator", "researcher", "implementer"] {
+        let snapshot = starting(role);
+        let actor = &snapshot.agents.last().unwrap().target;
+        let startup = tools::instructions(&snapshot, actor, "Accepted scope").unwrap();
+        let (directions, _) = startup.rsplit_once('\n').unwrap();
+        assert_eq!(
+            directions.contains("Answer self-contained chat and writing requests directly"),
+            role == "orchestrator"
+        );
+        if role == "orchestrator" {
+            for phrase in [
+                "Respect explicit limits on delegation, tools and project access",
+                "delegate substantive work including small fixes, research and reviews",
+                "researcher without project_id",
+                "without polling or claiming failure",
+                "verify the actual deliverable before accepting with mx_deliver",
+                "Return the requested content to the user",
+            ] {
+                assert!(directions.contains(phrase), "{phrase}");
+            }
+        } else {
+            assert!(directions.contains("full requested text in artifact"));
+            assert!(directions.contains("mx_report_status done with its evidence_id"));
+            assert!(directions.contains("A chat reply alone does not report to your parent"));
+        }
+    }
+}
+
+#[test]
 fn recovery_requires_a_current_assignment_and_owner() {
     let mut snapshot = starting("reviewer");
     let old = snapshot.agents[1].target.clone();

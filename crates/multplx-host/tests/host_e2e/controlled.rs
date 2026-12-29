@@ -372,22 +372,34 @@ fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() 
     );
     assert_eq!(active["status"], "saved");
     assert_eq!(active["submission_state"], "active");
+    host.main(json!({"op":"send","mode":"queue","id":"second","text":"next input"}));
     host.accept(json!({"op":"stop","target":main_target(&pending)}));
     assert_eq!(agent(&host.read("snapshot"), "main")["state"], "stopping");
+    host.reject(json!({"op":"resume","target":main_target(&pending)}));
     lab.mark("release-ready");
-    let stopped = host.until(|s| agent(s, "main")["state"] == "failed");
+    let stopped = host.until(|s| agent(s, "main")["state"] != "stopping");
+    let paused = agent(&stopped, "main");
+    assert_eq!(paused["state"], "interrupted", "{}", paused["reason"]);
     assert_eq!(
-        agent(&stopped, "main")["reason"],
-        "Provider continuity or admission changed before submission."
+        paused["reason"],
+        "Stopped before sending. Review the queue before resuming."
     );
+    assert!(paused["context_window"].is_null());
+    assert_eq!(paused["queue"][1]["client_message_id"], "second");
+    assert_eq!(paused["queue"][1]["text"], "next input");
+    for id in ["original", "second"] {
+        let saved = host.main(json!({"op":"inspect_send","request_id":id}));
+        assert_eq!(saved["status"], "saved");
+        assert_eq!(saved["submission_state"], "queued");
+    }
     assert_eq!(main_target(&stopped), main_target(&pending));
-    for snapshot in [&rejected, &stopped] {
+    for (snapshot, count) in [(&rejected, 1), (&stopped, 2)] {
         let main = agent(snapshot, "main");
         let mut expected = target.clone();
         expected["execution_id"] = main["target"]["execution_id"].clone();
         assert_eq!(main["target"], expected);
         assert_eq!(main["paused"], true);
-        assert_eq!(main["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(main["queue"].as_array().unwrap().len(), count);
         assert_eq!(main["queue"][0]["text"], request["text"]);
         assert_eq!(main["queue"][0]["client_message_id"], request["id"]);
         assert_eq!(main["messages"], agent(&original, "main")["messages"]);
@@ -410,6 +422,29 @@ fn refused_handshakes_keep_the_original_input_without_binding_the_new_session() 
     assert_eq!(sessions("stdin-closed"), opened);
     assert!(sessions("turn/start").is_empty());
     assert!(lab.inputs().is_empty());
+
+    // Restart alone must not send either prompt. One explicit Resume sends
+    // both saved inputs once, in order, on a fresh provider thread.
+    let mut next = lab.launch();
+    let restored = next.read("hello");
+    let main = agent(&restored, "main");
+    assert_eq!(main["state"], "interrupted");
+    assert_eq!(main["queue"], paused["queue"]);
+    assert_eq!(main["paused"], true);
+    assert!(lab.inputs().is_empty());
+    next.main(json!({"op":"resume"}));
+    let done = next.idle();
+    let session = &main_target(&done)["session_id"];
+    assert!(session.is_string() && !opened.contains(session));
+    assert_eq!(lab.inputs(), ["keep this exact input", "next input"]);
+    assert!(
+        lab.events()
+            .iter()
+            .filter(|e| e["event"] == "input")
+            .all(|e| e["session"] == *session)
+    );
+    next.quit();
+    lab.no_children();
 }
 
 #[test]

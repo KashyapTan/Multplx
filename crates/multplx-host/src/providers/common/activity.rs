@@ -181,6 +181,16 @@ mod tests {
             (mcp.text().as_str(), mcp.status),
             ("Integration tool", "failed")
         );
+        let workspace = ToolActivity::codex(
+            "dynamicToolCall",
+            &json!({"status":"completed","success":false,"tool":"mx_application",
+                "arguments":{"request":"PRIVATE"},"contentItems":[{"type":"inputText","text":"PRIVATE"}]}),
+        );
+        assert_eq!(
+            (workspace.text().as_str(), workspace.status),
+            ("Workspace tool", "failed")
+        );
+        assert!(!format!("{workspace:?}").contains("PRIVATE"));
         let search = ToolActivity::codex("webSearch", &json!({"query":"PRIVATE"}));
         assert_eq!(
             (search.text().as_str(), search.status),

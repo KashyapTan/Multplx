@@ -356,6 +356,57 @@ fn failed_late_or_uncertain_cancellation_keeps_the_follow_up_paused() {
 }
 
 #[test]
+fn stopped_before_submission_requires_a_clean_stop_and_restores_the_same_input() {
+    let mut q = QueueState::new("chat");
+    q.apply("a", send("a", Mode::Queue, None)).unwrap();
+    let ticket = start(&mut q, "a");
+    q.apply("b", send("b", Mode::Queue, None)).unwrap();
+    let held = hold(&mut q, 0);
+    assert!(q.observe(&ticket, Event::StoppedBeforeSubmission).is_err());
+    q.apply("stop", Command::Stop { turn_id: None }).unwrap();
+    for event in [
+        started("live"),
+        Event::Uncertain {
+            reason: "lost".into(),
+        },
+    ] {
+        let mut changed = q.clone();
+        changed.observe(&ticket, event).unwrap();
+        assert!(
+            changed
+                .observe(&ticket, Event::StoppedBeforeSubmission)
+                .is_err()
+        );
+        assert!(changed.active().is_some());
+    }
+    let mut rejected = q.clone();
+    rejected
+        .observe(
+            &ticket,
+            Event::NotSubmitted {
+                reason: "Rejected".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(rejected.state(), "failed");
+    assert_eq!(rejected.reason(), Some("Rejected"));
+
+    q.observe(&ticket, Event::StoppedBeforeSubmission).unwrap();
+    let mut q = saved(&q);
+    assert_eq!(q.state(), "interrupted");
+    assert_eq!(q.release(), Ok(None));
+    assert_eq!(q.items()[0].attachments, ["attachment-a"]);
+    assert_eq!(q.items()[1].id, held);
+    assert!(q.items()[1].held);
+    q.apply("resume", Command::Resume).unwrap();
+    let next = start(&mut q, "a");
+    assert_ne!(ticket, next);
+    q.observe(&next, verified("live", Outcome::Completed))
+        .unwrap();
+    assert_eq!(q.release(), Ok(None));
+}
+
+#[test]
 fn stop_waits_for_late_start_but_steer_never_retargets_it() {
     let mut q = QueueState::new("chat");
     q.apply("a", send("a", Mode::Queue, None)).unwrap();

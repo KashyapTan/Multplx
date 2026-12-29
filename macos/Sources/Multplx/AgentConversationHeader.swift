@@ -13,6 +13,7 @@ struct AgentConversationHeader<Options: View>: View {
     var handoff: AgentHandoff?
     var threadControls: AgentThreadControls?
     var allowsSideChat = true
+    var threadProject: String?
     @ViewBuilder let options: () -> Options
     @FocusState private var focusedTab: AgentWorkspaceTab?
 
@@ -76,7 +77,18 @@ struct AgentConversationHeader<Options: View>: View {
             }
             HStack(spacing: 22) {
                 ForEach(AgentWorkspaceTab.tabs) { section in
-                    sectionButton(section)
+                    sectionButton(section).layoutPriority(1)
+                }
+                if tab == .transcript, let threadProject {
+                    AstraLabel(threadProject, icon: "folder")
+                        .font(.astra(size: 12, weight: .medium))
+                        .foregroundStyle(AstraStyle.muted)
+                        .lineLimit(1).truncationMode(.middle)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: "Project, \(threadProject)"))
+                        .accessibilityIdentifier("agent-thread-project")
+                        .help(Text(verbatim: threadProject))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
         }

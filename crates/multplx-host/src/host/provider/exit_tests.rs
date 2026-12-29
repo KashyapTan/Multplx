@@ -42,6 +42,52 @@ fn gone() -> u32 {
     child.id()
 }
 
+#[test]
+fn stop_during_preparation_restores_unsent_input_without_hiding_errors() {
+    for failure in [None, Some("Preparation failed")] {
+        let tmp = TempDir::new().unwrap();
+        let mut host = open(&tmp);
+        let selected = host.store.state().chats[MAIN].agent.target.clone();
+        host.handle(&send("first", &selected))
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let mut state = host.store.state().clone();
+        let target = state.reserve_turn(&selected).unwrap().unwrap();
+        state
+            .chat(&target)
+            .unwrap()
+            .queue
+            .apply("stop", QueueCommand::Stop { turn_id: None })
+            .unwrap();
+        let projects = failure.map_or_else(
+            || Ok(state.projects.clone()),
+            |reason| Err(reason.to_owned()),
+        );
+        host.store.commit(state).unwrap();
+        host.update(Update::Prepared(Box::new(Preparation {
+            target,
+            projects,
+            library: None,
+        })))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+        let state = host.store.state();
+        let chat = &state.chats[MAIN];
+        assert!(host.runs.is_empty() && chat.execution.is_none());
+        assert!(chat.queue.paused() && !chat.queue.ready());
+        assert_eq!(chat.queue.items()[0].text, "Input for first");
+        assert_eq!(state.tree.active(), 0);
+        if let Some(reason) = failure {
+            assert_eq!(chat.queue.state(), "failed");
+            assert_eq!(chat.queue.reason(), Some(reason));
+        } else {
+            assert_eq!(chat.queue.state(), "interrupted");
+            assert_eq!(
+                chat.queue.reason(),
+                Some("Stopped before sending. Review the queue before resuming.")
+            );
+        }
+    }
+}
+
 enum Stage {
     BeforeAck { stop: bool },
     ClosedMailbox,

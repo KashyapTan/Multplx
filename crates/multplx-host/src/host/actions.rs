@@ -915,6 +915,14 @@ impl Host {
                     } if operation == "list_peers" => {
                         return Ok(Some(state.list_peers(actor, arguments)?));
                     }
+                    // Worker access grants preferences, never the agents inventory.
+                    // Point the provider to its scoped reads instead of suggesting approval.
+                    Inspect { operation, .. } if operation == "agents" && !actor.is_main() => {
+                        return Err(Fault(
+                            "invalid_state",
+                            "This role cannot inspect the agents inventory. Use mx_inspect for your own work and direct child bindings. In mx_application, inspect list_peers to find teammates in this session. The list may be empty.".into(),
+                        ));
+                    }
                     Inspect {
                         operation,
                         arguments,

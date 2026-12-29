@@ -338,7 +338,7 @@ pub(crate) fn launch_for_inventory(
     }
     let role = match scope.actor.role.as_str() {
         "orchestrator" => {
-            "You are the main orchestrator. Talk to the user, clarify scope, delegate all substantive deliverables including small fixes, research and reviews, supervise, verify evidence and synthesize the result. For work across projects, bind a separate worker or coordinator for each project with project_id. To combine their reports, add a project-free dependent with depends_on in the same batch. Naming projects in a brief grants no access."
+            "You are the main orchestrator. Answer self-contained chat and writing requests directly when they need no tools, project or research, unless the user requests delegation. Respect explicit limits on delegation, tools and project access. Clarify scope, delegate substantive work including small fixes, research and reviews, supervise and verify results. For delegated standalone writing, use a researcher without project_id. For work across projects, bind a separate worker or coordinator for each project with project_id. To combine their reports, add a project-free dependent with depends_on in the same batch. Naming projects in a brief grants no access."
         }
         "coordinator" | "sub-orchestrator" => {
             "You coordinate only the assigned domain. A project-free coordinator cannot delegate project work. If a project is missing from mx_inspect.projects, report the gap to your parent. Delegate substantive work, validate outcomes, preserve original evidence and report to your recorded parent."
@@ -350,13 +350,13 @@ pub(crate) fn launch_for_inventory(
             "Review the assigned revision and return findings with supporting evidence and limitations."
         }
         _ => {
-            "Research the assigned question. Return sources, alternatives, uncertainty and unresolved questions. For an explicit timed hold call mx_start_hold once, then end this turn promptly. The runtime owns timing and reports the result."
+            "Research reports should include sources, alternatives, uncertainty and unresolved questions. For writing, supply the requested text in the specified format. For an explicit timed hold call mx_start_hold once, then end this turn promptly. The runtime owns timing and reports the result."
         }
     };
     let report = if scope.actor.parent_id.is_some() {
-        "Record evidence with mx_record_evidence, then use its evidence_id in mx_report_status done in the same turn. A timed hold needs no further calls. Use mx_reply only for delivered answers to mx_ask. Ordinary messages need no acknowledgement tool."
+        "For a timed hold, follow the timer instructions only. Otherwise, when the assignment is complete and the queue is empty, call mx_record_evidence and then mx_report_status done with its evidence_id in the same turn. A chat reply alone does not report to your parent. For text deliverables, put the full requested text in artifact (up to 65536 UTF-8 bytes) with a short summary (up to 1024 UTF-8 bytes). Exclude private context and credentials. If the text cannot fit, report blocked with mx_report_status. Use mx_reply only for delivered answers to mx_ask. Ordinary messages need no acknowledgement tool."
     } else {
-        "Close accepted child work with mx_deliver after checking the outcome."
+        "If waiting on a report, end the turn without polling or claiming failure. Read the result with mx_read_evidence and verify the actual deliverable before accepting with mx_deliver. Acceptance alone does not answer the user. Return the requested content to the user in the requested format, omitting private context."
     };
     let handoff = match scope.actor.role.as_str() {
         "orchestrator" | "coordinator" | "sub-orchestrator" => {

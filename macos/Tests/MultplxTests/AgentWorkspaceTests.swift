@@ -417,6 +417,42 @@ struct AgentWorkspaceTests {
         #expect(await fixture.peer.writes.isEmpty)
     }
 
+    @Test func individualThreadProjectKeepsItsFullNameBesideTheTabsAtMaximumZoom() async throws {
+        let name = "North Coast production observatory and community archives · 123456"
+        let header = AgentConversationHeader(title: "Thread 1", tab: .constant(.transcript),
+            optionsOpen: .constant(false), destinations: AgentWorkspaceTab.destinations, editing: false,
+            close: {}, threadProject: name) { EmptyView() }
+            .astraPanel().workspaceScale(1.3)
+            .environment(\.accessibilityEnabled, true)
+        let view = HostedView(header, width: 546, height: 140)
+        defer { view.close() }
+        func item(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+        try await view.wait(for: "project label") { item("agent-thread-project") != nil }
+        let project = try #require(item("agent-thread-project"))
+        #expect(project.label == "Project, \(name)" && project.help == name)
+        let timeline = try #require(item("agent-tab-timeline")?.frame)
+        let frame = try #require(project.frame)
+        #expect(timeline.maxX < frame.minX && frame.width > 0)
+    }
+
+    @Test func individualProjectLabelUsesTheBindingEvenAfterTheSessionDefaultChanges() throws {
+        var state = AgentFixture.snapshot()
+        let direct = AgentFixture.sidebarThread(1)
+        var scratch = AgentFixture.sidebarThread(2)
+        scratch.projectID = nil
+        state.agents += [direct, scratch]
+        state.agents[0].projectID = "other"
+        state.projects = [
+            NativeProject(id: "shop", name: "/fixture/private/Shop", path: "/fixture/first"),
+            NativeProject(id: "other", name: "Shop", path: "/fixture/second")
+        ]
+        let expected = WorkspaceLocation.distinguish("Shop", id: "shop")
+        #expect(try AgentSample.scope(state, id: direct.id).threadProjectLabel == expected)
+        #expect(try AgentSample.scope(state, id: scratch.id).threadProjectLabel == nil)
+        #expect(try AgentSample.scope(state, id: "main").threadProjectLabel == nil)
+        #expect(try AgentSample.scope(state, id: "leaf").threadProjectLabel == nil)
+    }
+
     @Test(arguments: [760, 1240])
     func individualThreadCanSwitchAndReferenceSessionPeers(width: Int) async throws {
         let domain = "IndividualSidebar.\(UUID())"
@@ -463,6 +499,9 @@ struct AgentWorkspaceTests {
             workspace.sheet?.agent?.node.hostAgent?.target == direct.target &&
                 (width == 760 ? button("agent-threads-open") != nil : button(row)?.isSelected == true)
         }
+        try await view.wait(for: "bound project before the first prompt") {
+            view.widgetElements().contains { $0.id == "agent-thread-project" && $0.label == "Project, Shop" }
+        }
         let editor = workspace.chat.drafts.drafts(for: direct.target)
         #expect(editor !== draft && editor.draft.text.isEmpty)
         let reference = try #require(ChatReferenceDrop(id: "two").resolve(host: workspace.host, recipient: direct))
@@ -475,6 +514,9 @@ struct AgentWorkspaceTests {
         #expect(ChatReferenceDrop(id: "one").resolve(host: workspace.host, recipient: direct) == nil)
         let selection = try #require(workspace.sheet?.agent)
         #expect(workspace.openThread(main.target, from: selection, in: fixture.snapshot))
+        try await view.wait(for: "main without individual thread project") {
+            !view.widgetElements().contains { $0.id == "agent-thread-project" }
+        }
         #expect(workspace.chat.drafts.drafts(for: main.target) === draft)
         #expect(draft.draft.text == "Keep this in main" && draft.draft.chatReferences.isEmpty)
         #expect(editor.draft.chatReferences == [reference])

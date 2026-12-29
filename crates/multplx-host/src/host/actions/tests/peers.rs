@@ -547,6 +547,70 @@ fn direct_thread(host: &mut Host, main: &Target) -> Target {
 }
 
 #[test]
+fn individual_thread_can_find_and_message_a_peer_without_inventory_or_control() {
+    let (_tmp, mut host, main, child) = pair();
+    let thread = direct_thread(&mut host, &main);
+    host.handle(&Request {
+        v: VERSION,
+        id: "follow-up".into(),
+        command: Command::Send {
+            target: thread.clone(),
+            text: "Check with the researcher".into(),
+            mode: BusyMode::Queue,
+            attachments: vec![],
+            chat_reference_ids: vec![],
+        },
+    })
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let worker = start(&mut host, thread);
+    let view = call(&mut host, &worker, "scope", "mx_inspect", json!({}));
+    assert_eq!(view["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(view["agents"][0]["task"], worker.task_id);
+    assert!(view["agents"][0]["binding"].is_null());
+
+    let roster = list(&mut host, &worker, "Researcher");
+    let peer = &roster[0];
+    assert_eq!(peer["name"], "Researcher");
+    assert!(peer.get("binding").is_none());
+    let token = binding(&mut host, &main, "binding", &child.task_id);
+    assert!(token.is_string());
+    let discover = call(
+        &mut host,
+        &worker,
+        "access",
+        "mx_application",
+        json!({"request":r#"{"action":"discover"}"#}),
+    );
+    assert_eq!(discover["permissions"]["scope"], "preferences");
+    let before = host.store.cursor();
+    assert!(
+        host.call(&worker, "cancel", "mx_cancel", json!({"binding":token}))
+            .is_err()
+    );
+    let Err(Fault("invalid_state", reason)) = host.call(
+        &worker,
+        "inventory",
+        "mx_application",
+        json!({"request":r#"{"action":"inspect","operation":"agents"}"#}),
+    ) else {
+        panic!("expected worker inventory denial")
+    };
+    assert_eq!(host.store.cursor(), before);
+    assert!(
+        reason.contains("list_peers") && reason.contains("mx_inspect"),
+        "{reason}"
+    );
+
+    let args = send(&peer["id"], "ask");
+    let receipt = tool(&mut host, &worker, "note", "send_peer", args).unwrap();
+    assert_eq!(status(&mut host, &worker, &receipt), "queued");
+    assert_eq!(
+        host.store.state().tree.children(&main).unwrap(),
+        vec![child]
+    );
+}
+
+#[test]
 fn individual_thread_accepts_peer_wake_only_after_human_send_without_granting_authority() {
     let (_tmp, mut host, main, child) = pair();
     let thread = direct_thread(&mut host, &main);

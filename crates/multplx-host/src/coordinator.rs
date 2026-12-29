@@ -475,7 +475,7 @@ impl Tree {
         }
         let Some(a) = &node.assignment else {
             return Ok(format!(
-                "You are the main orchestrator. Delegate substantive work, validate results and deliver to the user. Only humans merge.\n{pending}"
+                "You are the main orchestrator. Respect the requested scope, delegate substantive work and deliver verified results to the user. Only humans merge.\n{pending}"
             ));
         };
         let role = match a.task.role {
@@ -483,7 +483,7 @@ impl Tree {
                 "Scoped coordinator. Delegate substantive work and return a coordination report."
             }
             AssignmentRole::Researcher => {
-                "Researcher. Return a report with sources and limitations."
+                "Researcher. Return the requested text. Include sources and limitations for research."
             }
             AssignmentRole::Reviewer => {
                 "Reviewer. Return a report with findings and supporting evidence."
