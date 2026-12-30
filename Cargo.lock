@@ -1210,6 +1210,7 @@ dependencies = [
  "flate2",
  "http",
  "libproc",
+ "log",
  "memchr",
  "multplx-core",
  "multplx-domain",

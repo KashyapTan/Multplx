@@ -13,6 +13,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 - [Your first task in Multplx for Mac](mac-getting-started.md) walks you through sign-in, your first message and where to find replies.
 - [Multplx for Mac](mac-app.md) covers source installation, the standalone app, provider limits and update recovery.
 - [Create a custom widget](mac-app.md#create-a-custom-widget) explains how to request a widget, revise it from another chat and manage it in Settings.
+- [Secrets](mac-app.md#secrets) explains how to save a credential, review agent requests and connect a private widget feed.
 - [Native Mac builds](../CONTRIBUTING.md#native-mac-builds) covers build prerequisites and verification.
 
 ## Command-line workspace

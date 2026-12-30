@@ -49,7 +49,8 @@ public struct HostOperation: Sendable {
         }
         let widget = envelope?.action?.request
         let widgetRead = op == "settings" && action == "widgets" &&
-            (widget?.action == "catalog" || (widget?.action == "call" &&
+            (widget?.action == "catalog" || widget?.action == "private_read" ||
+             widget?.action == "private_poll" || (widget?.action == "call" &&
                 (widget?.method == "storage.read" || widget?.method == "data.read")))
         let source = envelope?.provider ?? envelope?.action?.provider
         provider = source.flatMap { ["codex", "claude", "cursor"].contains($0) ? $0 : nil }

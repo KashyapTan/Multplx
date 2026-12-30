@@ -130,7 +130,14 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
         let _ = done.send(written);
     });
     let mut cursor = host.store.cursor();
-    let mut widget_status = (host.widgets.revision, host.widgets.error);
+    let revisions = |host: &Host| {
+        (
+            host.widgets.revision,
+            host.widgets.error,
+            host.secrets.revision,
+        )
+    };
+    let mut ephemeral_status = revisions(&host);
     let mut projected_reads = ProjectedReads::default();
     let mut label_reads = setup::model_labels::Pending::default();
     let mut quit = None;
@@ -152,7 +159,7 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
                 && !host.schedule;
             match rx.recv_timeout(Duration::from_millis(if idle { 100 } else { 10 })) {
                 Ok(Ok(bytes)) => {
-                    if let Some(reply) = process(&mut host, &bytes) {
+                    if let Some(reply) = process(&mut host, &bytes.0) {
                         if host.quitting {
                             quit = Some(reply);
                             break;
@@ -179,6 +186,9 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
             }
         }
         host.pump()?;
+        // A viewer can disappear before collecting a private response. Reap
+        // it on the existing transport tick, even without another widget call.
+        host.widgets.expire_private_reads();
         for reply in host.results.drain(..) {
             pending.push(reply)?;
         }
@@ -215,10 +225,10 @@ pub fn serve(home: &Path) -> Result<(), HostFailure> {
             && pending.blocked_since.is_none()
             && (projected_reads.settled(&host)
                 || cursor != host.store.cursor()
-                || widget_status != (host.widgets.revision, host.widgets.error))
+                || ephemeral_status != revisions(&host))
         {
             cursor = host.store.cursor();
-            widget_status = (host.widgets.revision, host.widgets.error);
+            ephemeral_status = revisions(&host);
             let event = Reply::Event {
                 cursor,
                 owner_id: host.store.lease().owner_id.clone(),
@@ -273,17 +283,21 @@ fn write_frame(mut bytes: &[u8]) -> Result<(), HostFailure> {
     Ok(())
 }
 
-fn read_requests(mut stream: impl BufRead, tx: SyncSender<Result<Vec<u8>, HostFailure>>) {
+// A complete or rejected frame may carry a private input. Erase our owned
+// copy on every exit, including receiver disconnect and oversized messages.
+struct InputLine(zeroize::Zeroizing<Vec<u8>>);
+
+fn read_requests(mut stream: impl BufRead, tx: SyncSender<Result<InputLine, HostFailure>>) {
     loop {
-        let mut line = Vec::new();
+        let mut line = InputLine(zeroize::Zeroizing::new(Vec::new()));
         let mut bounded = stream.by_ref().take(MAX_FRAME_BYTES as u64 + 2);
-        match bounded.read_until(b'\n', &mut line) {
+        match bounded.read_until(b'\n', &mut line.0) {
             Ok(0) => break,
             Err(_) => {
                 let _ = tx.send(Err(HostFailure::Io));
                 break;
             }
-            Ok(_) if line.pop() != Some(b'\n') || line.len() > MAX_FRAME_BYTES => {
+            Ok(_) if line.0.pop() != Some(b'\n') || line.0.len() > MAX_FRAME_BYTES => {
                 let _ = tx.send(Err(HostFailure::Framing));
                 break;
             }
@@ -313,14 +327,16 @@ fn process(host: &mut Host, bytes: &[u8]) -> Option<Reply> {
                 retryable: matches!(code, "storage" | "busy" | "stale_target"),
             }),
         Err(message) => {
-            let id = serde_json::from_slice::<serde_json::Value>(bytes)
+            // Parse only the routing field. Do not copy a malformed secret
+            // request into a generic JSON value to recover its correlation.
+            #[derive(serde::Deserialize)]
+            struct Correlation {
+                id: String,
+            }
+            let id = serde_json::from_slice::<Correlation>(bytes)
                 .ok()
-                .and_then(|v| {
-                    v.get("id")?
-                        .as_str()
-                        .filter(|id| id.len() <= 512)
-                        .map(str::to_owned)
-                })
+                .map(|request| request.id)
+                .filter(|id| id.len() <= 512)
                 .unwrap_or_default();
             if waiting(&id) {
                 return None;

@@ -791,6 +791,7 @@ impl Host {
             return self.library_decision(target, id, *allow);
         }
         if matches!(control, Control::Interrupt | Control::Shutdown) {
+            self.cancel_secret_turn(target)?;
             self.stop_library(target)?;
         }
         let steering = match &control {
@@ -1818,6 +1819,7 @@ impl Host {
         if before != self.store.cursor() {
             self.prune_suggestions();
             self.widgets.reconcile(self.store.state());
+            self.reconcile_secrets()?;
         }
         if self.schedule && !self.quitting {
             self.dispatch()?;
@@ -1857,6 +1859,7 @@ impl Host {
     pub(super) fn drain(&mut self) -> Result<(), Fault> {
         self.quitting = true;
         self.widgets.shutdown();
+        self.reconcile_secrets()?;
         self.prune_suggestions();
         self.drain_library()?;
         let mut next = self.store.state().clone();

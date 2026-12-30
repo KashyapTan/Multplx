@@ -455,5 +455,8 @@ fn first_project_send_accepts_only_reviewed_skills_and_rechecks_the_worker_check
 #[path = "worker_threads/delegation.rs"]
 mod delegation;
 
+#[path = "worker_threads/secret_use.rs"]
+mod secret_use;
+
 #[path = "worker_threads/widgets.rs"]
 mod widgets;

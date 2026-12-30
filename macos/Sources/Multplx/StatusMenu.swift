@@ -53,6 +53,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     #endif
     private var openWorkspace: OpenWindowAction?
     private var statusItem: NSStatusItem?
+    private var secretLifecycle: WidgetSecretLifecycle?
     private lazy var popup = StatusPopupWindow()
     private let logger = Logger(subsystem: "com.kashyaptan.multplx", category: "Menu bar")
 
@@ -192,6 +193,11 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         }
         #endif
         workspace.widgets.recoverSleepIfNeeded(demo: workspace.demo)
+        if !workspace.demo {
+            secretLifecycle = WidgetSecretLifecycle(vault: workspace.widgets.extensions.secretVault,
+                                                    center: NSWorkspace.shared.notificationCenter)
+            secretLifecycle?.bind(workspace.host)
+        }
         installStatusItem()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(revalidateConnection),
                                                          name: NSWorkspace.didWakeNotification, object: nil)

@@ -107,6 +107,66 @@ struct NativeBoundaryTests {
         return remaining
     }
 
+    // Only the dedicated native recipient may launch the exact, suspended
+    // image with private stdin. Keep checking the rest of this file normally.
+    private static func localRunnerRemainder(_ code: String) -> String? {
+        var required: Set<String> = [
+            "var attributes: posix_spawnattr_t?",
+            "guard posix_spawnattr_init(&attributes) == 0 else { return nil }",
+            "defer { posix_spawnattr_destroy(&attributes) }",
+            "var actions: posix_spawn_file_actions_t?",
+            "guard posix_spawn_file_actions_init(&actions) == 0 else { return nil }",
+            "defer { posix_spawn_file_actions_destroy(&actions) }",
+            "let flags = Int16(POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP)",
+            "guard posix_spawnattr_setflags(&attributes, flags) == 0,",
+            "posix_spawnattr_setpgroup(&attributes, 0) == 0,",
+            "posix_spawn_file_actions_adddup2(&actions, ends[0], STDIN_FILENO) == 0,",
+            "posix_spawn_file_actions_addclose(&actions, ends[0]) == 0,",
+            #"posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,"#,
+            "posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO) == 0",
+            #"guard posix_spawn_file_actions_addchdir(&actions, "/") == 0 else { return nil }"#,
+            #"guard posix_spawn_file_actions_addchdir_np(&actions, "/") == 0 else { return nil }"#,
+            "guard let executable = strdup(path) else { return nil }",
+            "defer { free(executable) }",
+            "let arguments: [UnsafeMutablePointer<CChar>?] = [executable, nil]",
+            "let environment: [UnsafeMutablePointer<CChar>?] = [nil]",
+            "guard posix_spawn(&pid, executable, &actions, &attributes, arguments, environment) == 0 else { return nil }",
+            "await authorization.deliver(to: input, for: self),",
+        ]
+        let remaining = code.components(separatedBy: "\n").filter {
+            required.remove($0.trimmingCharacters(in: .whitespaces)) == nil
+        }.joined(separator: "\n")
+        let extra = #"\b(?:posix_spawn\w*|actions|attributes|flags|executable|path|arguments|environment|getenv|ProcessInfo)\b"#
+        guard required.isEmpty, remaining.range(of: extra, options: .regularExpression) == nil else { return nil }
+        return remaining
+    }
+
+    @Test func localRecipientHasOneFixedSuspendedLaunch() throws {
+        let runner = "Multplx/SecretLocalRunner.swift"
+        let sources = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Sources")
+        let source = try String(contentsOf: sources.appending(path: runner), encoding: .utf8)
+        let rest = try #require(Self.localRunnerRemainder(source))
+        #expect(Self.forbidden(in: rest, path: runner).isEmpty)
+        for (before, after) in [
+            ("[executable, nil]", "[executable, option, nil]"),
+            ("= [nil]", "= inherited"),
+            ("POSIX_SPAWN_START_SUSPENDED | ", ""),
+            ("&actions, ends[0]", "&actions, another"),
+            ("strdup(path)", "strdup(other)"),
+            ("authorization.deliver", "other.deliver")
+        ] {
+            #expect(Self.localRunnerRemainder(source.replacingOccurrences(of: before, with: after)) == nil)
+        }
+        for extra in ["posix_spawnp(&pid, executable, nil, nil, args, nil)",
+                      "posix_spawn_file_actions_addinherit_np(&actions, fd)", "let path = other",
+                      "ProcessInfo.processInfo.environment", "Process()", "Darwin.system(command)"] {
+            if let remainder = Self.localRunnerRemainder(source + "\n" + extra) {
+                #expect(!Self.forbidden(in: remainder, path: runner).isEmpty)
+            }
+        }
+    }
+
     @Test func onlyAppUpdatesCanUseTheLinkedPackageManager() throws {
         let installer = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Sources/Multplx/HomebrewUpdateInstaller.swift")
@@ -173,6 +233,9 @@ struct NativeBoundaryTests {
                 }
                 if path == "Multplx/HomebrewUpdateInstaller.swift" {
                     code = try #require(Self.updaterRemainder(code))
+                }
+                if path == "Multplx/SecretLocalRunner.swift" {
+                    code = try #require(Self.localRunnerRemainder(code))
                 }
                 let hits = Self.forbidden(in: code, path: path)
                 #expect(hits.isEmpty, "Disallowed process, provider or terminal access in \(path): \(hits)")

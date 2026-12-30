@@ -1,5 +1,7 @@
 use super::*;
 
+mod private_reads;
+
 struct Lab {
     host: Host,
     viewer: Option<String>,

@@ -1,6 +1,7 @@
 /** The host installs this API before the widget's first script. */
 export type Surface = "widget" | "expanded" | "sidebar" | "chat" | "composer" | "workspace" | "window" | "inspector";
 export type PublicSource = `public.${string}`;
+export type PrivateSource = `private.${string}`;
 export type Source = keyof Projections;
 export type Permission = Source | "storage" | "agent.draft" | "notifications.propose" | "window.open";
 export type Manifest = {
@@ -11,6 +12,8 @@ export type Manifest = {
     /** Local storage is built in. Declare each additional operation or data source used. */
     permissions?: Permission[];
     sources?: { name: PublicSource; url: `https://${string}` }[];
+    /** The user binds the destination and credential in Settings for this release. */
+    privateSources?: { name: PrivateSource; fields: [string, ...string[]] }[];
 };
 
 export type Context = Readonly<{ preview: boolean; theme: "light" | "dark"; surface: Surface }>;
@@ -20,6 +23,7 @@ export type JSONValue = string | number | boolean | null | JSONValue[] | { [key:
 export type Stored = { revision: number; value: JSONValue };
 export type Projections = {
     [key: PublicSource]: JSONValue;
+    [key: PrivateSource]: Readonly<Partial<Record<string, number | boolean>>>;
     "git.changes": { staged: number; added: number; modified: number; deleted: number; other: number };
     "workspace.summary": { agents: number; pending: number; projects: number; active: number };
 };

@@ -240,6 +240,7 @@ With the graph focused, use the arrow keys to move between agents and Return to 
 
 In the full-window conversation, choose an agent under **Threads** on the left.
 The current thread is highlighted and each draft stays with its conversation.
+Use [Paste Secret](#paste-a-secret) to attach a name to a draft without putting the credential in the message.
 A pencil beside another thread means you have a draft there.
 Use **Tree** to see who delegated each assignment or **Status** to group agents under **Needs me**, **Working**, **Waiting** and **Done**.
 Hover over a thread’s provider icon to see the reported model.
@@ -544,6 +545,7 @@ Use its arrow to open the conversation or close Inbox to leave a decision pendin
   Check the sender and assignment, then choose **Reply**.
 - **Approvals** show the requested operation and scope.
   Review both before choosing **Allow** or **Decline**.
+  For a [secret request](#review-an-agent-request), check the exact recipient before allowing access.
   A chat reply cannot approve a tool request.
   Check the recorded decision and the agent's activity for the outcome.
 - In **Results**, expand a report and use the arrow to jump to the original message when available.
@@ -641,6 +643,7 @@ Closing Settings returns you to the workspace.
   **Reset colors** restores automatic colors and keeps your text size and conversation width.
 - **Personal instructions** lets you [edit Codex personal instructions](#codex-personal-instructions).
 - **Widgets** controls the [Home layout](#home-widgets) and manages [custom widgets](#create-a-custom-widget).
+- **Secrets** lets you [save credentials and manage who can use them](#secrets).
 - **Projects** manages local checkouts.
   Select a row for details or use **Filters** to find a group.
   Changing the selected project leaves previous assignments bound to their original checkout.
@@ -807,6 +810,158 @@ This decision does not approve a tool, send a message or grant plan access.
 Alternatively, copy the exact path, navigate there in Terminal and run `cursor-agent` interactively to review Cursor's own trust prompt.
 Avoid granting trust to a parent directory.
 Return to Multplx and review the queue before resuming.
+
+## Secrets
+
+Use a saved credential by name for an [agent request](#review-an-agent-request) or [private widget feed](#connect-a-private-feed).
+Keep the value and any vault passphrase out of chat, shared files and widget code.
+Saving a secret or sending its name grants no access.
+
+### Save a secret
+
+In **Settings → Secrets**, choose **Add secret**.
+Pick a name safe to share in chat.
+For **Custom…**, type one or two lowercase words of 2 to 10 letters each.
+Use at least 4 letters in total and join two words with a hyphen.
+Enter up to 4096 UTF-8 bytes in the secret field.
+
+- Homebrew and standard development builds use an encrypted vault for this workspace.
+  Choose **Set Up Vault…**, enter and confirm a new passphrase, then choose **Create Vault** and **Save**.
+  The passphrase must be 20 to 256 UTF-8 bytes, including spaces.
+  Multplx cannot recover it.
+- On signed releases with a private macOS Keychain group, choose **Save in Keychain**.
+- For temporary storage, select **Use until quit** and choose **Save until quit**.
+  Temporary secrets start with `temp-` and stay available in memory even when you lock the vault.
+
+Choose **Lock** to close the encrypted vault.
+It locks automatically when your Mac sleeps or you switch users.
+After a lock or restart, choose **Unlock…**, enter your passphrase and choose **Unlock**.
+Reconnect widgets that used the vault.
+Saved [agent permissions](#change-agent-permissions) can resume after unlocking.
+
+### Paste a secret
+
+Copy just the credential and focus the composer on Home, in Chat, in Side Chat or in a queued message you’re editing.
+Choose the **Paste Secret** shield, use the editor’s context menu or press **⌃⌘V**.
+Multplx treats all copied text as one value and leaves the clipboard unchanged.
+
+Set up or unlock the vault if prompted, or select **Use until quit**.
+Choose **Save & Attach** to add a generated name to your draft.
+Removing the name leaves the secret saved.
+If saving fails, check **Settings → Secrets** before retrying.
+Review the draft before choosing **Send**.
+The chat receives the name, guidance on permitted use and your message.
+
+Ordinary paste can detect some common tokens, authorization headers and assignments.
+It can miss credentials and does not check typed text, files or images.
+Confirm each detected value separately.
+**Stop** keeps earlier saves and attached names.
+**Keep other text** skips remaining detected values and pastes the rest.
+If you accidentally send a credential, revoke it at its source.
+
+### Review an agent request
+
+Type the saved name or attach it, then explicitly ask the agent to use it.
+The agent needs a verified account and an active turn.
+Side Chat and **Read only** sessions cannot request access.
+
+Open **Inbox → Approvals** within two minutes.
+Choose **Review secret request** and check the agent and secret name.
+If the request arrived while Multplx was inactive, you may see **Run if allowed or review** instead.
+This button immediately runs a matching **Always allow** action or opens the review.
+
+- **HTTPS GET** requires **Workspace edit** or **Full access**.
+  Enter a direct HTTPS address from the service and choose **Review destination**.
+  The service receives the [bearer token](#https-requirements) in the authorization header.
+- **Local program** requires **Full access**.
+  Click **Choose trusted program…**, select a [local executable](#prepare-a-local-program) and click **Review**.
+  **The program can read, keep or forward the secret.**
+
+Verify the destination before choosing **Allow once** or **Always allow**.
+**Deny** stops the request.
+Closing a review cannot cancel an action already sent.
+
+#### Check the outcome
+
+The agent receives only the outcome, without the secret, response body or program output.
+In **Inbox → All events** or **Approvals**, **Automatic secret use** shows up to four recent results for up to five minutes.
+Entries show the action type, time and status without the secret name or recipient.
+Switching away from Multplx clears these entries.
+
+If you see **Failed**, **Unavailable** or **Result unconfirmed**, check the recipient before making another request.
+The destination may already have received the secret.
+
+#### HTTPS requirements
+
+Agent actions and private feeds require a valid bearer token of 16 to 4096 ASCII characters.
+Use a lowercase public hostname and a plain path without a query, port, fragment or embedded credentials.
+Only enter an address you trust to receive the token.
+
+#### Prepare a local program
+
+Choose a signed, standalone 64-bit or universal Mac executable.
+You must own the file and its local folder, with write access limited to you.
+Use a plain ASCII path without links and keep the original signed filename.
+Scripts, shells, interpreters and launchers are unsupported.
+Use only a program you trust, including the code and settings it loads.
+
+The program must read the secret as UTF-8 from standard input until end of file.
+Multplx adds no newline and starts the program in `/` with no extra arguments or environment variables.
+Exit with status zero for success within two minutes.
+Review the program again after an update.
+
+#### Change agent permissions
+
+**Always ask** is the default.
+**Allow once** can remember the recipient for review next time.
+**Always allow** lets the same agent repeat the exact operation while Multplx is active and visible.
+This permission can stay enabled even if the action fails.
+The secret, recipient, role, access level, project, workspace session and accounts must still match.
+Saving a new recipient replaces that agent’s previous choice.
+Temporary permissions expire with their secret when you quit.
+
+In **Settings → Secrets**, choose **Permissions** beside the saved name.
+Select an operation for the current account and session to review its recipient.
+
+- Choose **Always ask** or **Always allow** to change how Multplx handles the next request.
+- Choose **Revoke…** and confirm **Revoke** to forget the recipient.
+- Choose **Forget all…** in the permission list to clear this secret’s agent permissions across all accounts and sessions.
+  The value and widget connection stay in place.
+
+Each secret can hold 16 agent permissions across accounts and sessions, including **Always ask** entries.
+At the limit, use **Allow once** or remove an unused permission.
+
+Clearing cached app data can require fresh approval for secrets in the encrypted vault.
+Restoring both the vault and its matching cache from an older backup can bring back earlier permissions.
+Review **Permissions** after restoring a backup.
+If **Repair…** appears, **Reset permissions** clears agent permissions for every permanent secret in the vault.
+It keeps saved values, widget connections and temporary secrets.
+
+### Connect a private feed
+
+Ask for a widget that reads a private JSON feed and describe the fields to display.
+Keep the address and token out of chat.
+Enable the widget and connect an account for the main chat.
+
+1. Save the bearer token alone, without the word `Bearer` or quotes.
+2. In **Settings → Secrets**, choose **Connect** beside the token and select the widget request.
+3. Enter the [direct HTTPS address](#https-requirements) from the service and choose **Review**.
+   Check the widget version, destination and fields before choosing **Allow**.
+
+While the widget is visible, Multplx can send the bearer token to that address.
+The widget receives only the selected fields, up to eight top-level integers or true/false values.
+Access applies to that version and request in the current session and account.
+If data is missing, check **Settings → Secrets** and confirm the service returns the requested fields.
+Choose **Disconnect** to stop future reads and keep the token.
+Use **Reconnect** when offered to review the unchanged request.
+For other changes, disconnect the inactive entry and choose **Connect** again.
+
+### Replace or delete a secret
+
+To rotate a token, get a new one from the service and choose **Replace** in **Settings → Secrets**.
+This keeps the name, disconnects the widget and clears agent permissions across sessions.
+**Delete** also removes the saved value.
+Neither action can recall an earlier request or revoke the token at its source.
 
 ## Skills and MCP
 
@@ -1274,6 +1429,8 @@ You choose when to send it.
   A widget can fetch up to three fixed HTTPS addresses automatically without sign-in.
   Each site sees your IP address.
   Refreshes are at least five minutes apart.
+- For a feed that needs a bearer token, [connect a private feed](#connect-a-private-feed) in **Settings → Secrets**.
+  Only describe the fields you need in chat.
 
 #### Get help with missing data
 

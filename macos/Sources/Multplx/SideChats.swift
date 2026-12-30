@@ -104,7 +104,7 @@ extension Workspace {
             let text: String
         }
         let message = draft.message
-        let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = message.submissionText
         guard !text.isEmpty, !message.busy, selected[source] == draft.conversationID,
               drafts[source]?.contains(where: { $0.message === message }) == true else { return }
         let checking = message.unconfirmed

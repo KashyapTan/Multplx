@@ -60,9 +60,8 @@ struct AgentHandoffPicker: View {
                     .disabled(locked)
             }
             if !options.isEmpty || !note.isEmpty {
-                TextField("Direction for the new model (optional)", text: $note, axis: .vertical)
-                    .accessibilityIdentifier("handoff-note")
-                    .lineLimit(1...3).astraField()
+                ComposerReplyInput(text: $note, placeholder: "Direction for the new model (optional)",
+                                   identifier: "handoff-note", lines: 1...3)
                     .padding(.horizontal, 20)
                     .disabled(locked)
             }

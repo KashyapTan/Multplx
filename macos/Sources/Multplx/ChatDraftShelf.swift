@@ -335,11 +335,11 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     }
 
     /// Prepare an editable suggestion without mixing in existing attachments
-    /// or chat references. Switch saved drafts returns to the original first.
+    /// or references. Switch saved drafts returns to the original first.
     func prepareUnsentDraft(_ text: String) -> Bool {
         guard !text.isEmpty, storageProblem == nil, edit == nil, heldID == nil, !managing,
               !draft.busy, !draft.unconfirmed, !draft.changingSettings else { return false }
-        if draft.text == text && draft.attachments.isEmpty && draft.chatReferences.isEmpty { return true }
+        if draft.text == text && draft.attachments.isEmpty && !draft.hasReferences { return true }
         if draft.hasContent {
             alternates.insert(draft, at: 0)
             draft = MessageDraft()
@@ -494,7 +494,7 @@ extension ChatDrafts {
         if let source {
             guard source === draft, !source.busy, !source.unconfirmed,
                   source.attachments == delivery.attachments, source.chatReferences == delivery.chatReferences,
-                  source.text.trimmingCharacters(in: .whitespacesAndNewlines) == delivery.text else {
+                  source.submissionText == delivery.text else {
                 throw NativeHostError.stale
             }
             // Keep the mounted NSTextView and move ownership in one archive write.
@@ -502,6 +502,7 @@ extension ChatDrafts {
             source.text = ""
             source.attachments = []
             source.chatReferences = []
+            source.secretReferences = []
             source.error = nil
             observe(source)
         } else if let failedID {

@@ -7,11 +7,13 @@ struct WidgetExtensionManifest: Codable, Equatable, Sendable {
     let sdkVersion: Int
     let surfaces, permissions: [String]
     var sources: [WidgetExtensionSource]?
+    var privateSources: [WidgetPrivateSource]?
 }
 
 struct WidgetExtensionRelease: Codable, Equatable, Sendable {
     let version: UInt64
     let manifest: WidgetExtensionManifest
+    var release_digest: String?
 }
 
 struct WidgetExtensionItem: Identifiable, Codable, Equatable, Sendable {
@@ -107,6 +109,7 @@ struct WidgetExtensionArtifact: Decodable, Sendable {
     let html: String
     let preview: Bool
     let grants: [String]
+    var release_digest: String?
 }
 
 /// Turn IDs can change while the widget stays visible. Bind to the same
@@ -220,26 +223,87 @@ struct WidgetExtensionFailure: LocalizedError, Sendable {
         host.isReady && host.snapshot?.main?.target == target
     }
 
-    // Bound simultaneous frame bytes and leave room for chat, Stop and
-    // recovery. Reserve priority for bounded viewer cleanup.
-    private var inFlight = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    var privateContext: WidgetPrivateContext? {
+        guard available, host.isReady, let target = host.snapshot?.main?.target,
+              let scope = host.widgetSecretScope, scope.principal != nil else { return nil }
+        return WidgetPrivateContext(target: target, scope: scope)
+    }
 
-    private func acquire(_ request: Request) async throws {
-        if inFlight < 6 {
-            inFlight += 1
-        } else {
-            if request.action == "call", waiters.count >= 24 { throw NativeHostError.overloaded }
-            let cleanup = request.action == "release_widget_mount"
-            guard waiters.count < (cleanup ? 384 : 256) else { throw NativeHostError.overloaded }
-            await withCheckedContinuation {
-                if cleanup { waiters.insert($0, at: 0) } else { waiters.append($0) }
-            }
+    // Reserve before vault resolution. A slot is returned unused when
+    // authorization fails, or consumed by exactly one native exchange.
+    @MainActor final class PrivateSlot {
+        private var gateway: WidgetExtensionHost?
+        fileprivate init(_ gateway: WidgetExtensionHost) { self.gateway = gateway }
+
+        func release() {
+            gateway?.release()
+            gateway = nil
+        }
+
+        func send(_ frame: WidgetPrivateFrame, in binding: WidgetExtensionScope,
+                  context: WidgetPrivateContext) async throws -> WidgetPrivateReply {
+            guard let gateway else { throw NativeHostError.stale }
+            self.gateway = nil
+            defer { gateway.release() }
+            guard binding == gateway.scope, gateway.privateContext == context, !Task.isCancelled,
+                  let reply: WidgetPrivateReply = try? await gateway.host.request("settings", frame),
+                  binding == gateway.scope, gateway.privateContext == context,
+                  !Task.isCancelled else { throw NativeHostError.stale }
+            return reply
         }
     }
 
+    func reservePrivate(until deadline: ContinuousClock.Instant) async throws -> PrivateSlot {
+        try Task.checkCancellation()
+        guard ContinuousClock.now < deadline else { throw NativeHostError.timedOut }
+        try await acquire("call", until: deadline)
+        return PrivateSlot(self)
+    }
+
+    // Bound simultaneous frame bytes and leave room for chat, Stop and
+    // recovery. Reserve priority for bounded viewer cleanup.
+    private var inFlight = 0
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+    private var waiters: [Waiter] = []
+
+    private func acquire(_ action: String, until deadline: ContinuousClock.Instant? = nil) async throws {
+        if inFlight < 6 {
+            inFlight += 1
+            return
+        }
+        if action == "call", waiters.count >= 24 { throw NativeHostError.overloaded }
+        let cleanup = action == "release_widget_mount"
+        guard waiters.count < (cleanup ? 384 : 256) else { throw NativeHostError.overloaded }
+        let id = UUID()
+        // Only private reads have a whole-operation deadline. Preserve
+        // admission for already accepted writes and cleanup on cancellation.
+        let timer = deadline.map { limit in
+            Task { [weak self] in
+                do { try await Task.sleep(until: limit, clock: .continuous) } catch { return }
+                self?.withdraw(id)
+            }
+        }
+        defer { timer?.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let waiter = Waiter(id: id, continuation: continuation)
+                if cleanup { waiters.insert(waiter, at: 0) } else { waiters.append(waiter) }
+            }
+        } onCancel: {
+            if deadline != nil { Task { @MainActor [weak self] in self?.withdraw(id) } }
+        }
+    }
+
+    private func withdraw(_ id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: NativeHostError.timedOut)
+    }
+
     private func release() {
-        if waiters.isEmpty { inFlight -= 1 } else { waiters.removeFirst().resume() }
+        if waiters.isEmpty { inFlight -= 1 } else { waiters.removeFirst().continuation.resume() }
     }
 
     func send<T: Decodable & Sendable>(
@@ -250,7 +314,7 @@ struct WidgetExtensionFailure: LocalizedError, Sendable {
         // other frames or the next snapshot when the user chooses Quit.
         if request.writes { try handoff.beginExtensionWrite() }
         defer { if request.writes { handoff.endExtensionWrite() } }
-        try await acquire(request)
+        try await acquire(request.action)
         defer { release() }
         let (target, reply): (NativeTarget, Settings<T>) = try await dispatch(request, in: binding, current: current)
         // A management receipt can arrive after its own change signal.
@@ -322,7 +386,7 @@ struct WidgetExtensionFailure: LocalizedError, Sendable {
     }
 
     func releaseMount(_ token: String, in binding: WidgetExtensionScope) async throws {
-        try await acquire(.init(action: "release_widget_mount"))
+        try await acquire("release_widget_mount")
         defer { release() }
         for attempt in 0..<3 {
             // XPC invalidation/host shutdown reaps the old viewer. Never

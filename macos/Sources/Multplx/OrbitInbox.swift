@@ -66,6 +66,7 @@ struct OrbitInbox: View {
     @State private var selection: InboxSelection?
     @State private var lastRow: String?
     @State private var modelReview: ModelReview?
+    @State private var secretReview: SecretUseDecision?
     @State private var headerHeight: CGFloat = 65
     @State private var listHeight: CGFloat = 120
     @State private var returning: InboxSettingsReturn?
@@ -75,7 +76,7 @@ struct OrbitInbox: View {
 
     private var feed: NativeEventFeed { workspace.host.events }
 
-    private var childOpen: Bool { modelReview != nil }
+    private var childOpen: Bool { modelReview != nil || secretReview != nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,6 +104,10 @@ struct OrbitInbox: View {
             select(.all)
             search = ""
             modelReview = nil
+            secretReview = nil
+        }
+        .sheet(item: $secretReview, onDismiss: finishDetail) { decision in
+            SecretUseSheet(decision: decision)
         }
         .modelRequestSheet(decisions: workspace.chat.modelDecisions, selection: $modelReview, onDismiss: finishDetail)
         .onChange(of: modelReview?.request.id) { _, key in
@@ -218,7 +223,9 @@ struct OrbitInbox: View {
             rows.append(pin)
         }
         return InboxListProjection(category: category, search: search, rows: rows,
-                                   requests: retained?.requests ?? snapshot?.modelRequests ?? [], snapshot: snapshot)
+                                   requests: retained?.requests ?? snapshot?.modelRequests ?? [], snapshot: snapshot,
+                                   secrets: retained?.secrets ?? workspace.inbox.secrets.pending,
+                                   outcomes: workspace.inbox.secrets.recent(in: workspace.host))
     }
 
     // A short feed sizes the sheet to its contents. Measure all its rows,
@@ -245,6 +252,23 @@ struct OrbitInbox: View {
                         switch item {
                         case .event(let event):
                             row(event, indices: indices)
+                        case .automatic(let receipt):
+                            SecretUseResultRow(receipt: receipt)
+                        case .secret(let ticket):
+                            let deferred = workspace.inbox.secrets.deferred(ticket)
+                            SecretUseRow(ticket: ticket, runIfAllowed: deferred) {
+                                Task {
+                                    guard !childOpen, let decision = await workspace.inbox.secrets.open(
+                                        ticket, runIfAllowed: deferred), !childOpen else { return }
+                                    selection = nil
+                                    feed.pin(nil)
+                                    lastRow = item.id
+                                    backdrop = InboxBackdrop(workspace: workspace, lazy: content.usesLazyRows)
+                                    secretReview = decision
+                                }
+                            }
+                            .disabled(!workspace.host.isReady)
+                            .padding(.vertical, 8).focused($focusedRow, equals: item.id)
                         case .model(let request):
                             ModelRequestButton(request: request, controller: workspace.chat, inbox: true)
                                 .disabled(workspace.demo).padding(.vertical, 8)
@@ -365,7 +389,7 @@ struct OrbitInbox: View {
     }
 
     private func followNotice() {
-        guard let key = workspace.inbox.routeKey, selection == nil, modelReview == nil,
+        guard let key = workspace.inbox.routeKey, selection == nil, !childOpen,
               feed.isCurrent, let destination = InboxCategory(route: key), destination == category else { return }
         if let request = workspace.host.snapshot?.modelRequests.first(where: { WorkspaceNotice.model($0).inboxRoute == key }),
            !workspace.demo, let review = ModelReview(request, in: workspace.host.snapshot) {
@@ -379,7 +403,7 @@ struct OrbitInbox: View {
     // A reprojected head is capped at 100 rows. Restore only the pages
     // already reached, after closing the detail, against the current cursor.
     private func restoreList() {
-        guard selection == nil, modelReview == nil else { return }
+        guard selection == nil, !childOpen else { return }
         if let returning {
             guard feed.isCurrent else { return }
             if feed.hasMore && feed.rows.count < returning.depth {
@@ -459,6 +483,7 @@ private struct InboxBackdrop {
     let scope: InboxScope
     let rows: [NativeEvent]
     let requests: [NativeModelRequest]
+    let secrets: [SecretUseTicket]
     let lazy: Bool
 
     @MainActor init?(workspace: Workspace, lazy: Bool) {
@@ -467,6 +492,7 @@ private struct InboxBackdrop {
         self.lazy = lazy
         rows = workspace.host.events.rows
         requests = snapshot.modelRequests
+        secrets = workspace.inbox.secrets.pending
     }
 
     func matches(_ snapshot: NativeHostSnapshot?) -> Bool {

@@ -249,8 +249,13 @@ extension ChatAttachmentSource {
 
     @MainActor
     static func read(from pasteboard: NSPasteboard) -> [Self] {
+        read(items: pasteboard.pasteboardItems ?? [])
+    }
+
+    @MainActor
+    static func read(items: [NSPasteboardItem]) -> [Self] {
         var sources: [Self] = []
-        for item in pasteboard.pasteboardItems ?? [] {
+        for item in items {
             if let urlString = item.string(forType: .fileURL), let url = URL(string: urlString), url.isFileURL {
                 sources.append(.file(url))
             } else if let type = item.types.first(where: isImageType),

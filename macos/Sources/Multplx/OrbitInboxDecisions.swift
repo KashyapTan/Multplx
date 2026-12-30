@@ -212,9 +212,7 @@ private struct CodexInputEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Your answer", text: $draft, axis: .vertical)
-                .font(.astra(.body)).lineLimit(1...6).textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("codex-input-field")
+            ComposerReplyInput(text: $draft, placeholder: "Your answer", identifier: "codex-input-field")
             Text("Never enter passwords, tokens or other credentials.")
                 .font(.astra(.caption)).foregroundStyle(.secondary)
             if draft.utf8.count > 2048 {
@@ -259,13 +257,9 @@ struct OrbitInboxReply: View {
                         .accessibilityIdentifier("chat-choice-\(index)")
                     }
                     HStack(alignment: .bottom) {
-                        TextField(question.choices.isEmpty ? "Write a reply…" : "Choose or type an answer",
-                                  text: Binding(get: { draft }, set: { setDraft($0) }), axis: .vertical)
-                            .font(.astra(.body)).lineLimit(1...6).textFieldStyle(.roundedBorder)
-                            // Match the reply button on one line. Taller drafts
-                            // still grow upward with the action at the bottom.
-                            .frame(minHeight: 32)
-                            .accessibilityIdentifier("chat-answer-field")
+                        ComposerReplyInput(text: Binding(get: { draft }, set: { setDraft($0) }),
+                                           placeholder: question.choices.isEmpty ? "Write a reply…" : "Choose or type an answer",
+                                           identifier: "chat-answer-field")
                         Button(review == nil ? "Answer" : "Reply") {
                             controller.inboxDecisions.respond(.answer(draft), for: question,
                                                              via: controller, review: review)

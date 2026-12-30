@@ -26,6 +26,13 @@ Omit scripts, forms, file references and external resources.
 Use ordinary language fences for source examples.
 
 For `mx_application`, encode `request` as a JSON object string.
+When asked to use a secret, pass its exact alias in `{"action":"invoke","operation":"use_secret","arguments":{"alias":"ALIAS"}}`.
+Never guess, ask for values or add commands or destinations.
+Expect status only.
+Never retry or reroute.
+Stop if declined.
+If failed, unavailable or unconfirmed, it may have run.
+Ask the user to check the recipient first.
 All roles can read a live chat the user shared with them, even without settings access.
 Read only as needed with `{"action":"inspect","operation":"read_chat_reference","arguments":{"handle":"HANDLE"}}`.
 Use the supplied handle for the latest text and pass `next_before` as `arguments.before` for older text.

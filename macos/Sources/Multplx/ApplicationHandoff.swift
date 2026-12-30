@@ -20,7 +20,7 @@ enum ApplicationHandoff: Equatable {
         case "open_settings", "open_tool":
             let tool = proposal.operation == "open_tool"
             guard case .string(let key) = proposal.arguments[tool ? "tool" : "section"],
-                  let section = SetupSection.allCases.first(where: { String(describing: $0) == key }),
+                  let section = SetupSection.handoffSections.first(where: { String(describing: $0) == key }),
                   !tool || section == .github else {
                 self = .unavailable
                 return

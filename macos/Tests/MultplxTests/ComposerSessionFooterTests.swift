@@ -289,7 +289,7 @@ struct ComposerSessionFooterTests {
                 .environment(host).environment(\.accessibilityEnabled, true)
             let view = HostedView(content, width: 332 * zoom, height: 180)
             defer { view.close() }
-            let leading = ["attach", "reference", "tools"]
+            let leading = ["attach", "reference", "tools", "paste-secret"]
             let controls = leading + ["model", "effort", "context", "send"]
             let ids = controls.map { "chat-composer-" + $0 } + ["chat-stop"]
             let parts = view.widgetElements(scanVisibleContent: true)

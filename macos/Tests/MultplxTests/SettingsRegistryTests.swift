@@ -7,13 +7,13 @@ struct SettingsRegistryTests {
         let expected: [[SetupSection]] = [
             [.chat, .appearance, .instructions, .widgets],
             [.projects, .github],
-            [.models, .library, .skills, .mcp, .usage],
+            [.models, .library, .skills, .mcp, .secrets, .usage],
             [.preferences, .tools]
         ]
         #expect(SetupSection.groups.map(\.pages) == expected)
         let registry = SettingsRegistry(demo: false)
         let pages = SetupSection.navigation
-        #expect(pages.count == 13)
+        #expect(pages.count == 14)
         #expect(!pages.contains { $0.isLink })
         #expect(Set(registry.entries.map(\.id)).count == registry.entries.count)
         for page in pages {
@@ -32,6 +32,21 @@ struct SettingsRegistryTests {
             #expect(registry.search(provider.packageName).contains { $0.id == "models." + provider.rawValue })
             #expect(registry.search(provider.settingsName + " diagnostics").first?.id == "tools.provider." + provider.rawValue)
         }
+    }
+
+    @Test func secretsSearchUsesOnlyFixedLabelsAndHidesWorkspaceControlsInDemo() {
+        let registry = SettingsRegistry(demo: false)
+        #expect(SetupSection.secrets.identifier == "settings-secrets")
+        #expect(SetupSection.secrets.shortcut == nil)
+        #expect(registry.search("keychain").first?.id == "secrets.add")
+        #expect(registry.search("rotate").contains { $0.id == "secrets.list" })
+        #expect(registry.search("agent permissions").contains { $0.id == "secrets.list" })
+        #expect(registry.search("always ask").contains { $0.id == "secrets.list" })
+        #expect(registry.search("always allow").contains { $0.id == "secrets.list" })
+        #expect(registry.entries.filter { $0.section == .secrets }.map(\.id) ==
+                ["settings-secrets", "secrets.add", "secrets.list"])
+        let demo = SettingsRegistry(demo: true)
+        #expect(demo.entries.filter { $0.section == .secrets }.map(\.id) == ["settings-secrets"])
     }
 
     @Test func registeredControlsAndPaneAnchorsStayInSync() throws {
@@ -59,7 +74,9 @@ struct SettingsRegistryTests {
     @Test func permissionContextsAliasesAndOptionsStaySeparate() {
         let registry = SettingsRegistry(demo: false)
         let matches = registry.search("  PÉRMISSIONS\n")
-        #expect(matches.map(\.id) == ["chat.permissions", "chat.defaults", "preferences.workers", "preferences.cli"])
+        #expect(matches.map(\.id) == [
+            "chat.permissions", "chat.defaults", "secrets.list", "preferences.workers", "preferences.cli"
+        ])
         #expect(matches.prefix(2).allSatisfy { $0.location == "Chat › Permissions" })
         #expect(matches.first?.label == "Permissions for current conversation")
         #expect(matches.dropFirst().first?.label == "Permissions for new sessions")

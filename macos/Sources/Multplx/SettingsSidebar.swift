@@ -29,10 +29,8 @@ struct SettingsSidebar: View {
     private var rowHeight: CGFloat {
         // Let the extra height go to the hit targets. Shorter windows keep
         // comfortable minimums and scroll instead of squeezing the labels.
-        let minimum: CGFloat = compact ? 32 : 35
-        let baseline: CGFloat = compact ? 668 : 756
-        let extra = floor((height - baseline) / CGFloat(SetupSection.navigation.count))
-        return min(37, minimum + max(0, extra))
+        let chrome: CGFloat = compact ? 252 : 304
+        return min(37, max(30, floor((height - chrome) / CGFloat(SetupSection.navigation.count))))
     }
     private var rowInset: CGFloat { width < 230 ? 8 : 12 }
     private var gutter: AstraScrollGutter { .reserved }
@@ -171,7 +169,7 @@ struct SettingsSidebar: View {
             Text(verbatim: group.name)
                 .font(.astra(size: 12, weight: .semibold)).foregroundStyle(AstraStyle.muted)
                 .padding(.leading, rowInset)
-                .padding(.top, group.pages.first == .chat ? 2 : (compact ? 10 : 14))
+                .padding(.top, group.pages.first == .chat ? 2 : (compact ? 8 : 12))
                 .padding(.bottom, compact ? 4 : 5)
                 .accessibilityAddTraits(.isHeader)
             ForEach(group.pages) { page in

@@ -612,3 +612,42 @@ fn oversized_edit_cannot_publish_half_a_change() {
         "!"
     );
 }
+
+#[test]
+fn private_source_authors_can_declare_fields_but_never_invoke_or_supply_a_grant() {
+    let (_tmp, mut host, main) = fixture_with_message("Build a private metric widget");
+    let mut args = example();
+    args["manifest"]["permissions"] = json!(["storage", "private.metrics"]);
+    args["manifest"]["privateSources"] = json!([{"name":"private.metrics","fields":["count"]}]);
+    for (field, value) in [
+        ("url", json!("https://example.org/")),
+        ("alias", json!("work")),
+        ("credential_revision", json!("revision")),
+    ] {
+        let mut forged = args.clone();
+        forged["manifest"]["privateSources"][0][field] = value;
+        assert!(widget(&mut host, &main, "forged", "widget_stage", forged).is_err());
+    }
+    let staged = widget(&mut host, &main, "stage", "widget_stage", args.clone()).unwrap();
+    assert_eq!(
+        staged["candidate"]["manifest"]["privateSources"],
+        args["manifest"]["privateSources"]
+    );
+    assert!(staged["candidate"].get("release_digest").is_none());
+    for operation in [
+        "widget_private_read",
+        "widget_private_poll",
+        "widget_resolve",
+    ] {
+        for action in ["inspect", "invoke"] {
+            let input = json!({"action":action,"operation":operation,"arguments":{"name":"private.metrics"}});
+            let result = host.call(
+                &main,
+                "attempt",
+                "mx_application",
+                json!({"request":input.to_string()}),
+            );
+            assert!(result.is_err());
+        }
+    }
+}

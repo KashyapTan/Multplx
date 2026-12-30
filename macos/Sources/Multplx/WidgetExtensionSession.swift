@@ -69,6 +69,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
     private var closed = false
     private var broken = false
     private var outstanding = 0
+    private var privateReads: Set<String> = []
     let storage = WidgetExtensionStorage()
     private var unconfirmedSave = false
     private var initializedOnce = false
@@ -133,7 +134,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         guard !closed else { return }
         closed = true
         storage.changed = nil
-        registry?.detachStorage(self)
+        registry?.detach(self)
         registry?.dismissReview(for: self)
         // Hide immediately, then release the token after admitted writes
         // settle. The validator owns preview_result for isolated candidates.
@@ -224,6 +225,14 @@ struct WidgetExtensionRPC: Decodable, Sendable {
 
     func call(_ method: String, arguments: String) async throws -> Data {
         guard current else { throw NativeHostError.stale }
+        if method == "data.read", let name = try WidgetPrivateSource.requested(in: arguments) {
+            guard let registry, !preview, initialized else { throw NativeHostError.stale }
+            guard privateReads.insert(name).inserted else { return WidgetPrivateProjection.unavailable }
+            defer { privateReads.remove(name) }
+            let result = await registry.readPrivate(name, for: self)
+            guard current, !Task.isCancelled else { throw NativeHostError.stale }
+            return result
+        }
         let request = WidgetExtensionHost.Request(action: "call", token: token, method: method, argsJSON: arguments)
         do {
             let saving = method == "storage.write" && storage.saves > 0
