@@ -6,14 +6,18 @@ For a small tool, ask an agent in the [Mac app](../../docs/mac-app.md#create-a-c
 An inline script can use the same API as compiled TypeScript.
 
 ```html
-<button>Show local time</button>
+<button disabled>Loading…</button>
 <script>
-multplx.initialize(({preview}) => {
-  const button = document.querySelector("button");
-  button.disabled = preview;
+const button = document.querySelector("button");
+multplx.initialize(() => {
   button.addEventListener("click", () => {
     button.textContent = new Date().toLocaleTimeString();
   });
+});
+multplx.on("ready", ({preview}) => {
+  if (preview) return;
+  button.textContent = "Show local time";
+  button.disabled = false;
 });
 </script>
 ```
@@ -58,7 +62,7 @@ Exercise WebKit rendering, appearance, persistence and native actions separately
   The cards use the calendar date from the source, which can differ from the date the host received it.
   Empty lists show **No readings**, stale results carry a **Cached** label and unavailable data shows **No data**.
   Scroll the list or focus it and use the arrow keys.
-  Preview and automated tests use no network.
+  Offscreen validation and automated tests use no network.
 
 To create another package, copy either example to a new folder under `examples` and edit `manifest.json`, `index.html` and `main.ts`.
 Keep editable code in these files so the source travels with the runnable artifact.
@@ -81,7 +85,7 @@ The agent adds a unique `request_id` and the current item’s `expected_revision
 Use `widget_chunk` for fields that would put an encoded request over 32 KiB.
 Use `widget_edit` for precise changes to existing fields, or stage a replacement package to change the manifest.
 Multplx registers and installs new widgets and updates automatically after validation.
-Check `widget_status` for the requested `active.version` after preview.
+Check `widget_status` for the requested `active.version` after offscreen validation.
 An active version with `provisional: true` still needs a successful live start.
 Open a declared surface and check the active version and `provisional` again after startup.
 A failed first start can restore the previous working version.
@@ -110,6 +114,7 @@ Adding a surface to an existing widget makes it available in the menu.
 **Enlarge** on Home uses `expanded` when declared and falls back to `widget`.
 Declare both for a Home card with a separate enlarged layout.
 For a widget that declares only `expanded`, the layout menu shows **Settings preview** directly.
+**Settings preview** opens a live view of the active widget and can save changes.
 
 **Thread sidebar** replaces Tasks and Git on the right.
 The left thread list has no widget slot.
@@ -120,16 +125,22 @@ Tell the user where to open the widget, how to use it and which checks you perfo
 ## Startup and cleanup
 
 Register one `multplx.initialize(async ({preview,theme,surface}) => { ... })` before load.
-Await initial state restoration and the first render there.
-Throw if the stored state is incompatible so the preview fails safely.
-During initialization only `storage.read()` is available to restore saved data.
-Live widgets may also register subscriptions whose first request waits for native acceptance.
-The SDK rejects direct data reads, writes and proposals immediately during initialization, including calls through the read shorthands.
-Finish the initializer promptly so native validation can complete.
-Preview stays read-only.
+Read `preview` from the callback context on each mount.
+Before that context arrives, `multplx.preview` defaults to `true` even for live views.
+Avoid caching it at script load or using it to label a loading view as read-only.
 
-Use the `ready` event for work that requires a live widget.
-Register the listener before load or inside the initializer.
+Await state restoration and the first render in the initializer.
+Render promptly and throw if the stored state is incompatible.
+During initialization, `storage.read()` is the only permitted host request.
+A live initializer can register subscriptions, but data requests wait for native acceptance.
+The SDK rejects direct data reads, writes and proposals during initialization, including calls through the read shorthands.
+
+Register the `ready` listener before load or inside the initializer.
+Both offscreen validation and live views can receive `ready`.
+When the callback reports `preview: true`, validation remains read-only and permits only storage reads.
+On live `ready`, refresh the status and controls together and enable interaction.
+Direct data reads and writes can begin then.
+Require a user action for each proposal.
 The following example assumes the `workspace.summary` permission and an `<output>` element.
 
 ```js
@@ -145,8 +156,8 @@ multplx.on("ready", async ({preview}) => {
 });
 ```
 
-The host confirms live startup before the SDK delivers this event.
-A failed initializer cannot write the document, trigger a proposal or start a subscription.
+The host acknowledges startup before the SDK delivers this event.
+A failed initializer cannot write the document, trigger a proposal or fetch subscription data.
 
 Use `multplx.on(event, listener)` to receive context on `mount`, `ready`, `change`, `suspend`, `resume` or `destroy`.
 Call the returned function to unsubscribe.
@@ -180,7 +191,7 @@ Register `const stop = multplx.storage.onChange(revision => …)` during initial
 Call `stop()` to unsubscribe.
 The SDK delivers a revision number when another live view of the same widget saves.
 It holds the highest pending revision until live startup completes or a suspended view resumes.
-Previews receive no notifications.
+Offscreen validation receives no storage notifications.
 Use the response from your own writes to update the current view.
 
 Treat the revision as a hint to reread with `multplx.storage.read()`.

@@ -1413,7 +1413,7 @@ Use the layout button beside the switch to see the available options.
   On Home, choose **Enlarge** in the widget’s title bar.
 - **Open in** offers **Inspector** (an overlay on the right), **Full workspace** and **New window**.
 - **Manage** lets you adjust the layout or restore the previous version while keeping your current data.
-  Choose **Settings preview** when available to see the enlarged layout in Settings.
+  When available, **Settings preview** opens a live enlarged view where the widget can save changes.
   Confirming **Remove widget** permanently deletes all versions and saved data.
 
 For conversation widgets, choose the widget by name in the appropriate menu.
@@ -1453,8 +1453,8 @@ Ask the agent to replace an unsupported source, or remove the widget in Settings
 
 #### Updates and recovery
 
-During preview and startup, a widget can read its saved data but cannot change it or fetch live data.
-If preview fails, the current version stays active.
+During offscreen validation and startup, a widget can read its saved data but cannot change it or fetch live data.
+If validation fails, the current version stays active.
 If a new version fails to start, Multplx restores the last working version when available.
 A failed first install stays inactive.
 Ask the agent to fix a failed widget by name.

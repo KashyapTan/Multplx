@@ -41,7 +41,7 @@ The left thread list has no widgets.
 Chat sits above messages.
 Open in lists Inspector (right overlay), Full workspace (`workspace`) and New window (`window`).
 On Home, Enlarge uses `expanded` (fallback `widget`).
-Use Settings preview for `expanded` (under Manage if shown).
+Settings preview runs live `expanded` (via Manage if shown).
 Set `expected_revision` to zero for new IDs or the current revision.
 Use `widget_stage` for manifest changes.
 Keep ID, compatible data and editable `source`.
@@ -63,13 +63,16 @@ Allow 128 pieces and 192 KiB per field, 384 KiB after JSON escaping.
 
 ## SDK
 
-Register `multplx.initialize(async ({preview,theme,surface}) => { /* restore */ })` once before load.
-Only storage reads run during initialization and preview.
-Render promptly and throw on incompatible saved data.
-Inside initialize use `if (!preview) multplx.on('destroy', multplx.data.subscribe(name, update))`.
-Delivery waits for startup.
-Register `multplx.on('ready', ({preview}) => { if (preview) return; /* enable actions */ })` before load.
-Only then start direct reads, writes and proposals.
+Register once before load.
+
+- `multplx.initialize(async ({preview,theme,surface}) => { /* restore */ })`
+- `multplx.on('ready', ({preview}) => { if (preview) return; /* repaint status and controls */ })`
+
+Read `preview` from callbacks, never at script load.
+Until `ready` or if `preview`, only read storage.
+Render promptly or throw on incompatible data.
+In `initialize`, use `if (!preview) multplx.on('destroy', multplx.data.subscribe(name, update))`.
+Data reads, writes and proposals need live `ready`.
 
 Declare each required source or action in `permissions`.
 No secrets, remote assets, direct network calls, inline event attributes, files or arbitrary commands.
@@ -124,7 +127,7 @@ Use Montserrat, visible focus, keyboard access, reduced motion and clear loading
 ## Verify and report
 
 Validated installs and updates are automatic.
-After preview verify `active.version` via `widget_status`.
+After validation check `active.version` via `widget_status`.
 `provisional: true` means unverified startup.
 Recheck on open even at the same revision.
 Failed startup can restore the prior version.
