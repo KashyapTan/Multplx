@@ -966,6 +966,7 @@ struct OrbitInboxTests {
         editor.insertText("Details for q", replacementRange: editor.selectedRange())
         try await view.wait(for: "matching filter retains the expanded reply") {
             view.inboxButton(permission) == nil && feed.detail == Peer.question && reply() === field
+                && field.string == edited
         }
         #expect(search.currentEditor() === editor)
         editor.insertText("Details for p", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
