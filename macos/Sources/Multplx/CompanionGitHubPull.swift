@@ -30,6 +30,17 @@ struct GitHubPullSummary: Equatable, Sendable {
             && source == snapshot.source && destination == snapshot.destination
     }
 
+    func matches(_ details: GitHubPullDetails) -> Bool {
+        // Compare reported totals. A limited file preview can legitimately omit rows.
+        func compatible(_ latest: Int?, _ cached: Int?) -> Bool {
+            latest == nil || cached == nil || latest == cached
+        }
+        let previous = details.summary
+        return matches(details.snapshot) && compatible(changedFiles, previous.changedFiles)
+            && compatible(additions, previous.additions) && compatible(deletions, previous.deletions)
+            && compatible(commits, previous.commits)
+    }
+
     func snapshot(account: GitHubAccount, checks: [String], statuses: [String], reviews: [GitHubSnapshot.Review],
                   warnings: [String], checked: Date? = nil) -> GitHubSnapshot {
         GitHubSnapshot(key: .init(account: account, pull: pull, sha: sha), title: title,
