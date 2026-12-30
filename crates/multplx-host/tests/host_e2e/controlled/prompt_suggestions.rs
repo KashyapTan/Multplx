@@ -9,7 +9,14 @@ fn change(enabled: bool) -> Value {
 }
 
 fn toggle(h: &mut Host, enabled: bool) -> Value {
-    assert_eq!(h.main(change(enabled))["status"], "saved");
+    let snapshot = h.read("snapshot");
+    toggle_at(h, main_target(&snapshot), enabled)
+}
+
+fn toggle_at(h: &mut Host, target: &Value, enabled: bool) -> Value {
+    let mut request = change(enabled);
+    request["target"] = target.clone();
+    assert_eq!(h.accept(request)["status"], "saved");
     let snapshot = h.read("snapshot");
     assert_eq!(snapshot["prompt_suggestions_enabled"], enabled);
     snapshot
@@ -45,6 +52,27 @@ fn count(lab: &Lab, event: &str) -> usize {
         .iter()
         .filter(|row| row["event"] == event)
         .count()
+}
+
+fn held_sample(h: &mut Host, lab: &Lab) -> Value {
+    // The peer can receive thread/sample before the host publishes turn/started.
+    // Bind the action to the snapshot that shows this exact turn in progress.
+    let live = h.until(|s| {
+        let target = main_target(s);
+        agent(s, "main")["state"] == "busy"
+            && target["session_id"].is_string()
+            && target["turn_id"].is_string()
+            && lab.events().iter().any(|row| {
+                row["event"] == "thread/sample"
+                    && row["session"] == target["session_id"]
+                    && row["turn"] == target["turn_id"]
+            })
+    });
+    assert_eq!(count(lab, "thread/sample"), 1);
+    assert_eq!(count(lab, "thread/sample/cancel"), 0);
+    assert_eq!(count(lab, "sample-replied"), 0);
+    assert!(offer(&live).is_null());
+    live
 }
 
 fn release(lab: &Lab, marker: &str) {
@@ -113,9 +141,22 @@ fn turning_off_cancels_a_pending_offer_and_never_resurrects_one() {
     toggle(&mut h, true);
     lab.mark("hold-suggestion");
     h.queue("suggestion fixture");
-    h.until(|_| count(&lab, "thread/sample") == 1);
-    assert!(offer(&toggle(&mut h, false)).is_null());
-    toggle(&mut h, true);
+    let live = held_sample(&mut h, &lab);
+    let target = main_target(&live);
+    let disabled = toggle_at(&mut h, target, false);
+    assert_eq!(main_target(&disabled), target);
+    assert_eq!(agent(&disabled, "main")["state"], "busy");
+    assert!(offer(&disabled).is_null());
+    let enabled = toggle_at(&mut h, main_target(&disabled), true);
+    assert_eq!(main_target(&enabled), target);
+    assert!(offer(&enabled).is_null());
+    h.until(|s| {
+        assert_eq!(main_target(s), target);
+        assert_eq!(agent(s, "main")["state"], "busy");
+        assert!(offer(s).is_null());
+        count(&lab, "thread/sample/cancel") == 1
+    });
+    assert_eq!(count(&lab, "sample-replied"), 0);
     release(&lab, "hold-suggestion");
     assert!(offer(&settled_main(&mut h)).is_null());
     assert_eq!(count(&lab, "sample-replied"), 1);
@@ -336,8 +377,7 @@ fn explicit_stop_of_an_active_turn_with_a_sample_never_becomes_idle() {
     toggle(&mut h, true);
     lab.mark("hold-suggestion");
     h.queue("suggestion fixture");
-    let live =
-        h.until(|s| agent(s, "main")["state"] == "busy" && count(&lab, "thread/sample") == 1);
+    let live = held_sample(&mut h, &lab);
     h.accept(json!({"op":"stop","target":main_target(&live)}));
     let stopped = h.until(|s| {
         let a = agent(s, "main");
