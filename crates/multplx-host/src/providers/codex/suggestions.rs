@@ -9,7 +9,7 @@ const PROMPT: &str = "Predict one natural follow-up the user might type, in thei
 pub(super) struct Suggestion {
     client: Option<String>,
     confirmed: bool,
-    request: Option<u64>,
+    pub(super) request: Option<u64>,
     deadline: Option<Instant>,
     cancel: Option<u64>,
     answered: bool,
@@ -95,6 +95,27 @@ impl Adapter {
 
     pub(super) fn sample_tail(&mut self, frame: &Value) -> Vec<Event> {
         if !self.pending_tail() {
+            return Vec::new();
+        }
+        // A short answer can finish before its sample. A late, matching
+        // idle or usage notification neither completes nor revokes the
+        // pending read. Do not process it or extend either deadline.
+        let params = &frame["params"];
+        if frame.get("id").is_none()
+            && frame.get("result").is_none()
+            && frame.get("error").is_none()
+            && params["threadId"] == self.session
+            && match frame["method"].as_str() {
+                Some("thread/status/changed") => {
+                    params["status"]["type"] == "idle"
+                        && (params.get("turnId").is_none() || params["turnId"] == self.turn)
+                }
+                Some("thread/tokenUsage/updated") => {
+                    params["turnId"] == self.turn && params["tokenUsage"].is_object()
+                }
+                _ => false,
+            }
+        {
             return Vec::new();
         }
         let Some(id) = frame["id"]

@@ -471,7 +471,11 @@ impl Adapter {
                     return Err(Error::Policy);
                 }
                 let mut out = self.server_request(id, method, &frame["params"])?;
-                if !self.settled() {
+                // A normal host tool can run before the answer. Wait for it
+                // to settle without revoking the turn's unused suggestion.
+                // A request after sampling still invalidates that sample.
+                let host_call = matches!(out.as_slice(), [Output::Event(Event::Call { .. })]);
+                if !self.settled() && (!host_call || self.suggestion.request.is_some()) {
                     out.extend(self.retire_sample());
                 }
                 return Ok(out);

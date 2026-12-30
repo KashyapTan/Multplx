@@ -427,7 +427,7 @@ impl Adapter {
                     return Err(Error::Stale);
                 }
                 let text: String = v["text"].as_str().ok_or(Error::Protocol)?.into();
-                let has_answer = !text.trim().is_empty();
+                let nonempty = !text.trim().is_empty();
                 let answer = if v["phase"] == "final_answer" {
                     Event::FinalAnswer { item: id, text }
                 } else if v["phase"].is_null() {
@@ -435,6 +435,10 @@ impl Adapter {
                 } else {
                     Event::DisplayOnly { item: id, text }
                 };
+                // Commentary often precedes a host tool. It must not spend
+                // the sole request. Older peers omit the phase on answers.
+                let has_answer =
+                    nonempty && matches!(answer, Event::FinalAnswer { .. } | Event::Final { .. });
                 let mut out = vec![event(answer)];
                 if has_answer {
                     out.extend(self.sample());
