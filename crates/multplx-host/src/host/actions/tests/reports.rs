@@ -72,6 +72,90 @@ fn context(state: &State, target: &Target) -> Result<String, String> {
 }
 
 #[test]
+fn routed_work_requires_a_parent_report_across_turns() {
+    let (_tmp, mut host, main) = fixture();
+    call(
+        &mut host,
+        &main,
+        "delegate",
+        "mx_delegate",
+        json!({"items":[
+            {"id":"word","name":"Word","role":"researcher","text":"Name a resin."},
+            {"id":"timer","name":"Timer","role":"researcher","text":"Hold","hold_seconds":30}
+        ]}),
+    );
+    let guidance = |host: &Host, actor: &Target| {
+        let state = host.store.state();
+        let mut text = String::new();
+        state.append_routed_guidance(&state.chats[&actor.conversation_id], &mut text);
+        text
+    };
+    let timer = child(&host, "timer");
+    let hold = start(&mut host, timer);
+    assert!(!guidance(&host, &hold).contains("mx_report_status"));
+    let task = child(&host, "word");
+    let first = start(&mut host, task);
+    let prompt = guidance(&host, &first);
+    assert!(prompt.contains("Before your final reply"));
+    assert!(prompt.contains("full result in artifact"));
+    assert!(prompt.contains("mx_record_evidence") && prompt.contains("mx_report_status"));
+    assert!(prompt.contains("queue is empty") && prompt.contains("returned evidence_id"));
+    assert!(prompt.contains("blocked or failed and no evidence_id"));
+    assert!(!prompt.contains("resin"));
+
+    // A clean turn with just a chat answer remains open. The parent can
+    // identify the gap but cannot read the reply or accept it as evidence.
+    let mut state = host.store.state().clone();
+    state.fixture_exit(&first, Outcome::Completed, true, true);
+    state.history.turn(
+        &Target {
+            execution_id: "earlier".into(),
+            ..main.clone()
+        },
+        None,
+        events::Stage::Settled(Some(Outcome::Interrupted)),
+        false,
+    );
+    host.store.commit(state).unwrap();
+    let idle = child(&host, "word");
+    let view = call(&mut host, &main, "inspect", "mx_inspect", json!({}));
+    let missing = &view["unreported_replies"];
+    let i = missing["agent_indices"][0].as_u64().unwrap() as usize;
+    assert_eq!(view["agents"][i]["task"], "word");
+    assert_eq!(view["agents"][i]["state"], "idle");
+    assert!(!view.to_string().contains("Fixture reply"));
+    assert!(host.store.state().tree.completion(&idle).unwrap().is_none());
+    assert!(host.store.state().chats[MAIN].queue.items().is_empty());
+    // The optional hint cannot crowd existing outcomes out of a full view.
+    let snapshot = host.snapshot();
+    let outcomes = &view["recent_outcomes"];
+    assert!(outcomes.is_object());
+    let budget = tools::MAX_INSPECT_BYTES - outcomes.to_string().len() - 64;
+    let mut full = json!({"context":"x".repeat(budget)});
+    host.store
+        .state()
+        .add_recent_outcomes(&main, &snapshot, &mut full)
+        .unwrap();
+    assert_eq!(&full["recent_outcomes"], outcomes);
+    assert!(full["unreported_replies"].is_null());
+    call(
+        &mut host,
+        &main,
+        "follow",
+        "mx_send",
+        json!({"binding":view["agents"][i]["binding"],"text":"Return the result."}),
+    );
+    let queued = call(&mut host, &main, "queued", "mx_inspect", json!({}));
+    assert!(queued["unreported_replies"].is_null());
+    let resumed = start(&mut host, idle);
+    assert_eq!(guidance(&host, &resumed), prompt);
+    finish(&mut host, resumed, "amber");
+    let reported = call(&mut host, &main, "reported", "mx_inspect", json!({}));
+    assert!(reported["unreported_replies"].is_null());
+    assert_eq!(host.store.state().chats[MAIN].queue.items().len(), 1);
+}
+
+#[test]
 fn delegated_writing_reaches_main_in_the_artifact_before_acceptance() {
     let (_tmp, mut host, main) = fixture_with_message("Delegate a numbered list of 48 clouds");
     call(
