@@ -29,6 +29,86 @@ private let commandPreview = """
 """
 
 extension ExtensionSettingsTests {
+    enum MCPReviewChange: CaseIterable, Sendable { case close, account, turn }
+
+    @Test(arguments: MCPReviewChange.allCases)
+    func mcpLateActivationReviewRequiresFreshIntent(_ change: MCPReviewChange) async throws {
+        let off = savedWorkspace.replacingOccurrences(of: #""codexEnabled":true"#, with: #""codexEnabled":false"#)
+            .replacingOccurrences(of: #""warnings":[]"#, with: #""warnings":[],"native_observed_at":{"codex":100}"#)
+        let review = #"{"revision":"r1.http","url":"https://old.invalid/reports"}"#
+        let peer = ExtensionSettingsPeer([.catalog(off), .catalog(review), .catalog(off), .catalog(review),
+                                          .saved, .catalog(savedWorkspace)], discoveryAccount: "first")
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        model.milliseconds = { 101 }
+        await model.refresh(host: host)
+        let original = try #require(model.inventory?.servers.first)
+        await peer.beforeNextSettingsReply {
+            #expect(model.busy)
+            switch change {
+            case .close:
+                model.close()
+                model.active = true
+            case .account:
+                await peer.switchAccount("second")
+                await host.refresh()
+                await model.synchronize(host: host)
+            case .turn:
+                // The reply can also arrive before the pane observes the new target.
+                await peer.advance()
+                await host.refresh()
+            }
+        }
+        await model.reviewCodex(original, host: host)
+        try #require(model.browsing && model.error == nil)
+        if case .close = change { await model.checkFiles(host: host) }
+        else { await model.synchronize(host: host) }
+        try #require(model.editable(host))
+        let current = try #require(model.inventory?.servers.first)
+        await model.reviewCodex(current, host: host)
+        guard case .changeCodex(_, let evidence) = model.screen, evidence?.validates(current) == true else {
+            Issue.record("Expected a fresh activation review")
+            return
+        }
+        try #require(await peer.kinds == ["mcp", "review_mcp", "mcp", "review_mcp"])
+        await peer.beforeNextSettingsReply {
+            model.close()
+            #expect(model.busy)
+        }
+        await model.confirm(host: host)
+        #expect(model.browsing && model.error == nil && model.inventory?.servers.first?.codexEnabled == true)
+        #expect(await peer.kinds == ["mcp", "review_mcp", "mcp", "review_mcp", "set_mcp_enabled", "mcp"])
+    }
+
+    @Test func mcpSupersededEditErrorAndLocalPreviewCannotReplaceCurrentIntent() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(savedCommand), .rejected, .catalog(commandDefinition),
+                                          .catalog(commandPreview), .catalog(commandPreview)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        await peer.beforeNextSettingsReply {
+            model.close()
+            model.active = true
+            await model.edit(server, host: host)
+        }
+        await model.edit(server, host: host)
+        try #require(model.error == nil && model.draft.editing == server && !model.busy)
+        model.draft.arguments = [.init("next.js")]
+        await peer.beforeNextSettingsReply { model.revealList() }
+        await model.reviewLocal(host: host)
+        try #require(model.browsing && model.suspendedDraft?.editing == server)
+        model.show(.add)
+        #expect(model.draft.arguments.first?.value == "next.js" && !model.approveEnvironment)
+        await model.reviewLocal(host: host)
+        guard case .confirmLocal = model.screen else {
+            Issue.record("Expected an explicit local review after resuming the draft")
+            return
+        }
+        #expect(await peer.kinds == ["mcp", "library_read_local", "library_read_local",
+                                    "library_preview_edit_local", "library_preview_edit_local"])
+    }
+
     @Test func mcpEditWorkspacePostsReviewedReplacementAndClearsActivation() async throws {
         let updated = savedWorkspace.replacingOccurrences(of: "r1", with: "r2")
             .replacingOccurrences(of: "\"codexEnabled\":true", with: "\"codexEnabled\":false")
