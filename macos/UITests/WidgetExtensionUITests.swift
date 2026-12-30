@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -160,7 +161,22 @@ extension MultplxUITests {
     private func rollBackCounter(in app: XCUIApplication) throws {
         try openCounterSettings(in: app)
         try counterAction("details", in: app)
+        // A wider second page can extend past the display even when every
+        // button center remains hittable. Compare the full rows on each page.
+        let manage = app.buttons["widget-manage-orbit-counter"]
+        try requireSetup(manage.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
+                         "Locations menu did not open")
+        let locationsRow = manage.frame
         try counterAction("manage", in: app)
+        let back = app.buttons["widget-back-orbit-counter"]
+        try requireSetup(manage.waitForNonExistence(timeout: 5) &&
+                         back.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
+                         "Manage menu did not replace Locations")
+        let manageRow = back.frame
+        try requireSetup(!locationsRow.isEmpty && !manageRow.isEmpty, "Missing widget menu row geometry")
+        let pixel = 1 / (NSScreen.main?.backingScaleFactor ?? 1)
+        XCTAssertEqual(manageRow.width, locationsRow.width, accuracy: pixel,
+                       "Switching to Manage must preserve the initial popover width")
         let oldAccessControls = app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier IN %@ OR label IN %@",
             ["widget-approve-orbit-counter", "widget-reject-orbit-counter", "widget-grant-orbit-counter-agent.draft"] as NSArray,

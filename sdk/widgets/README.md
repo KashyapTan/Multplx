@@ -6,14 +6,18 @@ For a small tool, ask an agent in the [Mac app](../../docs/mac-app.md#create-a-c
 An inline script can use the same API as compiled TypeScript.
 
 ```html
-<button>Show local time</button>
+<button disabled>Loading…</button>
 <script>
-multplx.initialize(({preview}) => {
-  const button = document.querySelector("button");
-  button.disabled = preview;
+const button = document.querySelector("button");
+multplx.initialize(() => {
   button.addEventListener("click", () => {
     button.textContent = new Date().toLocaleTimeString();
   });
+});
+multplx.on("ready", ({preview}) => {
+  if (preview) return;
+  button.textContent = "Show local time";
+  button.disabled = false;
 });
 </script>
 ```
@@ -58,7 +62,7 @@ Exercise WebKit rendering, appearance, persistence and native actions separately
   The cards use the calendar date from the source, which can differ from the date the host received it.
   Empty lists show **No readings**, stale results carry a **Cached** label and unavailable data shows **No data**.
   Scroll the list or focus it and use the arrow keys.
-  Preview and automated tests use no network.
+  Offscreen validation and automated tests use no network.
 
 To create another package, copy either example to a new folder under `examples` and edit `manifest.json`, `index.html` and `main.ts`.
 Keep editable code in these files so the source travels with the runnable artifact.
@@ -81,7 +85,7 @@ The agent adds a unique `request_id` and the current item’s `expected_revision
 Use `widget_chunk` for fields that would put an encoded request over 32 KiB.
 Use `widget_edit` for precise changes to existing fields, or stage a replacement package to change the manifest.
 Multplx registers and installs new widgets and updates automatically after validation.
-Check `widget_status` for the requested `active.version` after preview.
+Check `widget_status` for the requested `active.version` after offscreen validation.
 An active version with `provisional: true` still needs a successful live start.
 Open a declared surface and check the active version and `provisional` again after startup.
 A failed first start can restore the previous working version.
@@ -99,7 +103,7 @@ In **Settings → Widgets**, use the layout menu next to the widget's switch.
 | `sidebar` | Show in | Thread sidebar |
 | `chat` | Show in | Chat |
 | `composer` | Show in | Composer |
-| `expanded` | Open in | Large view |
+| `expanded` | Manage | Settings preview |
 | `inspector` | Open in | Inspector |
 | `workspace` | Open in | Full workspace |
 | `window` | Open in | New window |
@@ -107,22 +111,39 @@ In **Settings → Widgets**, use the layout menu next to the widget's switch.
 New widgets appear on Home by default when they declare `widget`.
 Updates preserve existing placement choices for supported surfaces.
 Adding a surface to an existing widget makes it available in the menu.
-For Home, the enlarged view uses `expanded` when declared and falls back to `widget`.
+**Enlarge** on Home uses `expanded` when declared and falls back to `widget`.
+Declare both for a Home card with a separate enlarged layout.
+For a widget that declares only `expanded`, the layout menu shows **Settings preview** directly.
+**Settings preview** opens a live view of the active widget and can save changes.
+
+**Thread sidebar** replaces Tasks and Git on the right.
+The left thread list has no widget slot.
+**Chat** opens above the transcript with up to 168 points of height.
+A storage notice can leave less space.
+**Inspector** opens a separate overlay on the right.
 Tell the user where to open the widget, how to use it and which checks you performed.
 
 ## Startup and cleanup
 
 Register one `multplx.initialize(async ({preview,theme,surface}) => { ... })` before load.
-Await initial state restoration and the first render there.
-Throw if the stored state is incompatible so the preview fails safely.
-During initialization only `storage.read()` is available to restore saved data.
-Live widgets may also register subscriptions whose first request waits for native acceptance.
-The SDK rejects direct data reads, writes and proposals immediately during initialization, including calls through the read shorthands.
-Finish the initializer promptly so native validation can complete.
-Preview stays read-only.
+Read `preview`, `theme` and `surface` from the context passed to `initialize` or `ready` on each mount.
+Never capture these values at script load.
+Before the context arrives, `multplx.surface` and `multplx.theme` are `undefined` and `multplx.preview` defaults to `true` even for live views.
+Choose the layout in the initializer and refresh it on `change`.
+Avoid labeling a loading view as read-only.
 
-Use the `ready` event for work that requires a live widget.
-Register the listener before load or inside the initializer.
+Await state restoration and the first render in the initializer.
+Render promptly and throw if the stored state is incompatible.
+During initialization, `storage.read()` is the only permitted host request.
+A live initializer can register subscriptions, but data requests wait for native acceptance.
+The SDK rejects direct data reads, writes and proposals during initialization, including calls through the read shorthands.
+
+Register the `ready` listener before load or inside the initializer.
+Both offscreen validation and live views can receive `ready`.
+When the callback reports `preview: true`, validation remains read-only and permits only storage reads.
+On live `ready`, refresh the status and controls together and enable interaction.
+Direct data reads and writes can begin then.
+Require a user action for each proposal.
 The following example assumes the `workspace.summary` permission and an `<output>` element.
 
 ```js
@@ -138,13 +159,20 @@ multplx.on("ready", async ({preview}) => {
 });
 ```
 
-The host confirms live startup before the SDK delivers this event.
-A failed initializer cannot write the document, trigger a proposal or start a subscription.
+The host acknowledges startup before the SDK delivers this event.
+A failed initializer cannot write the document, trigger a proposal or fetch subscription data.
 
 Use `multplx.on(event, listener)` to receive context on `mount`, `ready`, `change`, `suspend`, `resume` or `destroy`.
 Call the returned function to unsubscribe.
 The SDK exposes `surface`, `preview` and `theme` after mounting and sets `data-theme` on the document root.
 Use responsive CSS, accessible labels and visible focus states.
+Try compact viewports such as 288 × 184 CSS pixels on Home or 350 × 210 in Composer.
+Sizes vary, so reserve room for primary actions before sizing artwork or secondary text.
+Check the actual view because automatic startup validation cannot verify that controls fit.
+In short, wide views, reflow content as the height changes and let users scroll to anything that overflows.
+Avoid repeating the host title or showing redundant status and debug labels.
+Aim for a contrast ratio of 4.5:1 between text and its background in both app themes, including button labels.
+Check that primary artwork stands out against its backgrounds in both themes.
 Cancel animations and disconnect observers on suspension or destruction.
 The app can remove hidden frames immediately, so persist completed edits as they happen.
 
@@ -154,12 +182,23 @@ Each widget automatically gets one revisioned JSON document shared across its vi
 For local storage alone you can omit `permissions`, use `[]` or keep an explicit `["storage"]`.
 The host includes `storage` in the normalized manifest.
 Each widget can read only its own document.
-`await multplx.storage.read()` returns `{revision,value}`, initially `{revision:0,value:null}`.
-Use `await multplx.storage.write(revision, nextValue)` and keep the returned revision for the next edit.
-Serialize writes and show an unsaved state on failure.
+Both `await multplx.storage.read()` and `await multplx.storage.write(revision, nextValue)` return `{revision,value}`.
+The initial document is `{revision:0,value:null}`.
+Pass only the numeric `reply.revision` as the first argument of the next write.
+Keep the full reply as the confirmed document, separate from the current draft.
+
+Save promptly, one write at a time.
+While a save is pending, coalesce rapid edits into the latest valid draft.
+Keep incomplete input local. For a numeric field, check for a temporary blank before conversion because `Number("")` yields zero.
+An explicit zero can be valid.
+When the write succeeds, keep any newer edits and send the latest complete draft if it differs from the confirmed value.
+Show **Saved** only when the displayed draft matches the confirmed document.
+On failure, preserve the draft and show that it is unsaved.
 A confirmed revision mismatch rejects the write with `error.code === "storage_conflict"`.
 A timeout can leave the outcome uncertain even if the host saved the edit.
-In either case, reread and reconcile before inviting the user to retry.
+In either case, pause the queue and reread.
+Compare the stored value with the submitted change and reconcile divergent edits before resuming.
+Never replay an uncertain write or attach a fresh revision to stale data.
 Keep the JSON document within 96 KiB and the logical bridge request within 128 KiB of UTF-8.
 The native transport allows up to 257 KiB for the separately escaped envelope.
 The logical result limit remains 128 KiB.
@@ -170,7 +209,7 @@ Register `const stop = multplx.storage.onChange(revision => …)` during initial
 Call `stop()` to unsubscribe.
 The SDK delivers a revision number when another live view of the same widget saves.
 It holds the highest pending revision until live startup completes or a suspended view resumes.
-Previews receive no notifications.
+Offscreen validation receives no storage notifications.
 Use the response from your own writes to update the current view.
 
 Treat the revision as a hint to reread with `multplx.storage.read()`.

@@ -52,13 +52,13 @@ struct SecretNameAndReconnectTests {
         }
         page.open(.add)
         let input = WidgetSecretInput(bytes: Data(repeating: 76, count: 32))
-        await page.apply(.add, alias: "build-test", input: input)
+        await page.apply(try #require(page.review), alias: "build-test", input: input)
         #expect(page.records?.first?.alias == "build-test")
         #expect(!page.nameAvailable("build-test", temporary: false))
         #expect(page.nameAvailable("build-test", temporary: true))
         page.open(.add)
         let overlap = WidgetSecretInput("build-team")
-        await page.apply(.add, alias: "build-team", input: overlap)
+        await page.apply(try #require(page.review), alias: "build-team", input: overlap)
         #expect(page.issue != nil && page.records?.count == 1)
     }
 
@@ -102,28 +102,28 @@ struct SecretNameAndReconnectTests {
         options = [option(source(4))]
         let renewal = WidgetSecretBinding(source: source(4), destination: original.destination)
         page.open(.authorize(connected))
-        #expect(page.reviewedConnection == renewal)
+        #expect(page.review?.binding == renewal)
         #expect(try await vault.list(in: scope) == [connected])
         ready = false
-        await page.apply(.authorize(connected), confirming: renewal)
+        await page.apply(try #require(page.review), confirming: renewal)
         #expect(try await vault.list(in: scope) == [connected])
         ready = true
-        page.cancel()
+        page.cancel(try #require(page.review))
         page.open(.authorize(connected))
         options = [option(source(5))]
-        await page.apply(.authorize(connected), confirming: renewal)
+        await page.apply(try #require(page.review), confirming: renewal)
         #expect(try await vault.list(in: scope) == [connected])
 
         let next = WidgetSecretBinding(source: source(5), destination: original.destination)
-        page.cancel()
+        page.cancel(try #require(page.review))
         page.open(.authorize(connected))
-        #expect(page.reviewedConnection == next)
+        #expect(page.review?.binding == next)
         let changed = WidgetSecretBinding(source: source(5), destination: "https://api.example.com/other")
-        await page.apply(.authorize(connected), confirming: changed)
+        await page.apply(try #require(page.review), confirming: changed)
         #expect(try await vault.list(in: scope) == [connected])
-        page.cancel()
+        page.cancel(try #require(page.review))
         page.open(.authorize(connected))
-        await page.apply(.authorize(connected), confirming: next)
+        await page.apply(try #require(page.review), confirming: next)
         let reconnected = try #require(page.records?.first)
         #expect(reconnected.id == saved.id && reconnected.binding == next)
         #expect(reconnected.revision != connected.revision && reconnected.hasCurrentAccess)

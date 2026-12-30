@@ -3,12 +3,13 @@ import Testing
 @testable import Multplx
 
 extension AgentFixture {
-    static func sidebarThread(_ number: Int, state: String = "idle", turn: String? = nil) -> NativeAgent {
+    static func sidebarThread(_ number: Int, state: String = "idle", turn: String? = nil,
+                              title: String? = nil) -> NativeAgent {
         let id = "thread-\(number)"
         let target = NativeTarget(homeID: "home-main", ownerID: "owner", epoch: 1, conversationID: id,
                                   taskID: id, attemptID: "attempt-\(id)", generation: 1, revision: 1,
                                   executionID: "execution-\(id)", sessionID: nil, turnID: turn)
-        return NativeAgent(target: target, name: "Thread \(number)", role: "worker", provider: "claude",
+        return NativeAgent(target: target, name: title ?? "Thread \(number)", role: "worker", provider: "claude",
                            state: state, projectID: "shop", requestedModel: "selected")
     }
 }
@@ -76,6 +77,52 @@ struct AgentThreadsTests {
         navigation.reveal(group: live.status)
         #expect(navigation.entries(tree).filter { $0.id == live.id }.count == 1)
         #expect(!navigation.entries(tree).contains { $0.id == history.id })
+    }
+
+    @Test func matchingThreadTitlesKeepDistinctSuffixesThroughSearchAndRegrouping() throws {
+        let title = "Review the same brief"
+        let first = AgentFixture.sidebarThread(712345, title: title)
+        let second = AgentFixture.sidebarThread(722345, title: title)
+        let third = AgentFixture.sidebarThread(739876, title: title)
+        let unique = AgentFixture.sidebarThread(742345, title: title + "?")
+        var state = AgentFixture.snapshot()
+        state.agents.append(contentsOf: [first, second, third, unique])
+        let expected = [first.id: "12345", second.id: "22345", third.id: "9876"]
+        let original = try rows(state)
+        for row in original {
+            if let suffix = expected[row.agent.id] {
+                #expect(row.node.title == title && row.role == "Individual thread")
+                #expect(row.subtitle == suffix + " · Individual thread")
+                #expect(row.recipient == title + " · " + suffix)
+            } else {
+                #expect(row.subtitle == row.role && row.recipient == row.node.title)
+            }
+        }
+
+        var navigation = AgentThreadNavigation()
+        navigation.mode = .status
+        navigation.collapsed = [.waiting]
+        navigation.searching = true
+        navigation.query = "22345"
+        let results = navigation.entries(original.filter(navigation.matches))
+        try #require(results.count == 1)
+        guard case .thread(let match) = results[0] else {
+            Issue.record("Expected a thread")
+            return
+        }
+        #expect(match.agent.target == second.target && match.recipient == title + " · 22345")
+
+        state = AgentFixture.snapshot()
+        let working = AgentFixture.sidebarThread(722345, state: "busy", turn: "next", title: title)
+        state.agents += [unique, third, working, first]
+        let updated = try rows(state)
+        navigation.reveal(group: .working)
+        let visible = navigation.entries(updated).compactMap { entry -> AgentThreads.Row? in
+            guard case .thread(let row) = entry, row.id == match.id else { return nil }
+            return row
+        }
+        #expect(visible.map(\.agent.target) == [working.target])
+        #expect(visible.first?.recipient == match.recipient)
     }
 
     @Test func individualControlsUseOnlySessionAndArchiveCapabilities() {

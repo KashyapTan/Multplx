@@ -25,30 +25,32 @@ struct SecretsSettingsTests {
         await page.load()
         #expect(page.records == [])
         page.open(.add)
-        page.cancel()
-        await page.apply(.add, alias: "team", input: input())
+        let cancelled = try #require(page.review)
+        page.cancel(cancelled)
+        await page.apply(cancelled, alias: "team", input: input())
         #expect(try await page.vault.list(in: scope).isEmpty)
         page.open(.add)
         #expect(page.names.contains("team"))
-        await page.apply(.add, alias: "team", input: input())
+        await page.apply(try #require(page.review), alias: "team", input: input())
         let saved = try #require(page.records?.first)
         #expect(saved.binding == nil && saved.canBind && !saved.hasCurrentAccess)
         #expect(!page.names.contains("team") && page.names.contains("team-2"))
-        page.reviewConnection(binding())
-        await page.apply(.authorize(saved))
+        let unsolicited = SecretsSettingsModel.PresentedReview(.authorize(saved))
+        page.reviewConnection(binding(), in: unsolicited)
+        await page.apply(unsolicited)
         #expect(try await page.vault.list(in: scope) == [saved])
         page.open(.authorize(saved))
-        await page.apply(.authorize(saved))
+        await page.apply(try #require(page.review))
         #expect(try await page.vault.list(in: scope) == [saved])
-        page.reviewConnection(binding())
-        #expect(page.reviewedConnection == binding())
+        page.reviewConnection(binding(), in: try #require(page.review))
+        #expect(page.review?.binding == binding())
         #expect(try await page.vault.list(in: scope) == [saved])
-        await page.apply(.authorize(saved), confirming: binding())
+        await page.apply(try #require(page.review), confirming: binding())
         let granted = try #require(page.records?.first)
         #expect(granted.binding == binding() && granted.hasCurrentAccess)
-        #expect(page.availableOptions.isEmpty && page.reviewedConnection == nil)
+        #expect(page.availableOptions.isEmpty && page.review?.binding == nil)
         page.open(.replace(granted))
-        await page.apply(.replace(granted), input: input())
+        await page.apply(try #require(page.review), input: input())
         let replaced = try #require(page.records?.first)
         #expect(replaced.id == saved.id && replaced.alias == saved.alias)
         #expect(replaced.binding == nil && !replaced.hasCurrentAccess)
@@ -56,8 +58,59 @@ struct SecretsSettingsTests {
         page.open(.delete(granted))
         #expect(page.review == nil)
         page.open(.delete(replaced))
-        await page.apply(.delete(replaced))
+        await page.apply(try #require(page.review))
         #expect(page.records == [] && page.review == nil && !page.saving)
+    }
+
+    @Test(arguments: [false, true])
+    func queuedReplacementCannotConsumeAReopenedEditor(_ dismiss: Bool) async throws {
+        let page = model()
+        let original = try await page.vault.add(alias: "team", input: input(), in: scope, temporary: true)
+        await page.load()
+        page.open(.replace(original))
+        let opened = try #require(page.review)
+        let sheet = page.reviewBinding
+        let pending = WidgetSecretInput(UUID().uuidString)
+        // As in the Return handler, capture before enqueueing. Cancel and reopen
+        // synchronously on the main actor before the queued work can enter.
+        let late = Task { @MainActor in await page.apply(opened, input: pending) }
+        if dismiss { sheet.wrappedValue = nil } else { page.cancel(opened) }
+        page.open(.replace(original))
+        let reopened = page.review
+        sheet.wrappedValue = nil
+        await late.value
+        let fresh = try #require(reopened)
+        let unchanged = try await page.vault.list(in: scope) == [original]
+        try #require(unchanged)
+        let preserved = page.review == fresh && fresh.id != opened.id && !page.saving && page.issue == nil
+        try #require(preserved)
+        await #expect(throws: WidgetSecretError.invalidInput) {
+            try await page.vault.add(alias: "work", input: pending, in: scope, temporary: true)
+        }
+        await page.apply(fresh, input: WidgetSecretInput(UUID().uuidString))
+        let saved = try #require(page.records?.first)
+        let replaced = saved.id == original.id && saved.revision != original.revision && page.review == nil
+        #expect(replaced)
+    }
+
+    @Test func backAndReviewingTheSameAddressRetiresThePriorConfirmation() async throws {
+        let page = model()
+        let item = try await page.vault.add(alias: "team", input: input(), in: scope)
+        await page.load()
+        page.open(.authorize(item))
+        let address = binding()
+        page.reviewConnection(address, in: try #require(page.review))
+        let previous = try #require(page.review)
+        page.back(previous)
+        page.reviewConnection(address, in: try #require(page.review))
+        let current = try #require(page.review)
+        await page.apply(previous, confirming: address)
+        let unchanged = try await page.vault.list(in: scope) == [item]
+        let sameSheet = page.review == current && current.id == previous.id
+        try #require(unchanged && sameSheet)
+        await page.apply(current, confirming: address)
+        let connected = page.records?.first?.binding == address && page.review == nil
+        #expect(connected)
     }
 
     @Test func staleScopesChangedSourcesAndSignedLinksCannotReuseApproval() async throws {
@@ -69,43 +122,44 @@ struct SecretsSettingsTests {
                                         currentScope: { current }, options: { options })
         await page.load()
         page.open(.add)
-        await page.apply(.add, alias: "work", input: input())
+        await page.apply(try #require(page.review), alias: "work", input: input())
         let saved = try #require(page.records?.first)
         page.open(.authorize(saved))
         for address in ["http://api.example.com/", "https://api.example.com/path?sig=1",
                         "https://user@api.example.com/", "https://api.example.com/path#item"] {
-            page.reviewConnection(binding(address))
-            #expect(page.issue != nil && page.reviewedConnection == nil)
+            page.reviewConnection(binding(address), in: try #require(page.review))
+            #expect(page.issue != nil && page.review?.binding == nil)
         }
-        page.reviewConnection(binding())
-        page.back()
-        #expect(page.reviewedConnection == nil)
-        page.reviewConnection(binding("https://api.example.com/other"))
-        await page.apply(.authorize(saved), confirming: binding())
-        #expect(page.reviewedConnection == nil && page.records == [saved])
-        page.reviewConnection(binding())
+        page.reviewConnection(binding(), in: try #require(page.review))
+        page.back(try #require(page.review))
+        #expect(page.review?.binding == nil)
+        page.reviewConnection(binding("https://api.example.com/other"), in: try #require(page.review))
+        await page.apply(try #require(page.review), confirming: binding())
+        #expect(page.review?.binding == nil && page.records == [saved])
+        page.reviewConnection(binding(), in: try #require(page.review))
         ready = false
-        await page.apply(.authorize(saved), confirming: binding())
-        #expect(page.reviewedConnection == nil)
-        page.reviewConnection(binding())
-        #expect(page.reviewedConnection == nil)
+        await page.apply(try #require(page.review), confirming: binding())
+        #expect(page.review?.binding == nil)
+        page.reviewConnection(binding(), in: try #require(page.review))
+        #expect(page.review?.binding == nil)
         ready = true
-        page.reviewConnection(binding())
+        page.reviewConnection(binding(), in: try #require(page.review))
         options = [option, option]
         #expect(page.availableOptions.isEmpty)
         options = []
-        await page.apply(.authorize(saved), confirming: binding())
+        await page.apply(try #require(page.review), confirming: binding())
         #expect(try await page.vault.list(in: scope) == [saved])
         options = [option]
-        page.reviewConnection(binding())
+        page.reviewConnection(binding(), in: try #require(page.review))
+        let stale = try #require(page.review)
         current = WidgetSecretScope(homeID: "home", ownerID: "owner", sessionID: "other", account: "test")
-        await page.apply(.authorize(saved), confirming: binding())
+        await page.apply(stale, confirming: binding())
         #expect(try await page.vault.list(in: scope) == [saved])
-        #expect(page.review == nil && page.reviewedConnection == nil)
+        #expect(page.review == nil && page.review?.binding == nil)
         current = scope
         page.close()
         #expect(page.records == nil && page.review == nil)
-        await page.apply(.authorize(saved), confirming: binding())
+        await page.apply(stale, confirming: binding())
         #expect(try await page.vault.list(in: scope) == [saved])
     }
 
@@ -115,14 +169,15 @@ struct SecretsSettingsTests {
         let granted = try await page.vault.bind(saved, to: binding(), in: scope)
         await page.load()
         page.open(.revoke(granted))
-        await page.apply(.revoke(granted))
+        await page.apply(try #require(page.review))
         let revoked = try #require(page.records?.first)
         #expect(revoked.id == saved.id && revoked.binding == nil)
         page.open(.delete(revoked))
+        let deletion = try #require(page.review)
         let replacement = try await page.vault.rotate(revoked, input: input(), in: scope)
         await page.load()
         #expect(page.review == nil)
-        await page.apply(.delete(revoked))
+        await page.apply(deletion)
         #expect(try await page.vault.list(in: scope) == [replacement])
     }
 
@@ -131,9 +186,9 @@ struct SecretsSettingsTests {
         await page.load()
         page.open(.add)
         let rejected = input()
-        await page.apply(.add, alias: "not-a-choice", input: rejected)
+        await page.apply(try #require(page.review), alias: "not-a-choice", input: rejected)
         #expect(page.issue != nil && page.records == [])
-        await page.apply(.add, alias: "team", input: rejected)
+        await page.apply(try #require(page.review), alias: "team", input: rejected)
         #expect(page.issue == WidgetSecretError.invalidInput.errorDescription)
         #expect(try await page.vault.list(in: scope).isEmpty)
         let error = NSError(domain: "fixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "untrusted"])
@@ -212,8 +267,9 @@ struct SecretsSettingsTests {
         }
         for action in [SecretReview.add, .replace(record), .authorize(record), .delete(record)] {
             page.open(action)
-            if case .authorize = action { page.reviewConnection(binding()) }
-            let host = NSHostingView(rootView: SecretReviewSheet(model: page, request: action))
+            let opened = try #require(page.review)
+            if case .authorize = action { page.reviewConnection(binding(), in: opened) }
+            let host = NSHostingView(rootView: SecretReviewSheet(model: page, opened: opened))
             host.frame = NSRect(x: 0, y: 0, width: 464, height: 360)
             host.layoutSubtreeIfNeeded()
             #expect(host.window == nil)
@@ -224,7 +280,7 @@ struct SecretsSettingsTests {
             } else {
                 #expect(inputs.isEmpty)
             }
-            page.cancel()
+            page.cancel(opened)
         }
     }
 }

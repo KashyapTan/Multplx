@@ -39,6 +39,7 @@ for _ in {1..50}; do
   sleep 0.2
 done
 root="http://127.0.0.1:${port:?}"
+prior=$(python3 -I packaging/homebrew/prior-cask.py "$scratch" "$root")
 
 update_tap() {
   cp "$1" "$formula"
@@ -111,10 +112,16 @@ fi
 sed 's/^  version .*/  version "1"/' "$scratch/candidate/cask.rb" > "$scratch/previous/cask.rb"
 swiftc packaging/homebrew/CheckRegistration.swift -o "$scratch/registered"
 verify_launcher() {
+  local stage
+  stage="$(brew --caskroom)/multplx-app/$1"
   [[ -d "$launcher" && ! -L "$launcher" && -x "$launcher/Contents/MacOS/MultplxLauncher" ]] || exit 1
   codesign --verify --deep --strict "$launcher"
   plutil -extract CFBundleIdentifier raw "$launcher/Contents/Info.plist" | grep -Fx "$brew_id.launcher"
-  cmp macos/Packaging/Discovery.swift "$(brew --caskroom)/multplx-app/$1/Discovery.swift"
+  [[ -L "$stage/${launcher##*/}" && "$stage/${launcher##*/}" -ef "$launcher" ]] || exit 1
+  [[ -f "$stage/launcher-inode" && ! -L "$stage/launcher-inode" ]] || exit 1
+  /usr/bin/stat -f "%i" "$launcher" | cmp - "$stage/launcher-inode"
+  cmp "$launcher/Contents/MacOS/MultplxLauncher" "$stage/signed-launcher"
+  cmp "${2:-macos/Packaging/Discovery.swift}" "$stage/Discovery.swift"
   [[ $(cat "$launcher/Contents/Resources/prefix") == "$(brew --prefix)" ]] || exit 1
   grep -Fx preserved "$apps/Multplx.app/sentinel"
 }
@@ -136,6 +143,32 @@ verify_discovery() {
     echo "Unexpected launch or workspace initialization during discovery" >&2
     exit 1
   fi
+}
+
+# Fail only after Homebrew has backed up the installed cask. A failing
+# rollback can still leave a signed app in place, so verify both outcomes.
+verify_failed_upgrade() {
+  local installed=$1 next=$2
+  cp "$launcher/Contents/MacOS/MultplxLauncher" "$scratch/before-rollback"
+  sed -e "s/^  version .*/  version \"$next\"/" \
+      -e 's|run "/usr/bin/swiftc"|run "/bin/sh", args: ["-c", "echo multplx-fixture-build-failure >\&2; exit 1"]\
+      run "/usr/bin/swiftc"|' "$scratch/candidate/cask.rb" > "$scratch/transition/cask.rb"
+  update_tap "$scratch/transition/formula.rb"
+  if brew upgrade --cask multplx-app > "$scratch/rollback.log" 2>&1; then
+    echo "Expected cask build failure" >&2
+    exit 1
+  fi
+  cat "$scratch/rollback.log"
+  grep -Fq 'multplx-fixture-build-failure' "$scratch/rollback.log"
+  grep -Fq 'Reverting upgrade for Cask multplx-app' "$scratch/rollback.log"
+  if grep -Ei 'also failed|will not overwrite|could not roll back' "$scratch/rollback.log"; then
+    echo "The previous cask failed to roll back" >&2
+    exit 1
+  fi
+  verify_launcher "$installed"
+  cmp "$scratch/before-rollback" "$launcher/Contents/MacOS/MultplxLauncher"
+  verify_discovery
+  update_tap "$scratch/candidate/formula.rb"
 }
 
 # Check the installed product after Homebrew relocation, including the private
@@ -182,14 +215,9 @@ cp "$scratch/previous/cask.rb" "$scratch/transition/"
 update_tap "$scratch/transition/formula.rb"
 brew upgrade multplx
 verify_launcher 1
-# Make a broken next cask and require rollback to the old signed launcher.
-sed 's|run "/usr/bin/swiftc"|run "/usr/bin/false"|' "$scratch/candidate/cask.rb" > "$scratch/transition/cask.rb"
-update_tap "$scratch/transition/formula.rb"
-if brew upgrade --cask multplx-app; then echo "Expected cask build failure" >&2; exit 1; fi
-verify_launcher 1
-update_tap "$scratch/candidate/formula.rb"
-brew upgrade multplx multplx-app
 version=$(git rev-list --first-parent --count HEAD)
+verify_failed_upgrade 1 "$version"
+brew upgrade multplx multplx-app
 verify_launcher "$version"
 verify_pour "$scratch/candidate"
 workspace mx spawn --help > /dev/null
@@ -212,7 +240,30 @@ brew uninstall --cask multplx-app
 # literal bracket must still protect a replacement, even an identical copy.
 custom="$scratch/Apps [work]"
 custom_app="$custom/Multplx (Homebrew).app"
+# Reuse the current formula and local bottle. Exercise the old cask's
+# actual uninstall steps before testing replacement protection on the new one.
+if [[ -n "$prior" ]]; then
+  cp "$scratch/candidate/formula.rb" "$scratch/prior/"
+  update_tap "$scratch/prior/formula.rb"
+fi
 brew install --appdir="$custom" "$companion"
+if [[ -n "$prior" ]]; then
+  [[ ! -e "$launcher" && ! -L "$launcher" ]] || exit 1
+  launcher="$custom_app" verify_launcher "$prior" "$scratch/http/prior/Discovery.swift"
+  update_tap "$scratch/candidate/formula.rb"
+  brew upgrade --cask multplx-app
+  [[ ! -e "$launcher" && ! -L "$launcher" ]] || exit 1
+fi
+launcher="$custom_app" verify_launcher "$version"
+if [[ -n "$prior" ]]; then
+  # Observe this temporary path without opening Finder during the swap.
+  # The Applications installs still require discovery before first launch.
+  "$scratch/registered" "$brew_id.launcher" "$custom_app" 1 || {
+    [[ $? == 1 ]] || exit 1
+    echo "No passive Launch Services listing in the temporary test folder"
+  }
+  echo "Verified reconstructed previous-main cask $prior upgrade to $version in the custom Applications folder"
+fi
 mv "$custom_app" "$scratch/owned"
 cp -R "$scratch/owned" "$custom_app"
 if brew uninstall --cask multplx-app; then echo "Removed an unowned copy" >&2; exit 1; fi
@@ -231,6 +282,8 @@ brew install --appdir="$HOME/Applications" kashyaptan/multplx/multplx kashyaptan
 verify_launcher "$version"
 verify_discovery
 verify_pour "$scratch/candidate"
+# The real launch and private host handshake below must use a restored app.
+verify_failed_upgrade "$version" "$((version + 1))"
 brew test multplx
 app=$(realpath "$(brew --prefix multplx)/libexec/Multplx.app")
 XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" XDG_BIN_HOME="$scratch/bin" \

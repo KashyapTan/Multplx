@@ -52,6 +52,87 @@ import Testing
         #expect(WidgetLayout(data: data, custom: Data("invalid".utf8)).items == layout.items)
     }
 
+    @Test(arguments: ["two", "three"])
+    func wideningAStackedWidgetPreservesItsPreferredHeightAndBottom(_ id: String) throws {
+        let widgets = [installation("one"), installation("two"), installation("three")]
+        var layout = WidgetLayout()
+        // The first and third default to the right and have no saved position.
+        var middle = try #require(layout.board(widgets).first { $0.id == .custom("two") })
+        middle.placement.right = true
+        layout.update(middle, priority: false)
+        let original = layout
+        let short = try #require(TaskTileArea(CGSize(width: 1291, height: 520)))
+        let plan = MixedWidgetPlan(area: short, items: layout.board(widgets), page: 0)
+        let slot = try #require(plan.slots.first { $0.id == .custom(id) })
+        #expect(slot.placement.height == 160 && slot.placement.bottom != slot.item.placement.bottom)
+        let wider = short.edit(slot.placement, by: CGSize(width: -4, height: 0), corner: .topLeft)
+        let resize = try #require(slot.preferredResize(to: wider, in: short))
+        var changed = slot.item
+        changed.placement = resize.placement
+        layout.update(changed, priority: resize.priority)
+        let replanned = MixedWidgetPlan(area: short, items: layout.board(widgets), page: 0)
+        #expect(replanned.slots.map(\.id) == plan.slots.map(\.id))
+        #expect(replanned.slots.map(\.placement.bottom) == plan.slots.map(\.placement.bottom))
+        #expect(replanned.slots.first { $0.id == slot.id }?.placement == wider)
+
+        let restored = WidgetLayout(data: try #require(layout.data), custom: try JSONEncoder().encode(layout.custom))
+        let large = try #require(TaskTileArea(CGSize(width: 1291, height: 900)))
+        let next = MixedWidgetPlan(area: large, items: restored.board(widgets), page: 0)
+        let target = try #require(next.slots.first { $0.id == slot.id })
+        #expect(target.item.placement == TaskTilePlacement(right: true, width: 316, height: 244))
+        #expect(target.placement.width == 316 && target.placement.height == 244)
+        #expect(restored.custom.priority == original.custom.priority)
+        #expect(restored.items == original.items)
+        for other in widgets where other.id != id {
+            #expect(restored.custom.positions[other.id] == original.custom.positions[other.id])
+        }
+    }
+
+    @Test func tallerSideBySideWidgetKeepsItsHorizontalSlot() throws {
+        let widgets = [installation("one"), installation("two")]
+        var layout = WidgetLayout()
+        for var item in layout.board(widgets) where item.registration != nil {
+            item.placement = TaskTilePlacement(right: true, width: 120, height: 180)
+            layout.update(item, priority: false)
+        }
+        let area = try #require(TaskTileArea(CGSize(width: 1291, height: 900)))
+        let plan = MixedWidgetPlan(area: area, items: layout.board(widgets), page: 0)
+        let slot = try #require(plan.slots.first { $0.id == .custom("two") })
+        #expect(slot.placement.inset == 160)
+        let taller = area.edit(slot.placement, by: CGSize(width: 0, height: -4), corner: .topLeft)
+        let resize = try #require(slot.preferredResize(to: taller, in: area))
+        var changed = slot.item
+        changed.placement = resize.placement
+        layout.update(changed, priority: resize.priority)
+        let next = MixedWidgetPlan(area: area, items: layout.board(widgets), page: 0)
+        #expect(next.slots.first { $0.id == slot.id }?.placement == taller)
+        #expect(changed.placement.inset == 32 && changed.placement.height == 184)
+
+        let both = area.edit(slot.placement, by: CGSize(width: -4, height: -4), corner: .topLeft)
+        let diagonal = try #require(slot.preferredResize(to: both, in: area))
+        #expect(diagonal.priority && diagonal.placement == both)
+    }
+
+    @Test func clampedResizeMakesNoEditAndFoldedResizeKeepsExpandedHeight() throws {
+        let area = try #require(TaskTileArea(CGSize(width: 900, height: 800)))
+        var entry = try #require(WidgetLayout().board([installation()]).last)
+        let fitted = area.fitted(entry.placement)
+        let slot = MixedWidgetPlan.Slot(item: entry, placement: fitted)
+        let clamped = area.edit(fitted, by: CGSize(width: -4, height: 0), corner: .topLeft)
+        #expect(fitted.width == 218 && fitted.inset == 12)
+        #expect(slot.preferredResize(to: clamped, in: area)?.placement == nil)
+        let diagonal = area.edit(fitted, by: CGSize(width: -4, height: -4), corner: .topLeft)
+        let resize = try #require(slot.preferredResize(to: diagonal, in: area))
+        #expect(resize.placement == TaskTilePlacement(right: true, width: 312, height: 248))
+        #expect(resize.priority)
+
+        entry.collapsed = true
+        let folded = MixedWidgetPlan.Slot(item: entry, placement: area.fitted(entry.placement, collapsed: true))
+        let shrink = area.edit(folded.placement, by: CGSize(width: 8, height: 12), corner: .topLeft, collapsed: true)
+        let result = try #require(folded.preferredResize(to: shrink, in: area))
+        #expect(result.placement == TaskTilePlacement(right: true, inset: 12, width: 210, height: 244))
+    }
+
     @Test func onlyActivePlacedWidgetsRenderAndChangesPreserveOtherSurfaces() throws {
         let layout = WidgetLayout()
         let shown = installation(placements: ["widget", "sidebar"])

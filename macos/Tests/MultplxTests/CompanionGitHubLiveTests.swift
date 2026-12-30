@@ -141,6 +141,97 @@ private actor LivePeer: GitHubTransport, GitHubVault {
 
 @MainActor
 struct CompanionGitHubLiveTests {
+    @Test func sameHeadAndTimestampRequireCompatibleViewerTotals() throws {
+        let site = try GitHubSite("review.example.invalid")
+        let pull = try #require(GitHubPull("tools/common#1", site: site))
+        let account = GitHubAccount(registration: .init(cli: site), id: 1)
+        let cache = GitHubSessionPulls(clock: GitHubLiveClock())
+        func summary(files: Int? = 2, additions: Int? = 1, deletions: Int? = 0,
+                     commits: Int? = 1, seen: TimeInterval = 15) -> GitHubPullSummary {
+            GitHubPullSummary(pull: pull, state: .open, title: "Totals", author: "fixture",
+                              source: "widget", destination: "main", updated: "2024-01-01T12:00:00Z",
+                              sha: head, draft: false, additions: additions, deletions: deletions,
+                              changedFiles: files, commits: commits, observed: Date(timeIntervalSince1970: seen))
+        }
+        func preview(_ summary: GitHubPullSummary, _ files: [GitHubPullFile],
+                     warnings: [String] = []) -> GitHubPullDetails {
+            let snapshot = summary.snapshot(account: account, checks: [], statuses: [], reviews: [], warnings: warnings)
+            return GitHubPullDetails(summary: summary, snapshot: snapshot, body: "", files: files, comments: [])
+        }
+        let source = GitHubPullFile(path: "App.swift", status: "modified", previous: nil, patch: "+line",
+                                    additions: 1, deletions: 0, truncated: false)
+        let binary = GitHubPullFile(path: "Logo.png", status: "added", previous: nil, patch: nil,
+                                    additions: 0, deletions: 0, truncated: false)
+        let initial = summary(seen: 0)
+        let full = preview(initial, [source, binary])
+        for (field, changed) in [("files", summary(files: 1)), ("additions", summary(additions: 2)),
+                                 ("deletions", summary(deletions: 1)), ("commits", summary(commits: 2))] {
+            cache.record(initial, details: full)
+            cache.record(changed)
+            #expect(cache.summaries[pull] == changed)
+            #expect(cache.details[pull] == nil, "Changed \(field) should retire the old preview")
+        }
+
+        let clipped = GitHubPullFile(path: source.path, status: "modified", previous: nil, patch: "+li",
+                                     additions: 1, deletions: 0, truncated: true)
+        let partial = preview(initial, [clipped], warnings: ["Showing 1 of 2 changed files."])
+        let unknown = summary(files: nil, additions: nil, deletions: nil, commits: nil, seen: 30)
+        cache.record(initial, details: partial)
+        cache.record(summary())
+        #expect(cache.details[pull] == partial)
+        cache.record(unknown)
+        #expect(cache.details[pull] == partial)
+        let latest = summary(files: 1, seen: 45)
+        cache.record(latest)
+        #expect(cache.details[pull] == nil)
+        let replacement = preview(latest, [source])
+        cache.record(latest, details: replacement)
+        cache.record(summary(files: 1, seen: 60))
+        #expect(cache.details[pull] == replacement)
+
+        let omitted = summary(files: nil, additions: nil, deletions: nil, commits: nil, seen: 75)
+        let sparse = preview(omitted, [source])
+        cache.record(omitted, details: sparse)
+        cache.record(summary(files: 1, seen: 90))
+        #expect(cache.details[pull] == sparse)
+    }
+
+    @Test func missingViewerTotalStillRequiresRoomForEveryReturnedFile() throws {
+        let site = try GitHubSite("review.example.invalid")
+        let pull = try #require(GitHubPull("tools/common#1", site: site))
+        let account = GitHubAccount(registration: .init(cli: site), id: 1)
+        let cache = GitHubSessionPulls(clock: GitHubLiveClock())
+        func summary(_ files: Int?, at time: TimeInterval) -> GitHubPullSummary {
+            GitHubPullSummary(pull: pull, state: .open, title: "Preview", author: "fixture",
+                              source: "topic", destination: "main", updated: "2024-01-01T12:00:00Z",
+                              sha: head, draft: false, additions: nil, deletions: nil,
+                              changedFiles: files, commits: nil, observed: Date(timeIntervalSince1970: time))
+        }
+        func preview(_ value: GitHubPullSummary, _ files: [GitHubPullFile]) -> GitHubPullDetails {
+            let snapshot = value.snapshot(account: account, checks: [], statuses: [], reviews: [], warnings: [])
+            return GitHubPullDetails(summary: value, snapshot: snapshot, body: "", files: files, comments: [])
+        }
+        let renamed = GitHubPullFile(path: "New.swift", status: "renamed", previous: "Old.swift",
+                                     patch: "+clipped", additions: 50, deletions: 1, truncated: true)
+        let binary = GitHubPullFile(path: "Logo.png", status: "added", previous: nil, patch: nil,
+                                    additions: 0, deletions: 0, truncated: false)
+        let initial = summary(nil, at: 0)
+        let sparse = preview(initial, [renamed, binary])
+        #expect(summary(nil, at: 15).matches(sparse))
+        #expect(summary(3, at: 15).matches(sparse))
+        #expect(summary(2, at: 15).matches(sparse))
+
+        cache.record(initial, details: sparse)
+        let latest = summary(1, at: 15)
+        cache.record(latest)
+        #expect(cache.details[pull] == nil)
+        #expect(cache.summaries[pull] == latest)
+        let replacement = preview(latest, [renamed])
+        cache.record(latest, details: replacement)
+        cache.record(summary(1, at: 30))
+        #expect(cache.details[pull] == replacement)
+    }
+
     @Test func sessionLoadsOnlyAllowedReferencesAndObservesReopening() async throws {
         let session = try LiveSession()
         defer { session.close() }

@@ -240,6 +240,27 @@ extension MultplxUITests {
         assertDetailsHidden(["archive.invalid"], in: sheet)
         reviewWindow(app, named: "P18 Configuration preview")
         closeSheet(app, "mcp-preview-close")
+
+        // Load the saved definition, then leave the editor without submitting a review.
+        try requireSetup(archive.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
+                         "Cannot reopen the saved server")
+        archive.click()
+        let edit = sheet.buttons["mcp-edit-archive"]
+        revealSettingsControl(edit, in: sheet)
+        try requireSetup(edit.isEnabled && ownsForeground(app), "Edit unavailable")
+        edit.click()
+        try requireSetup(sheet.waitForNonExistence(timeout: 5) && url.existsOrWait(timeout: 10),
+                         "Missing server editor")
+        try requireSetup(name.exists && !name.isEnabled && name.value as? String == "archive",
+                         "Expected the saved server with a fixed name")
+        try requireSetup(url.value as? String == "https://archive.invalid/mcp", "Wrong saved URL")
+        let cancel = settings.buttons["Cancel"]
+        try requireSetup(cancel.wait(for: \.isEnabled, toEqual: true, timeout: 5)
+                         && cancel.isHittable && ownsForeground(app), "Cannot cancel the server edit")
+        cancel.click()
+        try requireSetup(url.waitForNonExistence(timeout: 5) && archive.existsOrWait(timeout: 5)
+                         && !sheet.exists && ownsForeground(app), "Cancel did not restore the saved inventory")
+
         let search = settings.textFields["mcp-search"]
         search.click()
         search.typeText("retire")

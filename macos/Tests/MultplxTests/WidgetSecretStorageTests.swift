@@ -78,6 +78,43 @@ struct WidgetSecretStorageTests {
         }
     }
 
+    @Test func temporaryLifetimeIsAccessibleBesideTheAlias() async throws {
+        func check(_ vault: WidgetSecretVault, temporary: Bool, rowMarker: Bool) async throws {
+            let sample = String(UUID().uuidString.prefix(8))
+            let item = try await vault.add(alias: "team", input: WidgetSecretInput(sample),
+                                           in: scope, temporary: temporary)
+            let model = SecretsSettingsModel(scope: scope, vault: vault, ready: { true },
+                                            currentScope: { scope }, options: { [] })
+            await model.load()
+            if vault.storage == .archive { try #require(model.status == .needsSetup) }
+            let pane = SecretsSettingsPane(model: model).environment(\.accessibilityEnabled, true)
+            let view = HostedView(pane, width: 640, height: 220)
+            defer { view.close() }
+            var elements = [HostedWidgetElement]()
+            try await view.wait(for: "secret row actions") {
+                elements = view.widgetElements(scanVisibleContent: true)
+                return elements.contains { $0.id == "secret-permissions" }
+            }
+            func count(_ text: String) -> Int {
+                elements.filter { $0.label == text || $0.value == text }.count
+            }
+            let actions = elements.filter { $0.role == .button && $0.isEnabled }.map(\.label)
+            let separate = ["Agent permissions for \(item.alias)", "Replace \(item.alias)", "Delete \(item.alias)"]
+                .allSatisfy { actions.contains($0) }
+            let disclosed = elements.contains { ($0.label + $0.value + $0.help).contains(sample) }
+            #expect(!disclosed)
+            #expect(separate && count(item.alias) > 0)
+            #expect(count("Temporary, until you quit") == (rowMarker ? 1 : 0))
+            if vault.storage == .session { #expect(count("In memory until you quit.") > 0) }
+        }
+
+        // The archive has never been opened. Both Keychain cases use memory-only stores.
+        try await check(.encrypted(using: SettingsArchive()), temporary: true, rowMarker: true)
+        try await check(.init(storage: .keychain, store: WidgetSessionSecrets()), temporary: true, rowMarker: true)
+        try await check(.init(storage: .keychain, store: WidgetSessionSecrets()), temporary: false, rowMarker: false)
+        try await check(.session(), temporary: true, rowMarker: false)
+    }
+
     @Test func firstSaveUnlockAndTemporaryItemsStaySeparate() async throws {
         let vault = WidgetSecretVault.encrypted(using: SettingsArchive())
         let page = SecretsSettingsModel(scope: scope, vault: vault, ready: { true },
@@ -85,18 +122,19 @@ struct WidgetSecretStorageTests {
         await page.load()
         #expect(page.status == .needsSetup && page.review == nil && page.records == [])
         page.open(.add)
-        await page.apply(.add, alias: "team", input: SettingsArchive.input(75))
-        #expect(page.records == [] && page.review == .add)
+        let opened = try #require(page.review)
+        await page.apply(opened, alias: "team", input: SettingsArchive.input(75))
+        #expect(page.records == [] && page.review == opened && opened.request == .add)
         try await open(vault)
         await page.load()
         #expect(page.status == .unlocked && page.records == [])
-        await page.apply(.add, alias: "team", input: SettingsArchive.input(75))
+        await page.apply(opened, alias: "team", input: SettingsArchive.input(75))
         let saved = try #require(page.records?.first)
         #expect(saved.storage == .archive && saved.alias == "team")
         await page.lock()
         #expect(page.status == .locked && page.records == [])
         page.open(.add)
-        await page.apply(.add, alias: "team", input: SettingsArchive.input(74), temporary: true)
+        await page.apply(try #require(page.review), alias: "team", input: SettingsArchive.input(74), temporary: true)
         let temporary = try #require(page.records?.first)
         #expect(temporary.storage == .session && temporary.alias == WidgetSecretVault.temporaryAlias("team"))
         #expect(page.status == .locked && !page.names(temporary: true).contains("team"))
@@ -275,7 +313,7 @@ struct WidgetSecretStorageTests {
         await page.load()
         page.open(.add)
         current = second
-        await page.apply(.add, alias: "team", input: SettingsArchive.input(74))
+        await page.apply(try #require(page.review), alias: "team", input: SettingsArchive.input(74))
         #expect(page.records == nil && page.review == nil)
         #expect(try await page.vault.list(in: first).isEmpty)
     }
@@ -329,10 +367,10 @@ struct WidgetSecretStorageTests {
         await page.load()
         let fresh = try #require(page.repairTicket)
         #expect(fresh != stale && page.review == nil)
-        await page.apply(.repair(fresh))
+        await page.apply(.init(.repair(fresh)))
         #expect(page.issue == nil)
         page.open(.repair(fresh))
-        await page.apply(.repair(fresh))
+        await page.apply(try #require(page.review))
         #expect(page.issue == WidgetSecretError.permissionStorage.errorDescription)
         #expect(try await vault.list(in: scope).count == 1)
     }

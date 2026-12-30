@@ -652,6 +652,39 @@ struct AgentWorkspaceTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test func duplicateIndividualTitlesHaveDistinctAccessibleNamesAndHelpBeforeOpening() async throws {
+        let domain = "ThreadLabels.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let title = String(repeating: "Same line ", count: 7) + "Same line."
+        let first = AgentFixture.sidebarThread(712345, title: title)
+        let second = AgentFixture.sidebarThread(722345, title: title)
+        let unique = AgentFixture.sidebarThread(732345)
+        var state = AgentFixture.snapshot()
+        state.agents = [state.agents[0], first, second, unique]
+        state.questions = []
+        state.evidence = []
+        let fixture = try await AgentWorkspaceFixture(id: "main", state: state, defaults: defaults)
+        defer { fixture.close() }
+        let workspace = fixture.workspace
+        workspace.showPrimaryChat()
+        let size = CGSize(width: 964, height: 656)
+        let sheet = OrbitSheet(workspace: workspace, viewport: size, hasDraft: false,
+                               restoreStatusItem: { "" }, inWindow: true)
+            .environment(workspace).environment(workspace.host).environment(workspace.store)
+            .environmentObject(workspace.chat).environment(\.accessibilityEnabled, true)
+            .defaultAppStorage(defaults)
+        let view = HostedView(sheet, width: size.width, height: size.height)
+        defer { view.close() }
+        for (agent, label) in [(first, title + " · 12345"), (second, title + " · 22345"), (unique, unique.name)] {
+            let id = "agent-thread-" + PortfolioTask.key(for: agent.target)
+            try await view.wait(for: id) { view.widgetElements().contains { $0.id == id } }
+            let button = try #require(view.widgetElements().first { $0.id == id })
+            #expect(!button.isSelected && button.label == label)
+            #expect(button.help.hasPrefix(label + " · Individual thread"))
+        }
+    }
+
     @Test func statusRowsFollowTheLiveRecipientWithoutSwitchingModes() async throws {
         let domain = "ThreadSelection.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))

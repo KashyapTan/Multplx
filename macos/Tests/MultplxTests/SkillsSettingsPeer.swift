@@ -14,6 +14,13 @@ actor ExtensionSettingsPeer: NativeHostTransport {
     }
 
     private var replies: [Response]
+    private var beforeReply: (@MainActor @Sendable () async -> Void)?
+
+    /// Interleave one action after preparing an answer, without delaying snapshots.
+    func beforeNextSettingsReply(_ action: @escaping @MainActor @Sendable () async -> Void) {
+        beforeReply = action
+    }
+
     private(set) var kinds: [String] = []
     private(set) var calls: [Data] = []
     private var turn = "t1"
@@ -150,6 +157,10 @@ actor ExtensionSettingsPeer: NativeHostTransport {
                 response["retryable"] = false
             case .lost:
                 throw NativeHostError(code: "disconnected", message: "/private/fixture-secret")
+            }
+            if op == "settings", let action = beforeReply {
+                beforeReply = nil
+                await action()
             }
         }
         return try JSONSerialization.data(withJSONObject: response)

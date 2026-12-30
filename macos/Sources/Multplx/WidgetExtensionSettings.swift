@@ -117,7 +117,9 @@ private struct WidgetSettingsPanel: View {
         .font(SettingsLayout.secondaryFont)
         .foregroundStyle(AstraStyle.text)
         .padding(7)
-        .frame(width: page == .locations ? 214 : 264)
+        // The native popover can keep its left edge when switching pages.
+        // Reserve the Manage width before it chooses a position on screen.
+        .frame(width: 264)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: item.name))

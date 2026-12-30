@@ -106,6 +106,117 @@ struct ComposerSessionFooterTests {
         #expect(host.snapshot?.settingsAgent(agent.target)?.preferences == agent.preferences)
     }
 
+    private func modelSnapshot(_ cursor: UInt64, locked: Bool = false, revision: UInt64 = 1,
+                               targetRevision: UInt64 = 1, provider: String = "codex",
+                               model: String = "before") -> NativeHostSnapshot {
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "main",
+                                  taskID: "main", attemptID: "a", generation: 3, revision: targetRevision,
+                                  executionID: "exec", sessionID: nil, turnID: nil)
+        var main = NativeAgent(target: target, name: "Main", role: "orchestrator", provider: provider, state: "idle")
+        main.preferences = NativePreferences(model: model, effort: "medium", permission: "read_only",
+                                             permissions: ["read_only"], editable: !locked, revision: revision,
+                                             reason: locked ? "Outstanding activity" : nil,
+                                             providers: locked ? [] : ["codex", "claude"])
+        var snapshot = ChatFixture.projection([main], cursor: cursor)
+        snapshot.providers = ["codex", "claude"].map { id in
+            var info = NativeProviderInfo(id: id, state: "connected")
+            info.models = ["before", "after"]
+            info.efforts = ["before": ["medium"], "after": ["low", "medium"]]
+            info.account = "cli:" + id
+            info.version = "1"
+            info.authSource = "cli"
+            info.supportsCLILogin = true
+            info.roles = ["orchestrator"]
+            return info
+        }
+        return snapshot
+    }
+
+    @Test func openModelPickerKeepsDraftThroughTemporaryPreferenceLock() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initial = modelSnapshot(2)
+        let peer = ChatPeer(initial)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        await host.refresh()
+        let review = AgentSettings(agent: try #require(initial.main), snapshot: initial)
+        var saved = false
+        let editor = ModelEditor(role: .current, host: host, target: review.id, defaults: .init(),
+                                 review: review, presentation: .popover) { _ in saved = true }
+        let view = HostedView(editor.environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        let next = "models-choice-codex-after"
+        try await view.wait(for: "editable model") { view.widgetElements().contains { $0.id == next && $0.isEnabled } }
+        try #require(view.widgetElements().first { $0.id == next }).press()
+        try await view.wait(for: "new draft") { view.widgetElements().contains { $0.id == next && $0.isSelected } }
+        for locked in [true, false] {
+            await peer.updateComposerTurn(modelSnapshot(locked ? 3 : 4, locked: locked))
+            await host.refresh()
+            let draft = ModelChoice(harness: .codex, model: "after", effort: "medium")
+            #expect(review.permits(draft, permission: .readOnly, host: host) != locked)
+            try await view.wait(for: locked ? "editing paused" : "editing resumed") {
+                let items = view.widgetElements()
+                let rows = items.filter { $0.id.hasPrefix("models-choice-") }
+                return rows.count == 4 && rows.allSatisfy { $0.isEnabled != locked }
+                    && rows.contains { $0.id == next && $0.isSelected }
+                    && items.contains { $0.id == "models-paused" } == locked
+                    && items.contains { $0.id == "models-effort" && $0.value == "Medium" && $0.isEnabled != locked }
+                    && items.contains { $0.id == "models-save" && $0.isEnabled != locked }
+            }
+            #expect(view.displayedText { $0.contains("No models available") } == nil)
+            #expect(editor.providerOptions.isEmpty == locked)
+            #expect(await peer.writes.isEmpty)
+        }
+        await peer.afterWrite(modelSnapshot(5, revision: 2, model: "after"))
+        try await view.clickButton("Save")
+        try await view.wait(for: "confirmed draft") { saved }
+        #expect(await peer.writes.map(\.op) == ["set_preferences"])
+    }
+
+    @Test func lockedPickerNeverBorrowsAnOldCatalogOrAnOverlappingModelID() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initial = modelSnapshot(2)
+        var failed = modelSnapshot(1, locked: true)
+        failed.providers = [NativeProviderInfo(id: "codex", state: "failed")]
+        let peer = ChatPeer(failed)
+        let host = NativeHostStore(home: root.appending(path: "home"), transport: peer)
+        let review = AgentSettings(agent: try #require(initial.main), snapshot: initial)
+        let editor = ModelEditor(role: .current, host: host, target: review.id, defaults: .init(), review: review) { _ in
+            Issue.record("Unexpected save")
+        }
+        #expect(editor.providerOptions.isEmpty && editor.pausedOptions.isEmpty)
+        await host.refresh()
+        #expect(host.snapshot?.cursor == 1)
+        #expect(editor.providerOptions.isEmpty && editor.pausedOptions.isEmpty)
+        await peer.updateComposerTurn(initial)
+        await host.refresh()
+        #expect(editor.providerOptions.count == 2)
+        var empty = modelSnapshot(3, locked: true)
+        empty.providers = []
+        var disconnected = modelSnapshot(4, locked: true)
+        disconnected.providers[0] = NativeProviderInfo(id: "codex", state: "signed_out")
+        var removed = modelSnapshot(5, locked: true)
+        removed.providers[0].models = ["before"]
+        var replaced = modelSnapshot(6, locked: true)
+        replaced.providers[1].account = "cli:replacement"
+        var unsupported = modelSnapshot(7, locked: true)
+        unsupported.providers[0].roles = []
+        var revoked = modelSnapshot(8, locked: true)
+        revoked.providers[0].executionBlocked = true
+        for snapshot in [empty, disconnected, removed, replaced, unsupported, revoked,
+                         modelSnapshot(9, locked: true, revision: 2), modelSnapshot(10, locked: true, targetRevision: 2),
+                         modelSnapshot(11, locked: true, provider: "claude"), modelSnapshot(12, provider: "claude")] {
+            await peer.updateComposerTurn(snapshot)
+            await host.refresh()
+            #expect(host.snapshot?.cursor == snapshot.cursor)
+            #expect(editor.providerOptions.isEmpty && editor.pausedOptions.isEmpty)
+            let choice = ModelChoice(harness: .codex, model: "after", effort: "medium")
+            #expect(!review.permits(choice, permission: .readOnly, host: host))
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func contextPercentagesAlwaysComplementAndNeverUseBilling() throws {
         let partial = try #require(NativeContextWindow(usedTokens: 8, capacityTokens: 32))
         #expect(partial.percentageSummary == "25% used · 75% available")

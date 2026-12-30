@@ -127,7 +127,7 @@ final class GitHubSessionPulls {
         let pull = summary.pull
         let now = clock.now()
         if let old = summaries[pull], old.state != summary.state { changed[pull] = now }
-        if let cached = details[pull], !summary.matches(cached.snapshot) {
+        if let cached = details[pull], !summary.matches(cached) {
             details[pull] = nil
             inspected[pull] = nil
         }

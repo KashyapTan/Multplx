@@ -93,7 +93,9 @@ struct MCPDraft {
 
     private(set) var target: NativeTarget?
     private(set) var inventory: MCPInventory?
-    private(set) var busy = false
+    private var pendingReview: UUID?
+    private var saving = false
+    var busy: Bool { saving || pendingReview != nil }
     private(set) var error: String?
     private(set) var result: String?
     private(set) var screen = Screen.list
@@ -151,11 +153,61 @@ struct MCPDraft {
         return target
     }
 
+    enum ReviewAction {
+        case edit(MCPInventory.Server), changeCodex(MCPInventory.Server), local
+    }
+
+    // Reserve the click before yielding to the main actor. Closing or replacing
+    // the pane must also retire a review whose task has not started yet.
+    @discardableResult
+    func enqueueReview(_ action: ReviewAction, host: NativeHostStore) -> Task<Void, Never>? {
+        guard !busy else { return nil }
+        let id = UUID()
+        let context = LibraryContext(host)
+        pendingReview = id
+        return Task {
+            guard pendingReview == id else { return }
+            pendingReview = nil
+            guard !Task.isCancelled, context == LibraryContext(host) else { return }
+            switch action {
+            case .edit(let server): await edit(server, host: host)
+            case .changeCodex(let server): await reviewCodex(server, host: host)
+            case .local: await reviewLocal(host: host)
+            }
+        }
+    }
+
+    // A preview can finish after the pane has reopened or a newer read has started.
+    // Let the exchange drain. Only its original intent may present a result or error.
+    private func readForReview<Value>(host: NativeHostStore,
+                                      read: @MainActor (NativeTarget) async throws -> Value,
+                                      present: (Value) -> Void) async {
+        let id = UUID()
+        let context = LibraryContext(host)
+        pendingReview = id
+        defer { if pendingReview == id { pendingReview = nil } }
+        error = nil
+        func current() -> Bool {
+            pendingReview == id && !Task.isCancelled && context == LibraryContext(host)
+        }
+        do {
+            let target = try await readyTarget(host)
+            guard current() else { return }
+            let value = try await read(target)
+            guard current() else { return }
+            present(value)
+        } catch {
+            guard current() else { return }
+            self.error = ExtensionSettings.message(error, writing: false)
+        }
+    }
+
     // Preserve input on closing Settings, never an armed confirmation.
     func close() {
         active = false
         expandedID = nil
-        guard !busy else { return }
+        guard !saving else { return }
+        pendingReview = nil
         switch screen {
         case .confirmAdd, .confirmLocal: show(.add)
         case .changeCodex, .remove: show(.list)
@@ -166,7 +218,8 @@ struct MCPDraft {
     // A Settings search result may point at a list control while the editor
     // is mounted. Preserve the fields, never consent or a pending action.
     func revealList() {
-        guard !busy else { return }
+        guard !saving else { return }
+        pendingReview = nil
         switch screen {
         case .add, .confirmAdd, .confirmLocal: suspendedDraft = draft
         case .list: return
@@ -176,7 +229,8 @@ struct MCPDraft {
     }
 
     func show(_ screen: Screen) {
-        guard !busy else { return }
+        guard !saving else { return }
+        pendingReview = nil
         if case .add = screen, case .list = self.screen, let suspendedDraft {
             draft = suspendedDraft
             self.suspendedDraft = nil
@@ -195,22 +249,16 @@ struct MCPDraft {
             error = "Resume or cancel your server draft before editing another server."
             return
         }
-        busy = true
-        defer { busy = false }
         result = nil
-        error = nil
-        do {
-            let target = try await readyTarget(host)
+        await readForReview(host: host) { target in
             guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
             let value = try await MCPDraft.read(server, host: host, target: target)
-            guard scope?.library == LibraryContext(host), inventory?.servers.contains(server) == true else {
-                throw NativeHostError.stale
-            }
+            guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
+            return value
+        } present: { value in
             draft = value
             approveEnvironment = false
             screen = .add
-        } catch {
-            self.error = ExtensionSettings.message(error, writing: false)
         }
     }
 
@@ -232,16 +280,12 @@ struct MCPDraft {
 
     func reviewLocal(host: NativeHostStore) async {
         guard !busy, case .add = screen, draft.usesLibrary else { return }
-        busy = true
-        defer { busy = false }
-        error = nil
         approveEnvironment = false
-        do {
-            let target = try await readyTarget(host)
+        await readForReview(host: host) { target in
             if let original = draft.editing, inventory?.servers.contains(original) != true { throw NativeHostError.stale }
-            screen = .confirmLocal(try await MCPLocalReview.preview(draft, host: host, target: target))
-        } catch {
-            self.error = ExtensionSettings.message(error, writing: false)
+            return try await MCPLocalReview.preview(draft, host: host, target: target)
+        } present: { review in
+            screen = .confirmLocal(review)
         }
     }
 
@@ -272,9 +316,11 @@ struct MCPDraft {
     /// and publish the complete paged result only to its original account.
     func synchronize(host: NativeHostStore, force: Bool = false, periodic: Bool = false) async {
         let current = MCPScope(host)
+        let invalidated = scope?.library != current.library || !current.live
+        if invalidated { pendingReview = nil }
         guard !busy else { return }
         if !browsing {
-            guard scope?.library != current.library || !current.live else { return }
+            guard invalidated else { return }
             screen = .list
             if draft.editing != nil { draft = MCPDraft() }
             approveEnvironment = false
@@ -440,29 +486,23 @@ struct MCPDraft {
 
     func reviewCodex(_ server: MCPInventory.Server, host: NativeHostStore) async {
         guard !busy, case .list = screen, server.canChangeCodex else { return }
-        busy = true
-        defer { busy = false }
         result = nil
-        error = nil
-        do {
-            let target = try await readyTarget(host)
+        await readForReview(host: host) { target -> MCPInventory.Review? in
             guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
-            if server.codexEnabled == true {
-                screen = .changeCodex(server, nil)
-            } else {
-                let review: MCPInventory.Review = try await ExtensionSettings.read(.mcp, host: host, target: target, review: server)
-                guard review.validates(server) else { throw NativeHostError.invalidFrame }
-                screen = .changeCodex(server, review)
-            }
-        } catch {
-            self.error = ExtensionSettings.message(error, writing: false)
+            if server.codexEnabled == true { return nil }
+            let review: MCPInventory.Review = try await ExtensionSettings.read(.mcp, host: host, target: target, review: server)
+            guard inventory?.servers.contains(server) == true else { throw NativeHostError.stale }
+            guard review.validates(server) else { throw NativeHostError.invalidFrame }
+            return review
+        } present: { review in
+            screen = .changeCodex(server, review)
         }
     }
 
     func confirm(host: NativeHostStore) async {
         guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        saving = true
+        defer { saving = false }
         error = nil
         do {
             let target = try await readyTarget(host)

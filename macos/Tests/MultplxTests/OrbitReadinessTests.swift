@@ -340,3 +340,81 @@ extension NativeSessionTests {
         #expect(await peer.connectSources == ["cli"])
     }
 }
+
+private extension ChatPeer {
+    func publishInstallation(_ next: NativeHostSnapshot) { snapshot = next }
+}
+
+extension NativeSessionTests {
+    @Test @MainActor func orbitReadinessReviewsTheInstallationWithoutChangingProvidersOrSending() async throws {
+        let home = try WelcomeHome()
+        defer { home.remove() }
+        let main = home.snapshot("main").agents[0]
+        func projection(_ hold: ProviderBlock?, cursor: UInt64) -> NativeHostSnapshot {
+            var snapshot = ChatFixture.projection([main], cursor: cursor)
+            var provider = snapshot.providers[0]
+            provider.authSource = "cli"
+            provider.supportsCLILogin = true
+            provider.roles = [main.role]
+            provider.executionBlocked = hold != nil
+            provider.executionBlockReason = hold?.rawValue
+            if hold == .workspaceChanged || hold == .installationChanged {
+                provider.recoveryExpected = "fixture-binding"
+            }
+            snapshot.providers = [provider]
+            return snapshot
+        }
+
+        let peer = ChatPeer(projection(nil, cursor: 1))
+        let workspace = await home.open(peer)
+        let snapshot = try #require(workspace.store.snapshot)
+        let draft = workspace.chat.drafts.drafts(for: main.target).draft
+        draft.text = "Keep this draft"
+        let dock = OrbitHomeChat(workspace: workspace, snapshot: snapshot, hasDraft: .constant(true))
+            .environment(workspace).environment(workspace.host).environment(\.accessibilityEnabled, true)
+        let view = HostedView(dock, width: 630, height: 164)
+        defer { view.close() }
+        let cases: [(ProviderBlock, String, String, String)] = [
+            (.workspaceChanged, "Review installation", "installation changed", "Recover Multplx"),
+            (.workspaceUnverified, "Review installation", "couldn’t verify", "Recheck installation"),
+            (.installationChanged, "Review provider", "provider setup", "Recover installation")
+        ]
+        for (index, item) in cases.enumerated() {
+            let (hold, label, help, primary) = item
+            await peer.publishInstallation(projection(hold, cursor: UInt64(index + 2)))
+            await workspace.host.refresh()
+            try await view.wait(for: "current Home review action") {
+                view.widgetElements().contains { $0.id == "home-provider-setup" && $0.help.contains(help) }
+            }
+            let rows = view.widgetElements()
+            let buttons = rows.filter { $0.id == "home-provider-setup" }
+            try #require(buttons.count == 1)
+            let button = try #require(buttons.first)
+            #expect(button.label == label && button.isEnabled)
+            #expect(rows.first { $0.id == "chat-composer-send" }?.isEnabled == false)
+            #expect(!workspace.chat.canDisplaySend(main))
+            try button.press()
+            try await view.wait(for: "review above the draft") { workspace.providerReviewTarget == main.target }
+            let card = HomeProviderReview(workspace: workspace, connections: workspace.providerConnections,
+                                          controller: workspace.chat, target: main.target)
+            let review = HostedView(card.review.environment(\.accessibilityEnabled, true), width: 440, height: 420)
+            defer { review.close() }
+            try await review.wait(for: "appropriate installation control") {
+                review.widgetElements().contains { $0.label == primary && $0.isEnabled }
+            }
+            try #require(review.widgetElements().first { $0.id == "provider-setup-later" }).press()
+            try await view.wait(for: "dismissal without confirmation") { workspace.providerReviewTarget == nil }
+            #expect(!workspace.chat.canDisplaySend(main))
+            #expect(draft.text == "Keep this draft")
+        }
+        await peer.publishInstallation(projection(nil, cursor: UInt64(cases.count + 2)))
+        await workspace.host.refresh()
+        try await view.wait(for: "restored draft after refreshed readiness") {
+            let rows = view.widgetElements()
+            return !rows.contains { $0.id == "home-provider-setup" } &&
+                rows.contains { $0.id == "chat-composer-send" && $0.isEnabled }
+        }
+        #expect(draft.text == "Keep this draft")
+        #expect(await peer.writes.isEmpty)
+    }
+}

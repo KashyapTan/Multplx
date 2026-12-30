@@ -7,12 +7,21 @@ import Observation
     let data = WidgetExtensionData()
     private(set) var items: [WidgetExtensionItem] = []
     private var notice: String?
+    private enum SaveWarning: String, CaseIterable { // One per kind, in display order.
+        case unconfirmed = "Couldn’t confirm a widget save. Check your changes before trying again."
+        case rejected = "A closed widget couldn’t save its edits because the saved copy changed."
+    }
+    private var saveWarnings: [SaveWarning: UUID] = [:]
+    private var saveWarning: SaveWarning? { SaveWarning.allCases.first { saveWarnings[$0] != nil } }
+    var displayedSaveID: UUID? { notice == nil ? saveWarning.flatMap { saveWarnings[$0] } : nil }
+    private var stoppedGenerations: [String: UInt64] = [:]
     var error: String? {
-        if let notice { return notice }
-        // A successful edit can clear its notice without hiding the
-        // existing Refresh action for another interrupted candidate.
-        guard attempted.values.contains(where: \.interrupted) else { return nil }
-        return "Couldn’t verify the widget update. Refresh to check its status."
+        if let message = notice ?? saveWarning?.rawValue { return message }
+        if attempted.values.contains(where: \.interrupted) {
+            return "Couldn’t verify the widget update. Refresh to check its status."
+        }
+        guard !stoppedGenerations.isEmpty else { return nil }
+        return "A widget stopped responding. Check its status in Settings."
     }
     private var changes: [String: (item: WidgetExtensionItem, action: WidgetExtensionAction)] = [:]
     var busy: Set<String> { Set(changes.keys) }
@@ -102,9 +111,11 @@ import Observation
             requested = 0
             loaded = 0
             attempted = [:]
+            stoppedGenerations = [:]
             changes = [:]
             items = []
             notice = nil
+            saveWarnings = [:]
             startupError = nil
             verified = scope != nil && revision == 0 && failure == nil
             binding = scope
@@ -129,8 +140,9 @@ import Observation
         scheduleRead()
     }
 
-    func refresh() async {
-        notice = nil
+    func refresh(dismissingSave id: UUID? = nil) async {
+        if let id, id == displayedSaveID, let saveWarning { saveWarnings[saveWarning] = nil }
+        if id == nil { notice = nil }
         attempted = validating.map { [$0.id: ($0.revision, false)] } ?? [:]
         retry = UUID()
         scheduleRead()
@@ -165,6 +177,7 @@ import Observation
                     loaded = catalog.revision
                     verified = !readAgain
                     replaceItems(catalog.items)
+                    if verified { reconcileStops(with: catalog) }
                     if let warning = catalog.warning { self.notice = warning }
                     stageNext()
                 } catch {
@@ -175,6 +188,19 @@ import Observation
                     self.notice = "Couldn’t refresh widgets. Check the workspace connection and try again."
                 }
             }
+        }
+    }
+
+    // Staging clears the item error before the replacement has passed preview.
+    // Only a verified catalog can confirm a healthy successor or removal.
+    private func reconcileStops(with catalog: WidgetExtensionCatalog) {
+        guard !stoppedGenerations.isEmpty else { return }
+        stoppedGenerations = stoppedGenerations.filter { id, generation in
+            guard let item = catalog.items.first(where: { $0.id == id }) else {
+                return catalog.warning != nil
+            }
+            return item.generation == generation || item.state != "active" || !item.enabled ||
+                item.active == nil || item.error != nil
         }
     }
 
@@ -360,12 +386,12 @@ import Observation
 
     func saveConflictAfterClose(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        notice = "A closed widget couldn’t save its edits because the saved copy changed."
+        saveWarnings[.rejected] = UUID()
     }
 
     func unconfirmedSave(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        notice = "Couldn’t confirm a widget save. Check your changes before trying again."
+        saveWarnings[.unconfirmed] = UUID()
     }
 
     func dismissReview(for session: WidgetExtensionSession) {
@@ -385,7 +411,7 @@ import Observation
                 do {
                     try await gateway.reportFailure(session)
                     guard let self, self.binding == binding else { return }
-                    notice = "A widget stopped responding. Check its status in Settings."
+                    stoppedGenerations[session.item.id] = session.item.generation
                     scheduleRead()
                     return
                 } catch {

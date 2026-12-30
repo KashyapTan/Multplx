@@ -95,13 +95,41 @@ struct ModelEditor: View {
         return ChatHarness.allCases.compactMap { harness in
             guard let info = snapshot.providers.first(where: { $0.id == harness.rawValue }) else { return nil }
             if scoped {
-                guard current?.preferences == review?.preferences, review?.eligible.contains(where: info.matchesModelReview) == true else { return nil }
+                guard let review, review.id == target, current?.provider == review.agent.provider,
+                      current?.role == review.agent.role, current?.preferences == review.preferences,
+                      review.eligible.contains(where: info.matchesModelReview) else { return nil }
             } else {
                 guard !info.models(for: role.assignmentRole).isEmpty,
                       role != .current || current?.provider == harness.rawValue else { return nil }
             }
             return ProviderOption(harness, info: info)
         }
+    }
+
+    // Background account checks can temporarily lock preferences and clear
+    // their provider IDs. Only display rows still verified in the live catalog.
+    // Never use these rows for edits or to validate a submission.
+    var pausedOptions: [ProviderOption] {
+        guard role == .current, host.hasLiveSnapshot, let snapshot = host.snapshot,
+              let review, review.id == target, review.restriction == nil, let before = review.preferences,
+              let assigned = review.provider, snapshot.providers.contains(where: assigned.matchesModelReview),
+              let current = snapshot.settingsAgent(target), current.provider == review.agent.provider,
+              current.role == review.agent.role, current.state == "idle", !current.archived, !current.paused,
+              current.queue.isEmpty, current.hasPendingEffects != true, target.turnID == nil,
+              let now = current.preferences, !now.editable, now.providers == [], now.canReduceAccess != true,
+              now.revision == before.revision, now.permission == before.permission, now.permissions == before.permissions,
+              now.workerPermission == before.workerPermission, now.workerPermissionLimit == before.workerPermissionLimit,
+              now.model == before.model, now.effort == before.effort, now.options == before.options else { return [] }
+        let rows = ChatHarness.allCases.compactMap { harness -> ProviderOption? in
+            guard let info = snapshot.providers.first(where: { $0.id == harness.rawValue }),
+                  review.eligible.contains(where: info.matchesModelReview) else { return nil }
+            return ProviderOption(harness, info: info)
+        }
+        return rows.count == review.eligible.count ? rows : []
+    }
+
+    private func canEdit(_ info: NativeProviderInfo) -> Bool {
+        !scoped || providerOptions.contains { $0.info.map(info.matchesModelReview) == true }
     }
 
     struct Bounds {
@@ -120,17 +148,19 @@ struct ModelEditor: View {
     }
 
     var body: some View {
-        let options = providerOptions.filter { !$0.models.isEmpty }
+        let available = providerOptions.filter { !$0.models.isEmpty }
+        let options = available.isEmpty ? pausedOptions : available
+        let paused = available.isEmpty && !options.isEmpty
         let count = options.reduce(0) { $0 + $1.models.count }
         let bounds = Bounds(count: count, available: NSScreen.main?.visibleFrame.size ?? CGSize(width: 900, height: 720))
         let panel = VStack(alignment: .leading, spacing: 0) {
-            header
+            header(paused: paused)
             Divider()
             catalog(options, bounds: bounds)
-                .disabled(saving || reductionOnly)
+                .disabled(saving || reductionOnly || paused)
                 .layoutPriority(-1)
             Divider()
-            feedback
+            feedback(paused: paused)
             footer
         }
         .frame(minWidth: min(340, bounds.width), idealWidth: bounds.width, maxWidth: bounds.width)
@@ -164,12 +194,17 @@ struct ModelEditor: View {
         }
     }
 
-    private var header: some View {
+    private func header(paused: Bool) -> some View {
         HStack(spacing: 10) {
             Text(title)
                 .font(SettingsLayout.sectionFont.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            if paused {
+                Text("Editing paused")
+                    .font(SettingsLayout.secondaryFont)
+                    .accessibilityIdentifier("models-paused")
+            }
             if role != .current, choice != nil {
                 Button { choose(nil, nil) } label: {
                     Text(role == .primary ? "Use automatic" : role.automatic)
@@ -188,6 +223,7 @@ struct ModelEditor: View {
     }
 
     private func choose(_ value: ModelChoice?, _ reviewed: NativeProviderInfo?) {
+        if let reviewed, !canEdit(reviewed) { return }
         selectedOption = nil
         if let choice, let provider {
             remembered[choice.harness, default: [:]][choice.model] = (choice, provider)
@@ -229,11 +265,13 @@ struct ModelEditor: View {
                 Text(verbatim: ProviderAccount(provider).display).textSelection(.enabled)
             }
             if role != .current || scoped, let choice, let provider {
-                modelOptions(choice, provider: provider)
+                modelOptions(choice, provider: provider).disabled(!canEdit(provider))
                 if !choice.supportsOptions(in: provider) {
                     Button("Reset unavailable options to provider defaults") {
+                        guard canEdit(provider) else { return }
                         self.choice = choice.selecting(choice.model, in: provider)
                     }
+                    .disabled(!canEdit(provider))
                 }
             }
         }
@@ -258,7 +296,7 @@ struct ModelEditor: View {
                 let value = choice.options?[control.id]
                 AstraMenu(control.name, value: value.map(control.title) ?? control.defaultLabel,
                           items: control.menuItems(selection: value) { updated in
-                    guard self.choice == choice, self.provider == provider else { return }
+                    guard self.choice == choice, self.provider == provider, canEdit(provider) else { return }
                     self.choice?.setOption(control.id, updated)
                 })
                 .id(control.id)
@@ -267,13 +305,13 @@ struct ModelEditor: View {
         }
     }
 
-    @ViewBuilder private var feedback: some View {
+    @ViewBuilder private func feedback(paused: Bool) -> some View {
         if let error {
             Text(verbatim: error).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20).padding(.top, 12)
                 .accessibilityIdentifier("models-save-error")
-        } else if !saving, !validChoice, choice != nil {
+        } else if !saving, !paused, !validChoice, choice != nil {
             Text("Review the available model and effort. If the chat changed, reopen this editor.")
                 .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20).padding(.top, 12)
@@ -292,10 +330,10 @@ struct ModelEditor: View {
                 }
                 ModelEffortPicker(efforts: choice.efforts(in: provider),
                                   selection: choice.effort == "default" ? nil : choice.effort) { selected in
-                    guard self.choice == choice, self.provider == provider else { return }
+                    guard self.choice == choice, self.provider == provider, canEdit(provider) else { return }
                     self.choice?.effort = selected ?? "default"
                 }
-                .disabled(reductionOnly)
+                .disabled(reductionOnly || !canEdit(provider))
             }
             Spacer(minLength: 0)
             Button("Cancel") { dismiss() }

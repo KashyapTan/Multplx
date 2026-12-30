@@ -21,6 +21,30 @@ struct BoardPlan<Item: WidgetPlannable> {
         let item: Item
         var placement: TaskTilePlacement
         var id: Item.ID { item.id }
+
+        // Layout can temporarily shrink or shift a card. Only persist axes
+        // that actually changed after snapping and clamping the resize.
+        func preferredResize(to edited: TaskTilePlacement, in area: TaskTileArea)
+            -> (placement: TaskTilePlacement, priority: Bool)? {
+            let horizontal = edited.width != placement.width
+            let vertical = !item.collapsed && edited.height != placement.height
+            guard horizontal || vertical else { return nil }
+            var result = item.placement
+            if horizontal {
+                result.width = edited.width
+                result.inset = edited.inset
+            }
+            if vertical {
+                result.height = edited.height
+                result.bottom = edited.bottom
+            }
+            // A neighbor may have displaced this card from its own fitted
+            // position. Promoting it would swap slots on the untouched axis.
+            let fitted = area.fitted(item.placement, collapsed: item.collapsed)
+            let keepOrder = (!horizontal && placement.inset != fitted.inset) ||
+                (!vertical && (placement.bottom != fitted.bottom || placement.height != fitted.height))
+            return (result, !keepOrder)
+        }
     }
 
     let slots: [Slot]

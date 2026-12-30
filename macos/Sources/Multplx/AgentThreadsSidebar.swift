@@ -283,7 +283,6 @@ struct AgentThreadsSidebar: View {
     private func button(_ row: AgentThreads.Row, tree: Bool) -> some View {
         let active = row.id == selection
         let depth = tree ? min(row.depth, 3) : 0
-        let title = row.node.title
         // Only observe inactive, already loaded shelves. Listing a session
         // must not open every archive or subscribe to the active keystrokes.
         let counts = active ? nil : workspace.chat.drafts.loadedCounts(ChatDraftKey(row.agent.target))
@@ -305,8 +304,8 @@ struct AgentThreadsSidebar: View {
                     }
                     .modifier(ChatReferenceDrag(agent: row.agent))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).font(.astra(size: 12.5, weight: active ? .semibold : .medium))
-                    Text(verbatim: row.role).font(.astra(size: 11)).foregroundStyle(AstraStyle.muted)
+                    Text(verbatim: row.node.title).font(.astra(size: 12.5, weight: active ? .semibold : .medium))
+                    Text(verbatim: row.subtitle).font(.astra(size: 11)).foregroundStyle(AstraStyle.muted)
                 }
                 .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
@@ -332,8 +331,8 @@ struct AgentThreadsSidebar: View {
         .background {
             if depth > 0 { AgentThreadGuides(row: row, depth: depth) }
         }
-        .help(title + " · " + detail)
-        .accessibilityLabel(Text(verbatim: title))
+        .help(row.recipient + " · " + detail)
+        .accessibilityLabel(Text(verbatim: row.recipient))
         .accessibilityValue(Text(verbatim: detail))
         .accessibilityIdentifier("agent-thread-" + row.id)
         .accessibilityAddTraits(active ? .isSelected : [])

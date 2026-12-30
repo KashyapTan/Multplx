@@ -997,6 +997,23 @@ extension MultplxUITests {
         sheet.buttons["Register"].click()
         try requireSetup(settings.staticTexts["1 result"].existsOrWait(timeout: 10), "Project registration failed")
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+
+        // Skills lists the registered checkout before its tool is enabled in the project.
+        try requireSetup(ownsForeground(app), "Lost foreground after registering the project")
+        selectSettings("settings-skills", in: app)
+        try requireSetup(settings.buttons["skills-add"].wait(for: \.isEnabled, toEqual: true, timeout: 10),
+                         "Skills inventory unavailable")
+        let skills = settings.textFields["skills-search"]
+        try libraryClick("skills-search", in: app, button: skills)
+        skills.typeText("project-api")
+        try requireSetup(skills.value as? String == "project-api", "Skills search lost focus")
+        let rows = settings.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH %@", "skills-row-project-project-api-"))
+        try requireSetup(rows.firstMatch.existsOrWait(timeout: 10) && rows.count == 1,
+                         "Expected one project skill")
+        try requireSetup(rows.element.label.contains("store-api") && ownsForeground(app),
+                         "Expected the skill from the registered checkout")
+
         selectSettings("settings-library", in: app)
         try librarySearch("project-api", in: app)
         XCTAssertTrue(settings.staticTexts["No matching tools"].existsOrWait(timeout: 5))

@@ -22,11 +22,12 @@ struct WidgetSettings: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                         if let error = registry.error {
+                            let displayedSave = registry.displayedSaveID
                             HStack {
                                 note(error)
                                 Spacer()
                                 AstraIconButton("Refresh widgets", icon: "refresh") {
-                                    Task { await registry.refresh() }
+                                    Task { await registry.refresh(dismissingSave: displayedSave) }
                                 }
                                 .accessibilityIdentifier("widget-refresh")
                             }

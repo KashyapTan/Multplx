@@ -10,12 +10,11 @@ extension Workspace {
 
 /// A separate user gesture opens each review. No route, search result or
 /// ordinary widget approval can supply an address or select a secret.
-enum SecretReview: Identifiable, Hashable {
+enum SecretReview: Equatable {
     case add, replace(WidgetSecretRecord), authorize(WidgetSecretRecord)
     case revoke(WidgetSecretRecord), delete(WidgetSecretRecord)
     case repair(UUID)
 
-    var id: Self { self }
     var record: WidgetSecretRecord? {
         switch self {
         case .add, .repair: nil
@@ -26,6 +25,19 @@ enum SecretReview: Identifiable, Hashable {
 
 @MainActor @Observable
 final class SecretsSettingsModel {
+    /// Capture this value before queuing a mutation. The sheet keeps its ID
+    /// across Back, but reviewing even the same address is a new confirmation.
+    struct PresentedReview: Identifiable, Equatable, WidgetSecretRedacted {
+        let id = UUID()
+        let request: SecretReview
+        private var step = UUID()
+        fileprivate(set) var binding: WidgetSecretBinding? {
+            didSet { step = UUID() }
+        }
+
+        init(_ request: SecretReview) { self.request = request }
+    }
+
     /// An opening has its own lifetime even when the same record is reopened.
     /// Sheet callbacks consult this observable owner, never a captured view flag.
     struct Panel: Identifiable {
@@ -49,10 +61,7 @@ final class SecretsSettingsModel {
     private(set) var saving = false
     private(set) var issue: String?
     private(set) var panel: Panel?
-    private(set) var review: SecretReview? {
-        didSet { if review == nil { reviewedConnection = nil } }
-    }
-    private(set) var reviewedConnection: WidgetSecretBinding?
+    private(set) var review: PresentedReview?
     private var loadID = UUID()
     var isCurrent: Bool { currentScope() == scope }
 
@@ -104,19 +113,20 @@ final class SecretsSettingsModel {
             && (item.binding == nil || reconnectBinding(for: item) == binding)
     }
 
-    func reviewConnection(_ binding: WidgetSecretBinding) {
-        guard !saving, reviewedConnection == nil, case .authorize(let item) = review, item.binding == nil else { return }
+    func reviewConnection(_ binding: WidgetSecretBinding, in opened: PresentedReview) {
+        guard !saving, opened == review, opened.binding == nil,
+              case .authorize(let item) = opened.request, item.binding == nil else { return }
         guard canConnect(item, to: binding) else {
             issue = "This request is unavailable. Check the widget and address."
             return
         }
         issue = nil
-        reviewedConnection = binding
+        review?.binding = binding
     }
 
-    func back() {
-        guard !saving else { return }
-        reviewedConnection = nil
+    func back(_ opened: PresentedReview) {
+        guard !saving, opened == review else { return }
+        review?.binding = nil
         issue = nil
     }
 
@@ -151,9 +161,9 @@ final class SecretsSettingsModel {
             let rows = try await vault.list(in: scope).filter { $0.storage != .archive || state == .unlocked }
             let repair = state == .unlocked ? await vault.agentPermissionRepair(in: scope) : nil
             guard request == loadID, !Task.isCancelled, currentScope() == scope else { return }
-            if let item = review?.record, !rows.contains(item) { review = nil }
+            if let item = review?.request.record, !rows.contains(item) { review = nil }
             if case .permissions(let item) = panel?.content, !rows.contains(item) { panel = nil }
-            if case .repair(let ticket) = review, ticket != repair { review = nil }
+            if case .repair(let ticket) = review?.request, ticket != repair { review = nil }
             status = state
             repairTicket = repair
             records = rows
@@ -199,16 +209,17 @@ final class SecretsSettingsModel {
         guard !saving, panel == nil, review == nil, currentScope() == scope, let records,
               next.record.map(records.contains) ?? true else { return }
         if case .repair(let ticket) = next, ticket != repairTicket { return }
+        var opened = PresentedReview(next)
         if case .authorize(let item) = next, item.binding != nil {
             guard let renewal = reconnectBinding(for: item) else { return }
-            reviewedConnection = renewal
+            opened.binding = renewal
         }
         issue = nil
-        review = next
+        review = opened
     }
 
-    func cancel() {
-        guard !saving else { return }
+    func cancel(_ opened: PresentedReview) {
+        guard !saving, review?.id == opened.id else { return }
         review = nil
         issue = nil
     }
@@ -234,11 +245,12 @@ final class SecretsSettingsModel {
 
     /// The vault checks record identity again at mutation time. A changed
     /// account, widget revision or source cannot inherit a pending approval.
-    func apply(_ request: SecretReview, alias: String? = nil, input: WidgetSecretInput? = nil,
+    func apply(_ opened: PresentedReview, alias: String? = nil, input: WidgetSecretInput? = nil,
                confirming: WidgetSecretBinding? = nil, temporary: Bool = false) async {
         defer { input?.discard() }
         guard currentScope() == scope else { close(); return }
-        guard !saving, !Task.isCancelled, request == review,
+        let request = opened.request
+        guard !saving, !Task.isCancelled, opened == review,
               let records, request.record.map(records.contains) ?? true else { return }
         loadID = UUID()
         saving = true
@@ -261,8 +273,8 @@ final class SecretsSettingsModel {
                 guard let input else { return }
                 _ = try await vault.rotate(record, input: input, in: scope)
             case .authorize(let record):
-                guard let binding = reviewedConnection, confirming == binding, canConnect(record, to: binding) else {
-                    reviewedConnection = nil
+                guard let binding = opened.binding, confirming == binding, canConnect(record, to: binding) else {
+                    review?.binding = nil
                     issue = "The requested access is unavailable. Review the widget and try again."
                     return
                 }
@@ -273,10 +285,10 @@ final class SecretsSettingsModel {
                 try await vault.delete(record, in: scope)
             }
         } catch {
-            if currentScope() == scope, request == review { issue = Self.message(for: error) }
+            if currentScope() == scope, opened == review { issue = Self.message(for: error) }
             return
         }
-        guard currentScope() == scope, request == review else { return }
+        guard currentScope() == scope, opened == review else { return }
         review = nil
         await load()
     }

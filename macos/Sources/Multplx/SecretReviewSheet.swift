@@ -2,7 +2,12 @@ import SwiftUI
 
 struct SecretReviewSheet: View {
     let model: SecretsSettingsModel
-    let request: SecretReview
+    let opened: SecretsSettingsModel.PresentedReview
+    private var request: SecretReview { opened.request }
+    private var current: SecretsSettingsModel.PresentedReview? {
+        guard model.isCurrent, let review = model.review, review.id == opened.id else { return nil }
+        return review
+    }
     @State private var entry = SecretEntryHandle()
     @State private var alias: String
     @State private var nameEntry = SecretEntryHandle()
@@ -14,9 +19,9 @@ struct SecretReviewSheet: View {
     @State private var preparing = false
     @State private var submitRequest = 0
 
-    init(model: SecretsSettingsModel, request: SecretReview) {
+    init(model: SecretsSettingsModel, opened: SecretsSettingsModel.PresentedReview) {
         self.model = model
-        self.request = request
+        self.opened = opened
         _alias = State(initialValue: model.names.first ?? "")
     }
 
@@ -30,11 +35,11 @@ struct SecretReviewSheet: View {
             }
             if request == .add {
                 WidgetSecretStorageControl(vault: model.vault, scope: model.scope,
-                    isCurrent: { model.isCurrent && model.review == .add },
+                    isCurrent: { current == opened },
                     busy: $preparing, temporary: $temporary, actionTitle: "Save",
                     status: model.status, cancel: cancel, submitRequest: submitRequest) { useTemporary in
                     let name = alias == Self.custom ? typedName.text : alias
-                    guard request == model.review, typedName.issue == nil else { return }
+                    guard current == opened, typedName.issue == nil else { return }
                     guard alias != Self.custom || WidgetSecretVault.validCustomAlias(name) else {
                         validation = "Choose a different short name using one or two words."
                         return
@@ -45,12 +50,12 @@ struct SecretReviewSheet: View {
                     }
                     guard let input = entry.takeInput() else { return }
                     validation = nil
-                    await model.apply(request, alias: name, input: input, temporary: useTemporary)
+                    await model.apply(opened, alias: name, input: input, temporary: useTemporary)
                 }
             } else {
                 HStack(spacing: 10) {
-                    if model.reviewedConnection != nil, request.record?.binding == nil {
-                        Button("Back", action: model.back)
+                    if let current, current.binding != nil, request.record?.binding == nil {
+                        Button("Back") { model.back(current) }
                     }
                     AstraRefreshIndicator(refreshing: model.saving, label: "Updating secrets")
                     Spacer()
@@ -149,7 +154,7 @@ struct SecretReviewSheet: View {
     }
 
     @ViewBuilder private var grant: some View {
-        if let reviewed = model.reviewedConnection {
+        if let reviewed = current?.binding {
             summary(reviewed)
             if model.available(reviewed.source) {
                 note("Each request sends the bearer token to this address. Only the listed numbers and true/false values go to this widget for the current account and session.")
@@ -208,9 +213,9 @@ struct SecretReviewSheet: View {
         case .replace:
             action("Replace")
         case .authorize:
-            if let reviewed = model.reviewedConnection {
+            if let current, let reviewed = current.binding {
                 Button("Allow") {
-                    Task { await model.apply(request, confirming: reviewed) }
+                    Task { await model.apply(current, confirming: reviewed) }
                 }
                 .buttonStyle(AstraButtonStyle(primary: true))
                 .accessibilityIdentifier("secret-confirm")
@@ -237,7 +242,7 @@ struct SecretReviewSheet: View {
     private func cancel() {
         guard !model.saving, !preparing else { return }
         clearInputs()
-        model.cancel()
+        model.cancel(opened)
     }
 
     private func clearInputs() {
@@ -249,18 +254,18 @@ struct SecretReviewSheet: View {
     // The field's Return action can only reach review. A distinct button
     // after the editor has gone away is required to authorize the request.
     private func reviewAddress() {
-        guard !model.saving, model.ready(), request == model.review, model.reviewedConnection == nil,
+        guard !model.saving, model.ready(), let current, current.binding == nil,
               let source, model.available(source) else { return }
         guard let destination = entry.takeDestination() else {
             validation = "Enter a direct HTTPS address with a public domain and a plain path."
             return
         }
         validation = nil
-        model.reviewConnection(WidgetSecretBinding(source: source, destination: destination))
+        model.reviewConnection(WidgetSecretBinding(source: source, destination: destination), in: current)
     }
 
     private func submit() {
-        guard !model.saving, request == model.review else { return }
+        guard !model.saving, current == opened else { return }
         validation = nil
         switch request {
         case .add:
@@ -268,11 +273,11 @@ struct SecretReviewSheet: View {
         case .replace:
             guard let input = entry.takeInput() else { return }
             let name = alias
-            Task { await model.apply(request, alias: name, input: input) }
+            Task { await model.apply(opened, alias: name, input: input) }
         case .authorize: return
         case .revoke, .delete, .repair:
             if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat { return }
-            Task { await model.apply(request) }
+            Task { await model.apply(opened) }
         }
     }
 }
