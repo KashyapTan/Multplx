@@ -107,6 +107,53 @@ struct OrbitTaskTileTests {
         try await view.wait(for: "compact task browser") { workspace.tab == .tasks }
     }
 
+    private func dragHandle<Content: View>(in view: HostedView<Content>, from start: CGPoint, to end: CGPoint) throws {
+        // The synthetic window never takes key status. Use its actual
+        // hit-tested surface for the whole drag, as AppKit does on capture.
+        let hit = try #require(view.host.hitTest(view.host.convert(start, to: view.host.superview)))
+        try #require(hit !== view.host && hit.acceptsFirstMouse(for: nil))
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end),
+                              (.leftMouseUp, end)] {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            switch type {
+            case .leftMouseDown: hit.mouseDown(with: event)
+            case .leftMouseDragged: hit.mouseDragged(with: event)
+            default: hit.mouseUp(with: event)
+            }
+        }
+    }
+
+    @Test func heightOnlyDragPreservesPreferredTaskWidthAndInset() async throws {
+        let suite = "orbit-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(demo: true, welcomeDefaults: defaults)
+        let snapshot = try #require(workspace.store.snapshot)
+        let small = try #require(TaskTileArea(CGSize(width: 760, height: 500)))
+        let view = HostedView(OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+            .defaultAppStorage(defaults), width: small.size.width, height: small.size.height)
+        defer { view.close() }
+        view.host.layoutSubtreeIfNeeded()
+        let rect = small.frame(small.fitted(TaskTilePlacement()))
+        #expect(rect.width == 148 && rect.minX == 12)
+        let start = CGPoint(x: rect.maxX - 7, y: rect.minY + 7)
+        try dragHandle(in: view, from: start, to: CGPoint(x: start.x, y: start.y - 16))
+        let key = WidgetPreferences.key("preview")
+        try await view.wait(for: "saved height") {
+            WidgetLayout(data: defaults.data(forKey: key) ?? Data())[.tasks].placement.height == 184
+        }
+        let data = try #require(defaults.data(forKey: key))
+        let restored = WidgetLayout(data: data)
+        let large = try #require(TaskTileArea(size))
+        let slot = try #require(WidgetBoardPlan(area: large, items: restored.items, page: 0).slots.first)
+        #expect(slot.placement == TaskTilePlacement(height: 184))
+        #expect(TaskTilePlacement.restore(defaults.data(forKey: "orbit.tasks.layout.preview") ?? Data()) == slot.placement)
+    }
+
     @Test func hostedTitleMoveAndCornerDragsKeepTaskClosed() async throws {
         let suite = "orbit-test-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -129,23 +176,7 @@ struct OrbitTaskTileTests {
             } ?? CGSize(width: 1080, height: -32)
             let end = CGPoint(x: start.x + change.width, y: start.y + change.height)
             let expected = area.edit(current, by: change, corner: corner)
-            // The synthetic window never takes key status. Use its actual
-            // hit-tested surface for the whole drag, as AppKit does on capture.
-            let hit = try #require(view.host.hitTest(view.host.convert(start, to: view.host.superview)))
-            try #require(hit !== view.host && hit.acceptsFirstMouse(for: nil))
-            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end),
-                                  (.leftMouseUp, end)] {
-                let event = try #require(NSEvent.mouseEvent(
-                    with: type, location: view.host.convert(point, to: nil), modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-                ))
-                switch type {
-                case .leftMouseDown: hit.mouseDown(with: event)
-                case .leftMouseDragged: hit.mouseDragged(with: event)
-                default: hit.mouseUp(with: event)
-                }
-            }
+            try dragHandle(in: view, from: start, to: end)
             try await view.wait(for: "tile move or resize") {
                 TaskTilePlacement.restore(defaults.data(forKey: "orbit.tasks.layout.preview") ?? Data()) == expected
             }
