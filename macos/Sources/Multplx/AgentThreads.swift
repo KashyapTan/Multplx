@@ -39,6 +39,7 @@ struct AgentThreads {
         let depth: Int
         let isLast: Bool
         let continuing: IndexSet
+        fileprivate var threadSuffix: String?
 
         var provider: ChatHarness? { ChatHarness(rawValue: agent.provider) }
 
@@ -58,6 +59,10 @@ struct AgentThreads {
         }
 
         var roleDescription: String { agent.isIndividual ? role + " · Worker" : role }
+
+        // Put the distinguishing part first on the narrower, tail-truncated line.
+        var subtitle: String { threadSuffix.map { $0 + " · " + role } ?? role }
+        var recipient: String { threadSuffix.map { node.title + " · " + $0 } ?? node.title }
 
         var role: String {
             if node.isRoot { return "Head orchestrator" }
@@ -92,7 +97,32 @@ struct AgentThreads {
                                parent: parent?.id, depth: parent.map { $0.depth + 1 } ?? 0,
                                isLast: parent.map { last[$0.id] == node.id } ?? true, continuing: continuing))
         }
+        Self.distinguishThreads(&ordered)
         rows = ordered
+    }
+
+    // Compare the full session before search or status grouping hides a peer.
+    // Only extend a shared suffix. Row order and the current turn are irrelevant.
+    private static func distinguishThreads(_ rows: inout [Row]) {
+        let threads = rows.indices.filter { rows[$0].agent.isIndividual }
+        guard threads.count > 1 else { return }
+        let titles = Dictionary(grouping: threads) { rows[$0].node.title }
+        for group in titles.values where group.count > 1 {
+            var pending = group
+            var width = 4
+            while !pending.isEmpty {
+                let suffixes = Dictionary(grouping: pending) { rows[$0].agent.id.suffix(width) }
+                pending.removeAll(keepingCapacity: true)
+                for (suffix, matches) in suffixes {
+                    if matches.count == 1 {
+                        rows[matches[0]].threadSuffix = String(suffix)
+                    } else if matches.contains(where: { rows[$0].agent.id.count > width }) {
+                        pending += matches
+                    }
+                }
+                width += 1
+            }
+        }
     }
 }
 
