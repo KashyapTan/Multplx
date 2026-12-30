@@ -258,10 +258,8 @@ fn decide(h: &mut Host, question: &Value, allow: bool) {
 fn answered(s: &Value, task: &str, expected: &str) -> bool {
     let row = agent(s, task);
     assert!(row["paused"] != true && row["state"] != "failed", "{row}");
-    // A visible reply can precede verified exit. Do not stop it on relaunch.
     row["state"] == "idle"
         && row["queue"] == json!([])
-        && row["target"]["turn_id"].is_null()
         && row["messages"]
             .as_array()
             .unwrap()
@@ -280,12 +278,29 @@ fn send(h: &mut Host, task: &str, text: &str) {
     h.accept(json!({"op":"send","target":agent(&s,task)["target"],"mode":"queue","text":text}));
 }
 
+// A reply may be visible while the provider is still finishing an optional
+// read. Quitting with a live turn would pause its queue on the next launch.
+fn wait_for_restart(h: &mut Host, tasks: &[&str]) {
+    h.until(|s| {
+        tasks.iter().all(|task| {
+            let row = agent(s, task);
+            row["state"] == "idle"
+                && row["queue"] == json!([])
+                && row["target"]["turn_id"].is_null()
+        })
+    });
+}
+
 fn matrix(destination: &str, configured: bool) {
     let lab = library_lab();
     let profiles = compatibility::seed(&lab);
     let mut h = session(&lab, destination, configured);
     compatibility::supply(&mut h, &lab);
     assert!(!lab.controls.join("helper-events").exists());
+    // The parent delegates before replying. Hold only the delegated helper
+    // until we have observed the first exact log, regardless of launch speed.
+    let gate = fs::File::create_new(lab.controls.join("delegated-gate")).unwrap();
+    gate.lock().unwrap();
     let mut helpers = String::new();
     let mut log = vec![];
     let mut sessions = std::collections::BTreeMap::new();
@@ -296,6 +311,7 @@ fn matrix(destination: &str, configured: bool) {
         ("reader", "follow"),
     ] {
         if stage == "resume" {
+            wait_for_restart(&mut h, &["main", "reader"]);
             h.quit();
             lab.no_children();
             h = lab.launch();
@@ -325,6 +341,9 @@ fn matrix(destination: &str, configured: bool) {
             fs::read_to_string(lab.controls.join("helper-events")).unwrap(),
             helpers
         );
+        if stage == "start" {
+            gate.unlock().unwrap();
+        }
         assert!(
             !h.read("snapshot")["questions"]
                 .as_array()
