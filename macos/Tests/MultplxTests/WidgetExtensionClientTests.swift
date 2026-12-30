@@ -53,6 +53,7 @@ private actor ExtensionPeer: NativeHostTransport {
     var startupError: String?
     var brokenCatalog = false
     var liveVerified = true
+    var startupFailure: String?
     var otherRevision: UInt64?
     var otherEnabled = true
     var previewWithoutStorage = false
@@ -84,6 +85,7 @@ private actor ExtensionPeer: NativeHostTransport {
     func update(_ revision: UInt64?, _ state: String = "active", generation: Int = 1) {
         self.revision = revision
         self.state = state
+        if state == "staging" { startupFailure = nil }
         self.generation = generation
     }
 
@@ -168,6 +170,7 @@ private actor ExtensionPeer: NativeHostTransport {
         ]
         item["project_id"] = projectID
         item["revoked"] = revoked
+        item["error"] = startupFailure
         var candidate = manifest
         if previewWithoutStorage { candidate["permissions"] = [] as [String] }
         if ["pending", "staging", "rejected"].contains(state) { item["candidate"] = ["version": 2, "manifest": candidate] }
@@ -303,6 +306,8 @@ private actor ExtensionPeer: NativeHostTransport {
                     "code": "stale_target", "message": "Turn changed"])
             }
             if !liveVerified {
+                state = "failed"
+                startupFailure = "Widget startup failed. Restored the previous version."
                 activeVersion = 1
                 storageGeneration += 1
                 liveVerified = true
@@ -1099,6 +1104,71 @@ struct WidgetExtensionClientTests {
         try await eventually { registry.items.first?.version == 1 }
         #expect(await peer.calls.suffix(3) == ["runtime_error", "runtime_error", "catalog"])
         #expect(await peer.activeVersion == 1)
+    }
+
+    @Test(arguments: ["healthy", "other", "save"])
+    func authorRecoveryRetiresOnlyTheConfirmedStop(_ remaining: String) async throws {
+        let peer = ExtensionPeer()
+        await peer.serveDocument()
+        await peer.update(1, "staging")
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry { session in try await session.ready() }
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        registry.workspaceVisible(true)
+        await host.refresh()
+        try await eventually { registry.items.first?.version == 2 }
+        let live = try await registry.mount(try #require(registry.items.first), on: "widget")
+        live.failed()
+        try await eventually { registry.catalogLoaded && registry.items.first?.version == 1 }
+        let stopped = "A widget stopped responding. Check its status in Settings."
+        #expect(registry.items.first?.error != nil)
+        #expect(registry.error == stopped)
+
+        // A new candidate erases the per-item error before it is known to work.
+        registry.workspaceVisible(false)
+        await peer.update(2, "staging")
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        #expect(registry.items.first?.error == nil)
+        #expect(registry.error == stopped)
+        if remaining == "other" {
+            let other = try await registry.mount(try #require(registry.items.last), on: "widget")
+            try await other.ready()
+            await peer.holdReads(1)
+            other.failed()
+            try await eventually { await peer.readHolds.count == 1 }
+            await peer.resumeReads()
+            try await eventually { registry.catalogLoaded }
+        } else if remaining == "save" {
+            registry.unconfirmedSave(in: try #require(registry.binding))
+        }
+
+        // The author activates a replacement without manual Refresh or Manage.
+        registry.workspaceVisible(true)
+        try await eventually { registry.catalogLoaded && registry.items.first?.version == 2 }
+        #expect(await peer.results == [true, true])
+        switch remaining {
+        case "other": #expect(registry.error == stopped)
+        case "save": #expect(registry.error?.contains("save") == true)
+        default: #expect(registry.error == nil)
+        }
+    }
+
+    @Test func editingAnotherWidgetDoesNotDismissAConfirmedStop() async throws {
+        let (peer, host, registry, item) = try await documentPeers()
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        let other = try #require(registry.items.last)
+        let live = try await registry.mount(item, on: "widget")
+        try await live.ready()
+        live.failed()
+        try await eventually { registry.catalogLoaded && registry.error != nil }
+        #expect(await registry.perform(.disable, on: other))
+        #expect(registry.error?.contains("stopped responding") == true)
+        #expect(await registry.perform(.remove, on: item))
+        #expect(registry.error == nil)
     }
 
     @Test func rejectedRecoveryStopsRetryingAndFallsBackToReleaseOnly() async throws {
