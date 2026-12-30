@@ -7,6 +7,26 @@ import Testing
     private let destination = SecretActionRecipient.https("https://api.example.org/stats")
     private let sequence = ["claim", "private_https_execute", "finish"]
 
+    @Test func reviewDeadlineUsesTheOriginalHostExpiryAcrossReopens() async throws {
+        let f = try await SecretUseFixture()
+        await f.peer.changePhase("pending", lifetime: 32_125)
+        await f.host.refresh()
+        f.presence.interrupted(Notification(name: NSApplication.willResignActiveNotification))
+        let inbox = SecretUseInbox(presence: f.presence)
+        inbox.observe(f.host, vault: f.vault)
+        let ticket = try #require(inbox.pending.first)
+        let expected = Date(timeIntervalSince1970: Double(ticket.request.deadline_ms) / 1_000)
+        #expect(SecretReviewDeadline(ticket.request)?.expires == expected)
+        let decision = try #require(await inbox.open(ticket, runIfAllowed: true))
+        #expect(SecretReviewDeadline(decision)?.expires == expected)
+        await decision.prepare(destination)
+        let reopened = try #require(await inbox.open(ticket, runIfAllowed: false))
+        #expect(SecretReviewDeadline(reopened)?.expires == expected)
+        let displayed = try #require(reopened.review)
+        await reopened.allow(displayed, always: false)
+        #expect(SecretReviewDeadline(reopened)?.expires == nil)
+    }
+
     @Test(arguments: [true, false])
     func onceRequiresFreshReviewAndNeverCarriesDestinationInDecisions(_ child: Bool) async throws {
         let fixture = try await SecretUseFixture(permission: "workspace_edit", child: child)
@@ -244,6 +264,10 @@ import Testing
         default: f.host.finishSession()
         }
         await f.host.refresh()
+        if change == "claimed" {
+            let claimed = try #require(f.host.snapshot?.secretRequests.first)
+            #expect(SecretReviewDeadline(claimed)?.expires == nil)
+        }
         await decision.allow(review, always: true)
         #expect(!decision.visible)
         #expect(await f.peer.calls.isEmpty)
@@ -347,6 +371,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(40))
         #expect(await f.peer.calls == ["claim", "private_https_execute"])
         #expect(decision.outcome == nil)
+        #expect(SecretReviewDeadline(decision)?.expires == nil)
         await f.peer.release()
         await send.value
         let expected = invalidate ? ["claim", "private_https_execute"] : sequence

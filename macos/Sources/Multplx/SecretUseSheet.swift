@@ -1,5 +1,31 @@
 import SwiftUI
 
+struct SecretReviewDeadline: View {
+    let expires: Date
+
+    init?(_ request: NativeSecretRequest) {
+        guard request.phase == "pending" else { return nil }
+        expires = Date(timeIntervalSince1970: TimeInterval(request.deadline_ms) / 1_000)
+    }
+
+    init?(_ decision: SecretUseDecision) {
+        // The sheet retains its original ticket while an approved action runs.
+        guard decision.stage == .waiting || decision.stage == .preparing else { return nil }
+        self.init(decision.ticket.request)
+    }
+
+    var body: some View {
+        let time = expires.formatted(date: .omitted, time: .standard)
+        HStack(spacing: 4) {
+            AstraIcon("clock-3", size: 12).accessibilityHidden(true)
+            Text("Until \(time)").accessibilityLabel("Request expires at \(time)")
+        }
+        .font(.astra(.subheadline)).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .help("This request expires at \(time) if you haven’t responded.")
+    }
+}
+
 struct SecretUseRow: View {
     let ticket: SecretUseTicket
     let runIfAllowed: Bool
@@ -23,6 +49,7 @@ struct SecretUseRow: View {
                     }
                     Text(verbatim: ticket.requester.name + " · " + ticket.request.alias)
                         .foregroundStyle(.secondary).lineLimit(2)
+                    SecretReviewDeadline(ticket.request)
                 }
                 Spacer(minLength: 4)
                 AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
@@ -58,6 +85,7 @@ struct SecretUseSheet: View {
                 Text("Review secret request").font(.astra(.title3, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                SecretReviewDeadline(decision)
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("secret-use-close")
             }
