@@ -77,14 +77,12 @@ Data reads, writes and proposals need live `ready`.
 Declare each required source or action in `permissions`.
 No secrets, remote assets, direct network calls, inline event attributes, files or arbitrary commands.
 
-- Storage is automatic per widget.
-  `await multplx.storage.read()` returns `{revision,value}`, initially zero and null.
-  Serialize `await multplx.storage.write(revision,value)` under 96 KiB and keep the returned revision.
-  Save promptly.
-  Use `multplx.storage.onChange(revision => …)` to reread when clean after sibling saves.
-  Apply only if still clean.
-  Preserve edits and never pair a new revision with old data.
-  Reconcile `storage_conflict` and timeouts by rereading, never replaying writes.
+- Automatic per-widget storage (96 KiB).
+  `await multplx.storage.read()` and `await multplx.storage.write(revision,value)` return `{revision,value}`, initially 0 and null.
+  Pass the reply's numeric `.revision`. Never pair it with stale data.
+  Save promptly, one at a time. Queue the latest valid edit. Skip transient blanks.
+  On `multplx.storage.onChange(revision => …)` reread and apply only while clean.
+  Preserve edits. On `storage_conflict` or timeout reread and reconcile. Never replay writes.
 - Use `await multplx.data.read(name)` or subscribe.
   Catch failed reads and handle `{data,asOf,stale,error}`.
   Label cached data and distinguish empty results from missing data.

@@ -180,12 +180,23 @@ Each widget automatically gets one revisioned JSON document shared across its vi
 For local storage alone you can omit `permissions`, use `[]` or keep an explicit `["storage"]`.
 The host includes `storage` in the normalized manifest.
 Each widget can read only its own document.
-`await multplx.storage.read()` returns `{revision,value}`, initially `{revision:0,value:null}`.
-Use `await multplx.storage.write(revision, nextValue)` and keep the returned revision for the next edit.
-Serialize writes and show an unsaved state on failure.
+Both `await multplx.storage.read()` and `await multplx.storage.write(revision, nextValue)` return `{revision,value}`.
+The initial document is `{revision:0,value:null}`.
+Pass only the numeric `reply.revision` as the first argument of the next write.
+Keep the full reply as the confirmed document, separate from the current draft.
+
+Save promptly, one write at a time.
+While a save is pending, coalesce rapid edits into the latest valid draft.
+Keep incomplete input local. For a numeric field, check for a temporary blank before conversion because `Number("")` yields zero.
+An explicit zero can be valid.
+When the write succeeds, keep any newer edits and send the latest complete draft if it differs from the confirmed value.
+Show **Saved** only when the displayed draft matches the confirmed document.
+On failure, preserve the draft and show that it is unsaved.
 A confirmed revision mismatch rejects the write with `error.code === "storage_conflict"`.
 A timeout can leave the outcome uncertain even if the host saved the edit.
-In either case, reread and reconcile before inviting the user to retry.
+In either case, pause the queue and reread.
+Compare the stored value with the submitted change and reconcile divergent edits before resuming.
+Never replay an uncertain write or attach a fresh revision to stale data.
 Keep the JSON document within 96 KiB and the logical bridge request within 128 KiB of UTF-8.
 The native transport allows up to 257 KiB for the separately escaped envelope.
 The logical result limit remains 128 KiB.
