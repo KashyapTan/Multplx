@@ -78,6 +78,43 @@ struct WidgetSecretStorageTests {
         }
     }
 
+    @Test func temporaryLifetimeIsAccessibleBesideTheAlias() async throws {
+        func check(_ vault: WidgetSecretVault, temporary: Bool, rowMarker: Bool) async throws {
+            let sample = String(UUID().uuidString.prefix(8))
+            let item = try await vault.add(alias: "team", input: WidgetSecretInput(sample),
+                                           in: scope, temporary: temporary)
+            let model = SecretsSettingsModel(scope: scope, vault: vault, ready: { true },
+                                            currentScope: { scope }, options: { [] })
+            await model.load()
+            if vault.storage == .archive { try #require(model.status == .needsSetup) }
+            let pane = SecretsSettingsPane(model: model).environment(\.accessibilityEnabled, true)
+            let view = HostedView(pane, width: 640, height: 220)
+            defer { view.close() }
+            var elements = [HostedWidgetElement]()
+            try await view.wait(for: "secret row actions") {
+                elements = view.widgetElements(scanVisibleContent: true)
+                return elements.contains { $0.id == "secret-permissions" }
+            }
+            func count(_ text: String) -> Int {
+                elements.filter { $0.label == text || $0.value == text }.count
+            }
+            let actions = elements.filter { $0.role == .button && $0.isEnabled }.map(\.label)
+            let separate = ["Agent permissions for \(item.alias)", "Replace \(item.alias)", "Delete \(item.alias)"]
+                .allSatisfy { actions.contains($0) }
+            let disclosed = elements.contains { ($0.label + $0.value + $0.help).contains(sample) }
+            #expect(!disclosed)
+            #expect(separate && count(item.alias) > 0)
+            #expect(count("Temporary, until you quit") == (rowMarker ? 1 : 0))
+            if vault.storage == .session { #expect(count("In memory until you quit.") > 0) }
+        }
+
+        // The archive has never been opened. Both Keychain cases use memory-only stores.
+        try await check(.encrypted(using: SettingsArchive()), temporary: true, rowMarker: true)
+        try await check(.init(storage: .keychain, store: WidgetSessionSecrets()), temporary: true, rowMarker: true)
+        try await check(.init(storage: .keychain, store: WidgetSessionSecrets()), temporary: false, rowMarker: false)
+        try await check(.session(), temporary: true, rowMarker: false)
+    }
+
     @Test func firstSaveUnlockAndTemporaryItemsStaySeparate() async throws {
         let vault = WidgetSecretVault.encrypted(using: SettingsArchive())
         let page = SecretsSettingsModel(scope: scope, vault: vault, ready: { true },

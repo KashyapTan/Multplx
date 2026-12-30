@@ -134,9 +134,15 @@ struct SecretsSettingsPane: View {
                 HStack(spacing: 6) {
                     Text(verbatim: alias).font(.astra(size: 14, weight: .medium)).textSelection(.enabled)
                     if item.storage == .session && model.status != .session {
-                        AstraIcon("clock-3", size: 14).foregroundStyle(AstraStyle.muted)
-                            .help("Until you quit")
-                            .accessibilityLabel("Temporary, until you quit")
+                        // AstraIcon hides its decorative image. Give the lifetime its own element.
+                        ZStack {
+                            AstraIcon("clock-3", size: 14).foregroundStyle(AstraStyle.muted)
+                                .help("Until you quit")
+                        }
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Temporary, until you quit")
+                        .accessibilityAddTraits(.isImage)
                     }
                 }
                 if let source = item.binding?.source {
