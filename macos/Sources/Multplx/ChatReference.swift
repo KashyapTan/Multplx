@@ -63,7 +63,7 @@ struct ChatReferencePage: Decodable, Sendable {
                   let query = token?.query ?? filter, query.utf8.count <= 256,
                   let host, host.hasLiveSnapshot, let state = host.snapshot,
                   let session = state.workspaceSessionID, !state.readOnly, let agent, !agent.archived,
-                  agent.reportingBlocker == nil, state.agents.contains(where: {
+                  agent.reportingBlocker == nil, state.composerRecipients.contains(where: {
                       $0.target == agent.target && $0.preferences?.permission == agent.preferences?.permission
                           && !$0.archived && $0.reportingBlocker == nil
                   }) else { return nil }
@@ -79,6 +79,7 @@ struct ChatReferencePage: Decodable, Sendable {
 
     private struct Request: Encodable, Sendable {
         let target: NativeTarget
+        let draft: Bool?
         let query: String
         let before: String?
         let limit = 5
@@ -92,7 +93,12 @@ struct ChatReferencePage: Decodable, Sendable {
                    filter: search.token == nil ? search.query : nil) == search
         }
         guard current(), let source = host.snapshot else { throw NativeHostError.stale }
-        let request = Request(target: search.target, query: search.query, before: search.anchors.last)
+        // The main target may read reference metadata for an unsent editor,
+        // including the main chat itself. The actual Send rechecks each ID.
+        let preview = source.threadPreviews.contains { $0.target == search.target }
+        guard let destination = preview ? source.main?.target : search.target else { throw NativeHostError.stale }
+        let request = Request(target: destination, draft: preview ? true : nil,
+                              query: search.query, before: search.anchors.last)
         let reply: Reply = try await host.request("search_chat_references", request, decodeInBackground: true)
         try Task.checkCancellation()
         let page = reply.value

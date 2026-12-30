@@ -76,7 +76,7 @@ struct AgentConversationHeader<Options: View>: View {
                     .keyboardShortcut(editing || optionsOpen || threadControls?.interceptsEscape == true ? nil : .cancelAction)
             }
             HStack(spacing: 22) {
-                ForEach(AgentWorkspaceTab.tabs) { section in
+                ForEach(destinations.isEmpty ? [.transcript] : AgentWorkspaceTab.tabs) { section in
                     sectionButton(section).layoutPriority(1)
                 }
                 if tab == .transcript, let threadProject {
@@ -129,6 +129,7 @@ struct AgentConversationHeader<Options: View>: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .focused($focusedTab, equals: section)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { press in
+            guard !destinations.isEmpty else { return .ignored }
             switch press.key {
             case .home: tab = .transcript
             case .end: tab = .timeline

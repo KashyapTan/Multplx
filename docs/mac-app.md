@@ -279,10 +279,14 @@ An accepted follow-up brings a completed agent back to the active graph unless y
 ### Start an individual thread
 
 Choose **+** at the top right of Home or **New Thread** in the **Threads** sidebar.
-The new chat opens in the current session with an empty history and its own draft.
-It uses the session’s project when one is selected, or a private workspace otherwise.
+Both open a blank draft in the current session.
+If you already have a blank draft, you return to it.
+Type a message, add a file or insert a reference before choosing **New Thread** again to keep separate drafts.
+You can return to your saved drafts in **Threads** or choose **Discard draft** beside one to remove it from this Mac.
+An empty draft disappears from the list when you leave it.
+Each draft keeps the project selected when you opened it, or uses a private workspace if none was selected.
 Check the model and reasoning effort in the composer before sending your first message.
-Creating a thread leaves the model idle.
+Drafts stay off the graph and out of **Tasks** until you send a message.
 After you send a message, its opening words become the thread title.
 Other agents see a label such as **Thread 1** in their directory.
 

@@ -839,6 +839,14 @@ impl Host {
             service: ServiceMode::Foreground,
             read_only: false,
             observed_at_ms: now(),
+            empty_worker_threads: agents
+                .iter()
+                .filter(|a| {
+                    include_history
+                        && state.empty_worker_thread(&state.chats[&a.target.conversation_id])
+                })
+                .map(|a| a.target.conversation_id.clone())
+                .collect(),
             agents,
             side_chats,
             side_questions,
@@ -1142,13 +1150,21 @@ impl Host {
             return Ok(Reply::Settings { id, value });
         }
         if let Command::SearchChatReferences {
+            draft,
             query,
             before,
             limit,
             ..
         } = &req.command
         {
-            return self.search_chat_references(id, target, &query.0, before.as_deref(), *limit);
+            return self.search_chat_references(
+                id,
+                target,
+                &query.0,
+                before.as_deref(),
+                *limit,
+                *draft,
+            );
         }
         if let Command::ReadWorkspaceSessions { before, .. } = &req.command {
             return self.read_sessions(id, target, before);
@@ -1156,6 +1172,7 @@ impl Host {
         if matches!(
             req.command,
             Command::CreateWorkspaceSession { .. }
+                | Command::PreviewWorkerThread { .. }
                 | Command::CreateWorkerThread { .. }
                 | Command::SelectWorkspaceSession { .. }
         ) {

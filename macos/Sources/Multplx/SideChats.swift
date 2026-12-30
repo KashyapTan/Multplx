@@ -3,7 +3,7 @@ import Observation
 
 extension Workspace {
     func canOpenSideChat(for scope: AgentWorkspaceScope) -> Bool {
-        guard host.home.path == scope.snapshot.home, sheet?.agent?.node.id == scope.node.id,
+        guard scope.node.threadDraft == nil, host.home.path == scope.snapshot.home, sheet?.agent?.node.id == scope.node.id,
               scope.matches(host.snapshot), !scope.readOnly, !scope.agent.archived,
               !scope.agent.awaitingModel, !chat.workspaceSelection.switching else { return false }
         return host.hasLiveSnapshot && host.snapshot?.readOnly == false

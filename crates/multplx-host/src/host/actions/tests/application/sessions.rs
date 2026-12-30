@@ -341,6 +341,7 @@ fn start_individual(host: &mut Host, main: &Target, id: &str) -> Target {
         host,
         id,
         Command::CreateWorkerThread {
+            choice: None,
             target: main.clone(),
             expected_workspace_session_id: main.conversation_id.clone(),
             project_id: None,

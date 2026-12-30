@@ -566,7 +566,7 @@ struct MessageComposer: View {
     private var secretScope: WidgetSecretScope? {
         guard let workspace, !workspace.demo, let host, workspace.host === host, workspace.home == host.home,
               !workspace.chat.workspaceSelection.switching, let agent = recipient ?? sideChat, !agent.archived,
-              host.snapshot?.chatAgents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
+              host.snapshot?.hasEditor(agent.target, provider: agent.provider) == true
         else { return nil }
         return host.widgetSecretScope
     }
@@ -689,7 +689,7 @@ struct MessageComposer: View {
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
               let recipient, let host, host.hasLiveSnapshot,
-              host.snapshot?.agents.contains(where: {
+              host.snapshot?.composerRecipients.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
               }) == true, tools.results.contains(choice) else { return }

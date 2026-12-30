@@ -185,6 +185,7 @@ extension PortfolioSnapshot {
         var primary: PortfolioPrimary?
 
         for agent in native.agents {
+            if native.isEmptyThread(agent) { continue }
             let target = agent.target
             let key = PortfolioTask.key(for: target)
             let parent = agent.parentID.flatMap { agents[$0] }

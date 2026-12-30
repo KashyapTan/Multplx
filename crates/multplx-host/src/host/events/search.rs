@@ -150,7 +150,7 @@ impl State {
             .into_iter()
             .flatten()
             .chain(subject)
-            .filter(|c| !c.agent.target.is_side_chat())
+            .filter(|c| !c.agent.target.is_side_chat() && !self.empty_worker_thread(c))
             .flat_map(|chat| {
                 let agent = &chat.agent;
                 let origin = &agent.target;

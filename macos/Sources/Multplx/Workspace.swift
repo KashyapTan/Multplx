@@ -451,6 +451,11 @@ extension PortfolioSnapshot {
             showPrimaryChat()
             return true
         }
+        if let node = host.snapshot?.draftNode(target) {
+            chatSelection.showPrimary()
+            showAgent(node)
+            return true
+        }
         guard let task = snapshot.tasks.first(where: { $0.nativeTarget == target }) else { return false }
         return showConversation(WorkerChatTarget(task: task, statePath: snapshot.statePath))
     }
@@ -1044,7 +1049,8 @@ struct OrbitSheet: View {
         Group {
             if let snapshot = workspace.store.snapshot {
                 let model = GraphModel(snapshot, visibility: workspace.host.graphVisibility.pending)
-                AgentModal(selection: selection, current: model.byID[selection.node.id],
+                let editor = selection.node.threadDraft.flatMap { workspace.host.snapshot?.draftNode($0.target) }
+                AgentModal(selection: selection, current: model.byID[selection.node.id] ?? editor,
                            model: model, snapshot: snapshot, readOnly: workspace.demo,
                            stale: !workspace.store.hasLiveProjection, submissions: workspace.submissions,
                            send: workspace.send, answer: workspace.answer,

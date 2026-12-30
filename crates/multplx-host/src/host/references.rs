@@ -327,6 +327,7 @@ impl Host {
         query: &str,
         before: Option<&str>,
         limit: u16,
+        draft: bool,
     ) -> Result<Reply, Fault> {
         let state = self.store.state();
         let query = query.trim().to_lowercase();
@@ -341,7 +342,7 @@ impl Host {
         let mut chats: Vec<_> = state
             .chats
             .values()
-            .filter(|chat| chat.agent.target.conversation_id != target.conversation_id)
+            .filter(|chat| draft || chat.agent.target.conversation_id != target.conversation_id)
             .collect();
         chats.sort_by_cached_key(|chat| {
             let agent = &chat.agent.target;
@@ -356,7 +357,13 @@ impl Host {
         let token = |source: &str| {
             key(
                 "picker",
-                &[&target.owner_id, &target.conversation_id, &query, source],
+                &[
+                    &target.owner_id,
+                    &target.conversation_id,
+                    if draft { "draft" } else { "chat" },
+                    &query,
+                    source,
+                ],
             )
         };
         let mut chats = chats.into_iter();

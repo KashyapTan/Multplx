@@ -120,7 +120,7 @@ import SwiftUI
         let scope = LibraryContext(host)
         func matchesRecipient() -> Bool {
             ExtensionSettings.liveTarget(host) == current && LibraryContext(host) == scope &&
-                host.snapshot?.agents.contains {
+                host.snapshot?.composerRecipients.contains {
                     $0.target == agent.target && $0.provider == agent.provider && $0.role == agent.role &&
                         $0.projectID == agent.projectID && $0.preferences?.permission == agent.preferences?.permission
                 } == true

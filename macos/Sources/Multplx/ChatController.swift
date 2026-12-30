@@ -61,7 +61,8 @@ struct ChatActionScope: Hashable {
     private(set) var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
     let workspaceSelection = WorkspaceSessionSelection()
-    let threadCreation = WorkerThreadCreation()
+    private let unboundThreads = WorkerThreadCreation()
+    var threadCreation: WorkerThreadCreation { host?.threadCreation ?? unboundThreads }
     let sideChats = SideChats()
     var hasChatWrites: Bool { !sending.isEmpty || !writing.isEmpty || sideChats.writing || threadCreation.pending }
 
@@ -100,8 +101,9 @@ struct ChatActionScope: Hashable {
         self.host = host
         modelDecisions.bind(host)
         drafts.bind(home: host.home)
-        host.addObserver { [weak self] snapshot in
-            guard let self else { return }
+        threadCreation.bind(drafts)
+        host.addObserver { [weak self, weak host] snapshot in
+            guard let self, let host else { return }
             // Always advance the authoritative cursor. A clock tick, unrelated
             // project or evidence update alone does not invalidate every chat.
             let before = self.snapshot
@@ -112,6 +114,7 @@ struct ChatActionScope: Hashable {
                 || before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
             if changed { self.objectWillChange.send() }
             self.snapshot = snapshot
+            self.threadCreation.reconcile(snapshot, host: host)
             let sidesChanged = before?.sideChats != snapshot.sideChats || before?.sideQuestions != snapshot.sideQuestions
             guard changed || sidesChanged else { return }
             if sidesChanged { self.sideChats.reconcile(snapshot) }
@@ -139,7 +142,7 @@ struct ChatActionScope: Hashable {
         snapshot?.chatAgents.first {
             $0.target.ownerID == target.ownerID && $0.target.epoch == target.epoch
                 && $0.target.belongsToAssignment(target)
-        }
+        } ?? host?.snapshot?.threadPreviews.first(where: { $0.target == target })
     }
 
     func isCurrentFollowUp(from previous: NativeTarget, to current: NativeTarget) -> Bool {
@@ -402,6 +405,8 @@ struct ChatActionScope: Hashable {
         let chats = source?.chatReferences ?? chatReferences
         try ChatReference.validate(chats, for: agent)
         let delivery = ChatDelivery(id: id, text: text, attachments: attachments, timestamp: .now, chatReferences: chats)
+        let firstSend = host?.snapshot?.draftNode(target) != nil
+        let original = firstSend ? source.map { ChatDrafts.SavedMessage($0) } : nil
         try local.stage(delivery, from: source, replacing: failedID)
         let previous = sending[agent.id]
         let task = Task<Void, Error> {
@@ -412,6 +417,13 @@ struct ChatActionScope: Hashable {
             do {
                 guard self.agent(for: target) != nil else { throw NativeHostError.stale }
                 try await local.beginSend(id)
+                if firstSend {
+                    guard let host, !workspaceSelection.switching else { throw NativeHostError.stale }
+                    try await threadCreation.materialize(agent, host: host)
+                    guard host.snapshot?.agents.contains(where: { $0.id == agent.id }) == true else {
+                        throw NativeHostError.stale
+                    }
+                }
                 if mode != "queue" {
                     try await prepareChatAction(target)
                 } else if !isReady && hasLiveSnapshot {
@@ -421,8 +433,12 @@ struct ChatActionScope: Hashable {
                 local.transition(id, from: [.sending], to: .accepted)
             } catch {
                 let uncertain = (error as? ChatFailure)?.isDeliveryUnconfirmed == true
-                local.transition(id, from: [.pending, .sending], to: uncertain ? .uncertain : .failed,
-                                 detail: error.localizedDescription)
+                if local.transition(id, from: [.pending, .sending], to: uncertain ? .uncertain : .failed,
+                                    detail: error.localizedDescription), !uncertain, let original,
+                   !local.draft.hasContent, !local.draft.unconfirmed, !local.draft.changingSettings {
+                    local.restoreFailed(id, original: original)
+                    local.draft.error = error.localizedDescription
+                }
                 throw error
             }
         }
@@ -539,6 +555,13 @@ struct ChatActionScope: Hashable {
                 if current.queue.contains(where: { $0.clientMessageID == message.id }) {
                     local.transition(message.id, from: [.checking], to: .queued)
                     return
+                }
+                // A crash may leave the durable first delivery without its
+                // destination. Reuse the original creation ID so inspect_send
+                // can fence a late submission before offering a new retry.
+                if !earlier, host.snapshot?.threadPreviews.contains(current) == true {
+                    guard !workspaceSelection.switching else { throw NativeHostError.stale }
+                    try await threadCreation.materialize(current, host: host)
                 }
                 let request = Inspection(target: current.target, requestID: message.id)
                 let receipt: NativeReceipt = try await host.request("inspect_send", request)

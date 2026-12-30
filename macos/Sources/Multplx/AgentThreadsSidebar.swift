@@ -94,6 +94,8 @@ struct AgentThreadsSidebar: View {
     let close: () -> Void
     @FocusState private var focusedSearch: Bool
     @State private var highlighted: String?
+    @State private var discard: Workspace.DiscardThreadDraft?
+    @State private var failure: String?
 
     private var selection: String? { scope.changed ? nil : scope.node.id }
 
@@ -121,6 +123,18 @@ struct AgentThreadsSidebar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(AstraStyle.rail)
         .agentPanelCovered(covered, identifier: "agent-threads")
+        .astraAlert("Discard this unsent draft?", isPresented: Binding(presenting: $discard), presenting: discard) { request in
+            Button("Discard draft", role: .destructive) {
+                do { try workspace.discardThreadDraft(request) }
+                catch { failure = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This removes the unsent message and its attachments from this Mac.")
+        }
+        .astraAlert("Couldn’t discard draft", isPresented: Binding(presenting: $failure), presenting: failure) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in Text(verbatim: message) }
         .onChange(of: navigation.searching) {
             if !navigation.searching {
                 highlighted = nil
@@ -223,6 +237,14 @@ struct AgentThreadsSidebar: View {
         return ScrollViewReader { proxy in
             AstraScrollView(gutter: .reserved) {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if navigation.search.isEmpty {
+                        ForEach(workspace.host.snapshot?.threadEditors ?? []) { agent in
+                            let key = PortfolioTask.key(for: agent.target)
+                            if key == selection || workspace.chat.drafts.hasInput(for: agent.target) {
+                                draftRow(agent, key: key).id(key)
+                            }
+                        }
+                    }
                     if rows.isEmpty {
                         Text("No matching threads").foregroundStyle(AstraStyle.muted).padding(12)
                     } else {
@@ -257,6 +279,41 @@ struct AgentThreadsSidebar: View {
                 if let selection { proxy.scrollTo(selection) }
             }
         }
+    }
+
+    private func draftRow(_ agent: NativeAgent, key: String) -> some View {
+        let selected = selection == key
+        let local = workspace.chat.drafts.drafts(for: agent.target)
+        let text = local.draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = text.isEmpty ? local.draft.attachments.first?.name ?? local.draft.chatReferences.first?.name ?? agent.name
+            : String(text.prefix(80))
+        return HStack(spacing: 4) {
+            Button { select(agent.target) } label: {
+                HStack(spacing: 8) {
+                    AstraIcon("pencil", size: 15).foregroundStyle(AstraStyle.muted).frame(width: 33)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: title).font(.astra(size: 12.5, weight: selected ? .semibold : .medium))
+                        Text("Draft · Individual thread").font(.astra(size: 11)).foregroundStyle(AstraStyle.muted)
+                    }
+                    .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 56).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityValue("Draft · Individual thread · Worker")
+            .accessibilityIdentifier("agent-thread-" + key)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            if local.canDiscardThread {
+                AstraIconButton("Discard draft", icon: "trash", size: 13, role: .destructive) {
+                    discard = .init(target: agent.target, version: local.draft.archiveVersion)
+                }
+                .accessibilityIdentifier("agent-discard-draft-" + key)
+                .disabled(!workspace.host.hasLiveSnapshot)
+            }
+        }
+        .padding(.horizontal, 8).astraSelection(selected)
     }
 
     private func section(_ status: AgentThreadStatus, count: Int) -> some View {
