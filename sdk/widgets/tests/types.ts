@@ -14,6 +14,32 @@ void localVariants;
 const badManifest: Manifest = {...local, permissions: ["file.read"]};
 void badManifest;
 
+const stats: Manifest = {
+    ...local, permissions: ["private.stats"],
+    privateSources: [{name: "private.stats", fields: ["count", "ready"]}]
+};
+void stats;
+// @ts-expect-error A private source must request fields.
+const empty: Manifest = {...stats, privateSources: [{name: "private.stats", fields: []}]};
+void empty;
+// @ts-expect-error Private declarations cannot choose a destination.
+const routed: Manifest = {...stats, privateSources: [{name: "private.stats", fields: ["count"], url: "https://example.org/"}]};
+void routed;
+
+multplx.on("ready", async ({preview}) => {
+    if (preview) return;
+    const snapshot = await multplx.data.read("private.stats");
+    const count: number | boolean | undefined = snapshot.data?.count;
+    void count;
+    // @ts-expect-error Selected fields cannot contain strings.
+    const text: string = snapshot.data?.count;
+    void text;
+    // @ts-expect-error Only public feeds have an HTTP shorthand.
+    await multplx.http.get("private.stats");
+    // @ts-expect-error A read cannot choose fields or pass runtime arguments.
+    await multplx.data.read("private.stats", {fields: ["another"]});
+});
+
 multplx.initialize(async context => {
     const state: Stored = await multplx.storage.read();
     if (context.preview) return;

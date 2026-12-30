@@ -29,6 +29,7 @@ struct InboxSettingsReturn {
 }
 
 @MainActor @Observable final class InboxSession {
+    let secrets = SecretUseInbox()
     var routeKey: String?
     @ObservationIgnored private var settingsReturn: InboxSettingsReturn?
 
@@ -52,8 +53,10 @@ struct InboxSettingsReturn {
 
     func bind(_ workspace: Workspace) {
         guard !workspace.demo else { return }
+        secrets.presence.bind(workspace)
         workspace.host.addObserver { [weak workspace] snapshot in
             guard let workspace, workspace.host.isReady else { return }
+            workspace.inbox.secrets.observe(workspace.host, vault: workspace.widgets.extensions.secretVault)
             workspace.notices.updateModels(snapshot.modelRequests.map(WorkspaceNotice.model))
             guard !workspace.reviewGroups.isEnabled, let counts = snapshot.inboxCounts else { return }
             workspace.notices.updateResults(home: snapshot.homeID, unread: counts.results)
@@ -73,7 +76,8 @@ struct InboxSettingsReturn {
         guard let snapshot = workspace.host.snapshot else { return 0 }
         let prompts = snapshot.questions.filter { $0.target == target && snapshot.actionable($0) }.count
         let requests = snapshot.modelRequests.filter { $0.target == target }.count
-        return prompts + requests + workspace.application.pendingCount(for: target)
+        let approvals = secrets.pending.filter { $0.request.target == target }.count
+        return prompts + requests + approvals + workspace.application.pendingCount(for: target)
     }
 
     func destination(in workspace: Workspace) -> NativeEvent? {
@@ -124,11 +128,15 @@ struct InboxListProjection {
     enum Entry: Identifiable {
         case event(NativeEvent)
         case model(NativeModelRequest)
+        case secret(SecretUseTicket)
+        case automatic(SecretUseReceipt)
 
         var id: String {
             switch self {
             case .event(let value): value.id
             case .model(let value): "model-" + value.id
+            case .secret(let ticket): "secret-" + ticket.id
+            case .automatic(let receipt): "automatic-" + receipt.id.uuidString
             }
         }
 
@@ -136,6 +144,7 @@ struct InboxListProjection {
             switch self {
             case .event(let value): value.timestampMs
             case .model(let value): value.createdAtMs
+            case .secret, .automatic: nil
             }
         }
     }
@@ -144,7 +153,8 @@ struct InboxListProjection {
     private var order: [String] { entries.map(\.id) }
 
     init(category: InboxCategory, search: String, rows: [NativeEvent],
-         requests: [NativeModelRequest], snapshot: NativeHostSnapshot?) {
+         requests: [NativeModelRequest], snapshot: NativeHostSnapshot?, secrets: [SecretUseTicket] = [],
+         outcomes: [SecretUseReceipt] = []) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         var items = rows.filter {
             category.includes($0) && !$0.handledByParent(in: snapshot)
@@ -156,7 +166,20 @@ struct InboxListProjection {
                     || request.items.contains { $0.name.localizedCaseInsensitiveContains(query) }
             }.map(Entry.model)
         }
-        entries = items.sorted { ($0.time ?? 0) > ($1.time ?? 0) }
+        var urgent: [Entry] = []
+        if category == .all || category == .permission {
+            urgent = secrets.filter {
+                query.isEmpty || $0.request.alias.localizedCaseInsensitiveContains(query)
+                    || $0.requester.name.localizedCaseInsensitiveContains(query)
+                    || "Review secret request".localizedCaseInsensitiveContains(query)
+                    || "Run if allowed or review".localizedCaseInsensitiveContains(query)
+            }.map(Entry.secret)
+            urgent += outcomes.filter {
+                query.isEmpty || $0.heading.localizedCaseInsensitiveContains(query)
+                    || $0.outcome.title.localizedCaseInsensitiveContains(query)
+            }.map(Entry.automatic)
+        }
+        entries = urgent + items.sorted { ($0.time ?? 0) > ($1.time ?? 0) }
     }
 
     func focus(after last: String?, previous: Self) -> String? {

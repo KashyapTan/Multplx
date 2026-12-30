@@ -207,7 +207,8 @@ Keep network, polling, process and credential handling in the host.
 | `multplx.workspace.summary()` | Agent, pending, project and active counts |
 | `multplx.http.get("public.readings")` | JSON from a fixed destination you declare in the manifest |
 
-The host enables supported sources after validation, subject to project restrictions.
+The host enables these built-in and public sources after validation, subject to project restrictions.
+Private feeds require [an explicit connection](#connect-a-private-json-feed).
 Git counts use the current authorized checkout when unambiguous.
 Editing from a different project keeps the original project binding.
 If the project is unclear, direct the user to select it in the app.
@@ -241,6 +242,70 @@ Avoid ports, raw addresses, credentials, personal information, fragments and enc
 The host uses direct GET requests without proxies or redirects and limits JSON objects or arrays to 64 KiB and 16 levels.
 Authored code passes only the feed name.
 Refreshes are at least five minutes apart.
+
+### Connect a private JSON feed
+
+Use a private source only when the user requests an authenticated read.
+Declare its logical name in `permissions` and request the smallest set of fields needed for display.
+Installing a widget or mentioning a saved credential grants no access.
+
+```json
+{"id":"counter","name":"Item count","sdkVersion":1,"surfaces":["widget"],"permissions":["private.stats"],"privateSources":[{"name":"private.stats","fields":["count"]}]}
+```
+
+Declare up to three unique names matching `^private\.[a-z][a-z0-9-]{0,31}$`.
+Each declaration requests 1–8 distinct top-level fields matching `^[A-Za-z][A-Za-z0-9_]{0,31}$`.
+Each selected value must be a boolean or JavaScript safe integer.
+The endpoint must return HTTP 200 and an uncompressed `application/json` object within 64 KiB.
+An absent field, duplicate selected key or incompatible value makes the whole reading unavailable.
+Validate the expected type in your widget.
+For example, a count of zero is valid.
+
+```html
+<output aria-live="polite">No data</output>
+<script>
+multplx.initialize(({preview}) => {
+  if (preview) return;
+  const output = document.querySelector("output");
+  const stop = multplx.data.subscribe("private.stats", ({data}) => {
+    const count = data?.count;
+    output.textContent = Number.isSafeInteger(count) ? String(count) : "No data";
+  });
+  multplx.on("destroy", stop);
+});
+</script>
+```
+
+For a one-time read, call `await multplx.data.read("private.stats")` after live readiness and catch failures.
+Only the logical name goes into the read request.
+Private sources have no HTTP shorthand or runtime options.
+Keep endpoints, credential names and values out of source, manifests, chats and saved documents.
+Display the selected values transiently and keep them out of logs and storage.
+
+The user [connects the private feed](../../docs/mac-app.md#connect-a-private-feed) in the app.
+
+1. In [Settings → Secrets](../../docs/mac-app.md#secrets), choose **Add secret** and enter the bearer credential in the secure field.
+   Homebrew and development builds default to an encrypted vault.
+   Set up or unlock the vault and choose **Save**.
+   Provisioned builds offer **Save in Keychain**.
+   For temporary storage, choose **Use until quit** and then **Save until quit**.
+2. Choose **Connect** on the saved secret and select the matching widget version and source.
+   Obtain the exact HTTPS address from the trusted service.
+   Do not use a signed link, query string, custom port, embedded credentials or fragment.
+3. Review the full GET destination and selected fields before choosing **Allow**.
+   Only authorize a trusted service because it receives the bearer credential.
+   A new release, replacement secret, changed binding or vault lock requires fresh authorization.
+   Use **Disconnect** to remove an inactive association before reconnecting.
+
+Each upstream request has a ten-second timeout and cannot follow redirects.
+For each approved connection the host allows one request per view and up to four across all views in any 60-second interval.
+When a private subscription is waiting to refresh, new subscribers and one-time reads join its next scheduled request.
+The SDK retains no private snapshot for late callers.
+A one-time read can reach its 45-second deadline before the next refresh without disturbing subscribers.
+For a continuously displayed value, subscribe once and update the display from the callback.
+An unavailable connection can return `data: null` without disclosing the reason.
+Keep the widget usable and direct the user to **Settings → Secrets** to check the connection.
+The [offline tests](tests/private.test.mjs) run the example with simulated responses.
 
 ## Request a native action
 

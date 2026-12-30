@@ -23,6 +23,9 @@ import Observation
     var catalogLoaded: Bool { available && verified }
 
     @ObservationIgnored private let storagePeers = NSHashTable<WidgetExtensionSession>.weakObjects()
+    @ObservationIgnored private let privatePeers = NSHashTable<WidgetExtensionSession>.weakObjects()
+    @ObservationIgnored private var privateScope: WidgetSecretScope?
+    let secretVault: WidgetSecretVault
     @ObservationIgnored private var gateway: WidgetExtensionHost?
     @ObservationIgnored private var loaded: UInt64 = 0
     @ObservationIgnored private var requested: UInt64 = 0
@@ -41,18 +44,49 @@ import Observation
     @ObservationIgnored private var remountAfter = ContinuousClock.now
     @ObservationIgnored private let validate: @MainActor (WidgetExtensionSession) async throws -> Void
 
-    init(validate: @escaping @MainActor (WidgetExtensionSession) async throws -> Void = {
+    init(secretVault: WidgetSecretVault = .shared,
+         validate: @escaping @MainActor (WidgetExtensionSession) async throws -> Void = {
         try await WidgetExtensionSurface.validate($0)
     }) {
+        self.secretVault = secretVault
         self.validate = validate
+        NotificationCenter.default.addObserver(self, selector: #selector(privateAccessChanged(_:)),
+                                               name: .widgetSecretVaultDidChange, object: secretVault)
     }
 
     func bind(_ host: NativeHostStore, handoff: WidgetHandoff, allowed: @escaping @MainActor () -> Bool) {
         gateway = WidgetExtensionHost(host, handoff: handoff, allowed: allowed)
         host.addObserver { [weak self, weak host] snapshot in
             guard let self, let host else { return }
+            let scope = host.widgetSecretScope
+            if privateScope != scope {
+                privateScope = scope
+                resetPrivateReaders()
+            }
             observe(WidgetExtensionScope(host), revision: snapshot.widgetRevision ?? 0, failure: snapshot.widgetError)
         }
+    }
+
+    func trackPrivateReader(_ session: WidgetExtensionSession) -> Bool {
+        guard binding == session.binding, gateway === session.gateway else { return false }
+        privatePeers.add(session)
+        return true
+    }
+
+    @objc private func privateAccessChanged(_ notification: Notification) {
+        resetPrivateReaders(for: notification.userInfo?["sources"] as? [WidgetSecretSource])
+    }
+
+    // Drop opaque child frames as well as pending replies. The next canvas
+    // update remounts only readers, including those waiting for first setup.
+    private func resetPrivateReaders(for sources: [WidgetSecretSource]? = nil) {
+        let readers = privatePeers.allObjects.filter { peer in
+            guard let sources else { return true }
+            return peer.item.privateReadOptions.contains { sources.contains($0.source) }
+        }
+        guard !readers.isEmpty else { return }
+        for reader in readers { reader.disposed() }
+        retry = UUID()
     }
 
     var available: Bool { binding != nil && gateway?.available == true }
@@ -288,6 +322,7 @@ import Observation
         guard !Task.isCancelled, !artifact.token.isEmpty, artifact.id == item.id,
               artifact.generation == item.generation, artifact.revision == item.revision,
               artifact.version == release.version, artifact.manifest == release.manifest,
+              release.manifest.privateSources?.isEmpty != false || artifact.release_digest == release.release_digest,
               artifact.preview == preview, artifact.html.utf8.count <= 192 * 1024,
               preview || Set(artifact.grants) == Set(item.grants), session.current else {
             self.release(session, failed: false)
@@ -299,8 +334,9 @@ import Observation
         return session
     }
 
-    func detachStorage(_ session: WidgetExtensionSession) {
+    func detach(_ session: WidgetExtensionSession) {
         storagePeers.remove(session)
+        privatePeers.remove(session)
     }
 
     func storageWritten(_ revision: UInt64, by writer: WidgetExtensionSession) {

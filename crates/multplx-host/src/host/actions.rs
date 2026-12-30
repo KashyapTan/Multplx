@@ -835,6 +835,9 @@ impl Host {
         let key = format!("tool:{id}");
         // A provider call ID is unique in its session. Never let an unrelated
         // mutation claim the receipt while its inspection is still running.
+        if self.secrets.duplicate(actor, &key, call)? {
+            return Ok(None);
+        }
         let reader = application::reader_id(&key);
         if let Some(owner) = self.readers.get(&reader) {
             if owner == actor && self.application_reads.contains_key(&reader) {
@@ -909,6 +912,12 @@ impl Host {
                 use crate::application::Request::{Inspect, Invoke};
                 let state = self.store.state();
                 match request.as_ref() {
+                    Invoke {
+                        operation,
+                        arguments,
+                    } if operation == "use_secret" => {
+                        return self.request_secret(actor, key, call, arguments);
+                    }
                     Inspect {
                         operation,
                         arguments,
@@ -1024,6 +1033,12 @@ impl Host {
                 .into());
         }
         invocation.id = id;
+        if matches!(invocation.action, Action::Report { .. }) && self.secrets.waiting(actor) {
+            return Err(Fault(
+                "busy",
+                "Wait for the private action before reporting.".into(),
+            ));
+        }
         if matches!(invocation.action, Action::Report { .. }) && self.has_library_io(Some(actor)) {
             return Err(Fault(
                 "busy",
@@ -1108,6 +1123,7 @@ impl Host {
             return Ok(());
         }
         self.last_tick = Instant::now();
+        self.reconcile_secrets()?;
         let mut state = self.store.state().clone();
         let changed = state.timing.tick() | state.recover_compactions()?;
         let due = state.tree.due(now());

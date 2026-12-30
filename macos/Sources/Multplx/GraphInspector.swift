@@ -52,8 +52,8 @@ struct GraphInlineAnswer: View {
                     .font(.astra(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if !isReadOnly {
-                GraphTextInput(text: draft, placeholder: "Write an answer…")
-                    .frame(height: 72)
+                ComposerReplyInput(text: draft, placeholder: "Write an answer…", identifier: "agent-answer",
+                                   textSize: 12, height: 72)
                     .disabled(sending)
 
                 if case .failed(let error) = submissions.status[key] {
@@ -82,32 +82,5 @@ struct GraphInlineAnswer: View {
                 // GraphAnswerSubmissions retains the draft and displays the error.
             }
         }
-    }
-}
-
-private struct GraphTextInput: View {
-    @Binding var text: String
-    let placeholder: String
-
-    var body: some View {
-        TextEditor(text: $text).astraScrollbars()
-            .font(.astra(size: 12))
-            .scrollContentBackground(.hidden)
-            .padding(5)
-            .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(.astra(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 10)
-                        .padding(.top, 6)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.16), lineWidth: 1).allowsHitTesting(false) }
-            .accessibilityLabel(placeholder)
-            .accessibilityIdentifier("agent-answer")
     }
 }

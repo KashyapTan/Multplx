@@ -72,6 +72,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
     @NativeList var agents: [NativeAgent] = []
     @NativeList var sideChats: [NativeAgent] = []
     @NativeList var sideQuestions: [NativeQuestion] = []
+    @NativeList var secretRequests: [NativeSecretRequest] = []
     @NativeList var modelRequests: [NativeModelRequest] = []
     @NativeList var questions: [NativeQuestion] = []
     @NativeList var evidence: [NativeEvidence] = []
@@ -99,7 +100,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
         case sideChats = "side_chats", sideQuestions = "side_questions"
-        case modelRequests = "model_requests"
+        case modelRequests = "model_requests", secretRequests = "secret_requests"
         case inboxCounts = "inbox_counts"
         case workspaceSessionID = "workspace_session_id", workspaceSessions = "workspace_sessions"
         case workspaceSessionsBefore = "workspace_sessions_before"
@@ -548,7 +549,8 @@ extension NativeHostSnapshot {
     // An uncertain message may be isolated history. Missing proof is not idle.
     var permitsIdleTransition: Bool {
         let idle = ["idle", "interrupted", "failed", "completed", "cancelled", "unavailable", "retired"]
-        guard !otherSessionsNeedAttention, modelRequests.isEmpty, chatAgents.allSatisfy({ agent in
+        guard !otherSessionsNeedAttention, modelRequests.isEmpty, secretRequests.isEmpty,
+              chatAgents.allSatisfy({ agent in
             agent.hasPendingEffects == false && agent.target.turnID == nil && agent.queue.isEmpty
                 && idle.contains(agent.state)
         }), providers.allSatisfy({ $0.connectID == nil && $0.state != "connecting" }) else { return false }

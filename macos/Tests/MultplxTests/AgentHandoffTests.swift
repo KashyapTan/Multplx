@@ -438,16 +438,21 @@ extension AgentHandoffTests {
         #expect(button("models-choice-claude-opus") == nil)
         #expect(button("handoff-confirm")?.isEnabled == false)
         let direction = "Direction for the new model (optional)"
-        #expect(view.views(NSTextField.self).contains { $0.isEditable && $0.placeholderString == direction })
+        func note() -> ComposerPasteEditor? {
+            view.views(ComposerPasteEditor.self).first { $0.isEditable && $0.accessibilityIdentifier() == "handoff-note" }
+        }
+        #expect(note()?.accessibilityLabel() == direction)
         try #require(button("models-choice-codex-gpt-6")).press()
         try await view.selectAstraMenu("models-effort", option: "High")
         try await view.selectAstraMenu("handoff-options", option: "Full")
         try await view.wait(for: "selected destination") { button("handoff-confirm")?.isEnabled == true }
         #expect(button("models-effort")?.value == "High")
         #expect(await peer.writes.isEmpty)
-        let field = try #require(view.views(NSTextField.self).first { $0.placeholderString == direction })
-        try #require(view.window.makeFirstResponder(field))
-        let editor = try #require(field.currentEditor() as? NSTextView)
+        let editor = try #require(note())
+        try #require(view.window.makeFirstResponder(editor))
+        #expect(view.window.firstResponder === editor)
+        editor.insertText("SERVICE_TOKEN=" + UUID().uuidString, replacementRange: editor.selectedRange())
+        #expect(editor.string.isEmpty && editor.undoManager?.canUndo == false)
         editor.insertText("Check the tax calculation first.", replacementRange: NSRange(location: 0, length: 0))
         try await preview(view, name: "picker")
         await peer.rejectNext()
@@ -616,9 +621,13 @@ extension AgentHandoffTests {
         try await view.wait(for: "selection") { control("models-effort") != nil }
         try await preview(view, name: "compact")
         let window = view.window.convertToScreen(view.host.convert(view.host.bounds, to: nil)).insetBy(dx: -1, dy: -1)
-        let fields = view.views(NSTextField.self).filter(\.isEditable)
-        #expect(fields.count == 2)
-        for field in fields {
+        let filters = view.views(NSTextField.self).filter(\.isEditable)
+        let notes = view.views(ComposerPasteEditor.self).filter(\.isEditable)
+        try #require(filters.count == 1 && notes.count == 1)
+        #expect(filters[0].placeholderString == "Filter models")
+        #expect(notes[0].accessibilityIdentifier() == "handoff-note")
+        let note = try #require(notes[0].enclosingScrollView)
+        for field in [filters[0], note] as [NSView] {
             let frame = view.window.convertToScreen(field.convert(field.bounds, to: nil))
             #expect(!frame.isEmpty && window.contains(frame))
         }

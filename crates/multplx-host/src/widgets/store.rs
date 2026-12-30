@@ -3,12 +3,13 @@
 //! both the exact candidate and the current item revision.
 mod disk;
 mod model;
+mod private;
 mod storage;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use model::unsupported_source;
-use model::{Code, Entry, Manage, Release, Stage, text};
+use model::{Code, Entry, Manage, Origin, Release, Stage, text};
+pub(crate) use model::{private_name, unsupported_source};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -100,20 +101,14 @@ fn code(db: &Connection, id: &str, version: u64) -> Result<Code> {
         .optional()
         .safe()?
         .ok_or(DENIED)?;
-    let code: Code = unpack(&format!("{id}/{version}"), row)?;
-    code.validate()?;
+    let checksum = row.1.clone();
+    let mut code: Code = unpack(&format!("{id}/{version}"), row)?;
+    code.validate(Origin::Installed)?;
+    code.release = code.release.with_digest(checksum)?;
     Ok(code)
 }
 
 fn insert_code(db: &Connection, e: &Entry, input: Stage) -> Result<Release> {
-    if input
-        .manifest
-        .permissions
-        .iter()
-        .any(|name| unsupported_source(name))
-    {
-        return Err(INVALID.into());
-    }
     let id = &e.item.id;
     let version: u64 = db
         .query_row(
@@ -126,11 +121,12 @@ fn insert_code(db: &Connection, e: &Entry, input: Stage) -> Result<Release> {
         release: Release {
             version,
             manifest: input.manifest,
+            release_digest: None,
         },
         html: input.html,
         source: input.source,
     };
-    code.validate()?;
+    code.validate(Origin::Proposed)?;
     let (data, checksum) = pack(&format!("{id}/{version}"), &code)?;
     db.execute(
         "INSERT INTO releases VALUES(?1,?2,?3,?4)",
@@ -150,7 +146,7 @@ fn insert_code(db: &Connection, e: &Entry, input: Stage) -> Result<Release> {
         ],
     )
     .safe()?;
-    Ok(code.release)
+    code.release.with_digest(checksum)
 }
 
 fn revision(db: &Connection) -> Result<u64> {

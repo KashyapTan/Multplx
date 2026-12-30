@@ -18,9 +18,27 @@ private struct XPCReply: @unchecked Sendable {
 // Every authenticated XPC connection owns a separate render scope. An app
 // can request release of its own scope without a current chat projection.
 struct WidgetViewerScope: Sendable {
+    // Only inspect the envelope. Forward the private payload as opaque bytes.
+    private struct PrivateEnvelope: Decodable {
+        enum Keys: String, CodingKey { case op, viewer }
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Keys.self)
+            guard try fields.decode(String.self, forKey: .op) == "private_https_execute",
+                  !fields.contains(.viewer) else { throw BridgeFailure.invalid }
+        }
+    }
+
     let id = UUID()
 
     func bind(_ data: Data, operation: String?) throws -> Data? {
+        if operation == "private_https_execute" {
+            guard data.last == 0x7d, (try? JSONDecoder().decode(PrivateEnvelope.self, from: data)) != nil
+            else { throw BridgeFailure.invalid }
+            var frame = Data(data.dropLast())
+            frame.append(contentsOf: #","viewer":"\#(id.uuidString)"}"#.utf8)
+            guard frame.count <= Wire.limit else { throw BridgeFailure.invalid }
+            return frame
+        }
         guard operation == "settings" || operation == "release_widget_viewer"
                 || operation == "release_widget_mount" else { return nil }
         guard var frame = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -34,7 +52,7 @@ struct WidgetViewerScope: Sendable {
             frame["viewer"] = id.uuidString
         } else {
             guard var action = frame["action"] as? [String: Any],
-                  action["kind"] as? String == "widgets" else { return nil }
+                  let kind = action["kind"] as? String, kind == "widgets" || kind == "secret_use" else { return nil }
             guard action["viewer"] == nil else { throw BridgeFailure.invalid }
             action["viewer"] = id.uuidString
             frame["action"] = action

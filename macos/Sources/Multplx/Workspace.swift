@@ -213,10 +213,13 @@ extension PortfolioSnapshot {
     }
     private var promptSubscription: AnyCancellable?
     private(set) var prompts: [WorkspaceNotice] = []
-    // Model requests belong to the snapshot, not the paged event history.
+    // Live model choices and secret requests are absent from the paged history.
     var activityCounts: NativeEventCounts {
         var counts = host.events.counts
-        if host.hasLiveSnapshot { counts.questions += host.snapshot?.modelRequests.count ?? 0 }
+        if host.hasLiveSnapshot {
+            counts.questions += host.snapshot?.modelRequests.count ?? 0
+            counts.approvals += inbox.secrets.pending.count
+        }
         return counts
     }
 

@@ -92,3 +92,29 @@ fn stop_overtakes_pending_guidance_and_only_exact_live_turn_has_a_steering_route
     ));
     assert!(events.try_recv().is_err());
 }
+
+// Exercise the real one-use reply permits without starting a provider process.
+impl Execution {
+    pub(crate) fn pending_tool_fixture(
+        target: &Target,
+        calls: &[&str],
+    ) -> (Self, impl Fn() -> Option<Control> + use<>) {
+        let (sender, replies) = mpsc::sync_channel(8);
+        let mut permits = HashSet::from([Permit::Interrupt, Permit::Shutdown]);
+        permits.extend(calls.iter().map(|call| Permit::Tool((*call).into())));
+        let route = Arc::new(Mutex::new(Route {
+            interrupt: None,
+            steers: None,
+            can_interrupt_and_follow_up: false,
+            follow_up_images: false,
+            suggestion_cancelled: false,
+            awaiting_suggestion: false,
+            permits,
+            target: target.clone(),
+            bytes: 0,
+        }));
+        (Self { route, sender }, move || {
+            replies.try_recv().ok().map(|reply| reply.command)
+        })
+    }
+}

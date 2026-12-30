@@ -12,6 +12,7 @@ enum SetupSection: String, CaseIterable, Identifiable, Sendable {
     case library = "Tool library"
     case skills = "Skills"
     case mcp = "MCPs & integrations"
+    case secrets = "Secrets"
     case usage = "Usage"
     case preferences = "Preferences"
     case tools = "Updates & recovery"
@@ -29,10 +30,13 @@ enum SetupSection: String, CaseIterable, Identifiable, Sendable {
     static let groups: [(name: String, pages: [Self])] = [
         (String(localized: "General"), [.chat, .appearance, .instructions, .widgets]),
         (String(localized: "Workspace"), [.projects, .github]),
-        (String(localized: "Agents & tools"), [.models, .library, .skills, .mcp, .usage]),
+        (String(localized: "Agents & tools"), [.models, .library, .skills, .mcp, .secrets, .usage]),
         (String(localized: "System"), [.preferences, .tools])
     ]
     static let navigation = groups.flatMap(\.pages)
+
+    // Keep credential management local to a person's Settings navigation.
+    static let handoffSections = allCases.filter { $0 != .secrets }
 
     var destination: Self {
         switch self {
@@ -59,7 +63,7 @@ enum SetupSection: String, CaseIterable, Identifiable, Sendable {
         case .instructions: "settings-instructions"
         case .appearance: "settings-messages-square"
         case .projects: "settings-folders"
-        case .usage, .skills, .chat, .graph, .widgets, .github, .tasks: "settings-" + rawValue.lowercased()
+        case .usage, .skills, .chat, .graph, .widgets, .github, .tasks, .secrets: "settings-" + rawValue.lowercased()
         case .library: "settings-library"
         case .preferences: "settings-user-preferences"
         default: "settings-" + icon
@@ -94,6 +98,7 @@ enum SetupSection: String, CaseIterable, Identifiable, Sendable {
         case .library: "settings-library"
         case .skills: "settings-skills"
         case .mcp: "settings-mcp"
+        case .secrets: "credentials"
         case .usage: "settings-usage"
         case .preferences: "sliders-horizontal"
         case .tools: "rotate-cw"
@@ -180,7 +185,7 @@ struct SettingsRegistry {
     init(demo: Bool, hidden: Set<String> = [], controls: [SettingsEntry] = controls,
          options: [ModelControl] = [], efforts: [String] = [], widgets: [WidgetExtensionItem] = []) {
         let pages = SetupSection.navigation.map { SettingsEntry($0, $0.identifier, $0.label) }
-        let workspacePages: Set<SetupSection> = [.instructions, .models, .skills, .library, .mcp, .usage]
+        let workspacePages: Set<SetupSection> = [.instructions, .models, .skills, .library, .mcp, .secrets, .usage]
         let visible = controls.filter {
             let privatePage = workspacePages.contains($0.section) && $0.id != "library.info"
             return !hidden.contains($0.id) && (!demo || (!$0.workspaceOnly && !privatePage))
@@ -231,7 +236,7 @@ struct SettingsRegistry {
 
     /// Provider protocols also carry opaque identifiers. Limit this index to
     /// short display words. Reject credentials, paths, addresses and payloads.
-    private static func publicLabel(_ text: String) -> Bool {
+    static func publicLabel(_ text: String) -> Bool {
         guard !text.isEmpty, text.utf8.count <= 96,
               text.allSatisfy({ $0.isLetter || $0.isNumber || " -_+()".contains($0) }) else { return false }
         let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }
@@ -331,6 +336,9 @@ struct SettingsRegistry {
             .init(.mcp, "mcp.add", "Add server", "", "create custom local mcp"),
             .init(.mcp, "mcp.refresh", "Refresh integrations", "", "scan servers"),
             .init(.mcp, "mcp.results", "Configuration", "", "preview origin server details edit remove connection"),
+            .init(.secrets, "secrets.add", "Add secret", "", "save keychain API key token"),
+            .init(.secrets, "secrets.list", "Saved secrets", "",
+                  "credentials replace rotate delete connect disconnect access revoke agent permissions always ask always allow"),
             .init(.usage, "usage.clearImport", "Clear import", "", "remove Cursor CSV"),
             .init(.usage, "usage.import", "Import Cursor usage CSV", "", "history"),
             .init(.usage, "usage.refresh", "Refresh local usage", "", "history activity tokens"),

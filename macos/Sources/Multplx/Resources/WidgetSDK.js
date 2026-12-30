@@ -106,15 +106,21 @@
         return typeof name === "string" && /^public\.[a-z][a-z0-9-]{0,31}$/.test(name);
     }
 
-    function source(name) {
+    function validSource(name) {
+        if (typeof name !== "string") return false;
+        if (name.startsWith("public.")) return isPublic(name);
+        if (name.startsWith("private.")) return /^private\.[a-z][a-z0-9-]{0,31}$/.test(name);
         // The host checks the exact declared source. An older widget may still
         // name a retired projection, for which the host returns an unavailable snapshot.
-        if (typeof name !== "string" || !(name.startsWith("public.") ? isPublic(name)
-            : /^[a-z][a-z0-9-]{0,31}\.[a-z][a-zA-Z0-9-]{0,31}$/.test(name)))
-            throw new Error("Unknown data source");
+        return /^[a-z][a-z0-9-]{0,31}\.[a-z][a-zA-Z0-9-]{0,31}$/.test(name);
+    }
+
+    function source(name) {
+        if (!validSource(name)) throw new Error("Unknown data source");
         if (!started || suspended || destroyed) throw new Error("Widget is inactive");
         if (context.preview) throw new Error("Data unavailable in preview");
-        if (!feeds.has(name) && feeds.size >= 7) throw new Error("Too many data sources");
+        // Two built-ins and at most three sources of each kind.
+        if (!feeds.has(name) && feeds.size >= 8) throw new Error("Too many data sources");
         if (!feeds.has(name)) feeds.set(name, {
             name, watchers: new Set(), readers: new Set(), epoch: 0, running: false
         });
@@ -136,20 +142,29 @@
         if (feeds.get(feed.name) === feed) feeds.delete(feed.name);
     }
 
-    // A new caller may arrive during a long refresh delay. Recheck access in the host
-    // and let its broker supply the current snapshot without forcing an upstream fetch.
+    // Only the public broker can recheck access and return a cached snapshot.
     function join(feed) {
-        if (feed.waiting) {
+        if (feed.canRecheck) {
             clearTimeout(feed.timer);
             feed.running = false;
         }
         void refresh(feed);
     }
 
+    function schedule(feed, delay) {
+        feed.timer = setTimeout(() => {
+            feed.running = false;
+            void refresh(feed);
+        }, delay);
+    }
+
     async function refresh(feed) {
         if (!ready || feed.running || suspended || destroyed) return;
         feed.running = true;
-        feed.waiting = false;
+        feed.canRecheck = false;
+        // Suspension cancels the timer. Keep only its deadline across resume.
+        const remaining = (feed.privateUntil ?? 0) - performance.now();
+        if (remaining > 0) return schedule(feed, Math.ceil(remaining));
         const epoch = feed.epoch;
         let data;
         try {
@@ -177,17 +192,19 @@
         }
         if (!feed.readers.size && !feed.watchers.size) return release(feed);
         if (epoch !== feed.epoch) return;
-        feed.waiting = "version" in data;
-        if (feed.waiting && (feed.readers.size || [...feed.watchers].some(watcher => !watcher.key))) {
+        const delay = Math.min(2147483647, Math.max(250, data.retry_after_ms));
+        // An early private request would be denied by the mount's cooldown.
+        // Join the scheduled delivery, including from a callback. Each reader
+        // still has its own deadline independent of the subscription.
+        if (feed.name.startsWith("private.")) feed.privateUntil = performance.now() + delay;
+        else feed.canRecheck = "version" in data;
+        if (feed.canRecheck && (feed.readers.size || [...feed.watchers].some(watcher => !watcher.key))) {
             // New reads and subscribers registered inside a callback join the next delivery.
             feed.running = false;
             void refresh(feed);
             return;
         }
-        feed.timer = setTimeout(() => {
-            feed.running = false;
-            void refresh(feed);
-        }, Math.min(2147483647, Math.max(250, data.retry_after_ms)));
+        schedule(feed, delay);
     }
 
     async function read(name, ...extra) {

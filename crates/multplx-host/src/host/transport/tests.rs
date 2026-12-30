@@ -181,7 +181,9 @@ fn read_bounds_distinguish_eof_from_a_damaged_frame() {
     let read = |bytes: &[u8]| {
         let (tx, rx) = mpsc::sync_channel(2);
         read_requests(bytes, tx);
-        rx.into_iter().collect::<Vec<_>>()
+        rx.into_iter()
+            .map(|frame| frame.map(|line| line.0.to_vec()))
+            .collect::<Vec<_>>()
     };
     assert_eq!(read(b"hello\n"), vec![Ok(b"hello".to_vec())]);
     assert_eq!(read(b"half"), vec![Err(HostFailure::Framing)]);
@@ -215,4 +217,20 @@ fn only_fixed_failure_categories_cross_the_process_boundary() {
         assert_eq!(kind.seconds(), seconds);
         assert!(!kind.to_string().is_empty());
     }
+}
+
+#[test]
+fn private_input_failure_only_recovers_the_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(&dir.path().join("workspace")).unwrap();
+    let target = host.store.state().chats[MAIN].agent.target.clone();
+    let sample = "z".repeat(33);
+    let input = json!({"v":VERSION,"id":"fixture","op":"settings","target":target,
+        "action":{"kind":"widgets","request":{"action":"private_read","bearer":sample}}});
+    let Some(reply) = process(&mut host, &serde_json::to_vec(&input).unwrap()) else {
+        panic!("missing error")
+    };
+    assert!(matches!(&reply,Reply::Error{id,code,..} if id=="fixture" && code=="invalid_request"));
+    let encoded = Frame::new(reply).encode().unwrap();
+    assert!(memchr::memmem::find(&encoded, sample.as_bytes()).is_none());
 }

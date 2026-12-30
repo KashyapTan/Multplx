@@ -37,7 +37,8 @@ private actor NativePeer: NativeHostTransport {
               "attempt_id":"a","generation":1,"revision":1,"execution_id":"x"},"name":"Writer","role":"worker","provider":"codex","state":"failed"},
               {"target":{"home_id":"bob","owner_id":"new","epoch":2,"conversation_id":"B","task_id":"writer",
               "attempt_id":"b","generation":1,"revision":1,"execution_id":"y","turn_id":"active"},"name":"Writer","role":"worker","provider":"codex","state":"busy"}],
-            "providers":[{"id":"codex","state":"connecting","login_url":"https://example.invalid/ephemeral","connect_id":"secret"}]}}
+            "providers":[{"id":"codex","state":"connecting","login_url":"https://example.invalid/ephemeral",
+              "connect_id":"live-connection-marker"}]}}
             """#
             return Data(frame.utf8)
         }
@@ -69,9 +70,15 @@ struct NativeHostTests {
         #expect(snapshot.agents.count == 3)
         #expect(snapshot.projects.isEmpty)
         #expect(snapshot.agents[2].messages.isEmpty)
-        let retained = try JSONEncoder().encode(snapshot)
-        #expect(!String(decoding: retained, as: UTF8.self).contains("ephemeral"))
-        #expect(!String(decoding: retained, as: UTF8.self).contains("secret"))
+        let provider = try #require(snapshot.providers.first)
+        #expect(provider.loginURL == "https://example.invalid/ephemeral")
+        #expect(provider.connectID == "live-connection-marker")
+        // Match the live values independently of schema keys such as secret_requests.
+        let retained = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        #expect(!retained.contains("ephemeral"))
+        #expect(!retained.contains("live-connection-marker"))
+        #expect(!retained.contains(#""login_url""#))
+        #expect(!retained.contains(#""connect_id""#))
         var ambiguous = snapshot
         ambiguous.agents.append(snapshot.agents[1])
         #expect(throws: NativeHostError.invalidFrame) { try ambiguous.validate() }

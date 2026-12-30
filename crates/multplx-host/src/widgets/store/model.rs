@@ -55,8 +55,9 @@ impl Source {
     }
 }
 
-// A stored release can still declare a retired name. Preserve that name
-// for editing, but never authorize it or admit it in a new manifest.
+// These names cannot have a stored, generic grant. A private read requires
+// a separate native grant even when the new manifest declares a projection.
+// A retired name alone never gains authority when a feature is introduced.
 pub(crate) fn unsupported_source(name: &str) -> bool {
     !PERMISSIONS.contains(&name) && !name.starts_with("public.")
 }
@@ -95,6 +96,20 @@ fn permissions<'de, D: serde::Deserializer<'de>>(
     Vec::<String>::deserialize(d).map(with_storage)
 }
 
+pub(crate) fn private_name(name: &str) -> bool {
+    name.strip_prefix("private.")
+        .is_some_and(|slug| valid_slug(slug, 32))
+}
+
+// A declaration describes a projection only. The native vault owns the
+// endpoint, credential and grant. None belongs in a widget release.
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PrivateSource {
+    name: String,
+    fields: Vec<String>,
+}
+
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
@@ -107,11 +122,30 @@ pub(super) struct Manifest {
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sources: Vec<Source>,
+    #[serde(
+        rename = "privateSources",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    private_sources: Vec<PrivateSource>,
+}
+
+pub(super) enum Origin {
+    Proposed,
+    Installed,
 }
 
 impl Manifest {
-    fn valid(&self) -> bool {
-        if self.sources.len() > 3 {
+    pub(super) fn declares_private(&self, name: &str, fields: &[String]) -> bool {
+        includes(&self.permissions, name)
+            && self
+                .private_sources
+                .iter()
+                .any(|s| s.name == name && s.fields == fields)
+    }
+
+    fn valid(&self, origin: Origin) -> bool {
+        if self.sources.len() > 3 || self.private_sources.len() > 3 || self.permissions.len() > 16 {
             return false;
         }
         let mut allowed = PERMISSIONS.to_vec();
@@ -124,14 +158,24 @@ impl Manifest {
             }
             allowed.push(&source.name);
         }
-        // Only checksummed, already installed code may include unknown
-        // names. Public sources still need an exact, validated declaration.
-        if self.permissions.len() > 16 {
-            return false;
+        for source in &self.private_sources {
+            if allowed.contains(&source.name.as_str())
+                || !private_name(&source.name)
+                || !crate::widgets::private_feed::valid_fields(&source.fields)
+                || !includes(&self.permissions, &source.name)
+            {
+                return false;
+            }
+            allowed.push(&source.name);
         }
-        for name in &self.permissions {
-            if unsupported_source(name) && text(name, 64) {
-                allowed.push(name);
+        // An installed release may name an obsolete source. Preserve the
+        // name for editing without granting data access. New releases must
+        // declare every private source and its complete projection.
+        if matches!(origin, Origin::Installed) {
+            for name in &self.permissions {
+                if unsupported_source(name) && text(name, 64) && !allowed.contains(&name.as_str()) {
+                    allowed.push(name);
+                }
             }
         }
         valid_slug(&self.id, 48)
@@ -158,6 +202,22 @@ pub(super) struct Stage {
 pub(super) struct Release {
     pub version: u64,
     pub manifest: Manifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_digest: Option<String>,
+}
+
+impl Release {
+    // Attach the validated immutable code checksum only to catalog metadata.
+    // Old releases and manifests without private reads keep their exact shape.
+    pub(super) fn with_digest(mut self, checksum: String) -> Result<Self> {
+        if self.release_digest.is_some() {
+            return Err(UNAVAILABLE.into());
+        }
+        if !self.manifest.private_sources.is_empty() {
+            self.release_digest = Some(checksum);
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -169,14 +229,14 @@ pub(super) struct Code {
 }
 
 impl Code {
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self, origin: Origin) -> Result<()> {
         fn bounded(field: &str) -> bool {
             field.len() <= 192 * 1024
                 && !field.trim().is_empty()
                 && !field.contains('\0')
                 && serde_json::to_vec(field).is_ok_and(|bytes| bytes.len() <= 384 * 1024)
         }
-        if !self.release.manifest.valid()
+        if !self.release.manifest.valid(origin)
             || !bounded(&self.html)
             || !self.source.as_deref().is_none_or(bounded)
         {
@@ -403,6 +463,11 @@ impl Entry {
         }
         if agent {
             v.as_object_mut().ok_or(UNAVAILABLE)?.remove("project_id");
+            for key in ["active", "candidate"] {
+                if let Some(metadata) = v.get_mut(key).and_then(Value::as_object_mut) {
+                    metadata.remove("release_digest");
+                }
+            }
             v["provisional"] = Value::Bool(self.starting());
         }
         Ok(v)

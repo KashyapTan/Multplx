@@ -3,4 +3,5 @@
 
 pub(crate) mod author;
 pub(crate) mod broker;
+pub(crate) mod private_feed;
 pub(crate) mod store;

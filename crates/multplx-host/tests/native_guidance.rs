@@ -175,6 +175,9 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             "retained_image",
             "Never guess when a match is ambiguous",
             "never retry through another route",
+            "Never retry or reroute.\nStop if declined.",
+            "If failed, unavailable or unconfirmed, it may have run.",
+            "Ask the user to check the recipient first.",
         ] {
             assert!(startup.contains(phrase), "{role}: {phrase}");
         }
@@ -189,6 +192,7 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
             ("inspect", "read_chat_reference"),
             ("inspect", "list_peers"),
             ("invoke", "send_peer"),
+            ("invoke", "use_secret"),
             ("inspect", "peer_status"),
         ] {
             assert!(application["description"].as_str().unwrap().contains(op));

@@ -61,6 +61,9 @@ struct RuntimeSetup: View {
                 : projects.directory.sections.contains { $0.group != nil }
         )
         var hidden = available.hidden
+        if workspace.secretSettingsScope == nil {
+            hidden.formUnion(["secrets.add", "secrets.list"])
+        }
         if usage == nil {
             hidden.formUnion(["usage.period", "usage.tokens", "usage.limits", "usage.refresh", "usage.import"])
         }
@@ -224,6 +227,7 @@ struct RuntimeSetup: View {
         case .usage: UsageSettings(workspace: workspace).id(workspace.home)
         case .library: LibrarySettings(workspace: workspace, navigate: select).id(workspace.home)
         case .mcp: MCPSettings(workspace: workspace, navigate: select).id(workspace.home)
+        case .secrets: SecretsSettings(workspace: workspace)
         case .skills: SkillsSettings(workspace: workspace).id(workspace.home)
         case .preferences:
             UserPreferencesSettings(workspace: workspace, restoreStatusItem: restoreStatusItem,

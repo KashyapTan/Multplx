@@ -363,7 +363,7 @@ struct ApplicationPreferencesTests {
 }
 
 extension ApplicationPreferencesTests {
-    @Test func everySettingsSectionSupportsHandoffAndControlsUseTypedKeys() throws {
+    @Test func settingsHandoffsMatchHostAndControlsUseTypedKeys() throws {
         let mac = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let host = mac.deletingLastPathComponent().appending(path: "crates/multplx-host/src/host/application/operations.rs")
@@ -373,8 +373,9 @@ extension ApplicationPreferencesTests {
         let sections = Set(sectionArray.split(separator: "\"").enumerated().compactMap {
             $0.offset.isMultiple(of: 2) ? nil : String($0.element)
         })
-        #expect(sections == Set(SetupSection.allCases.map { String(describing: $0) }))
-        for section in SetupSection.allCases {
+        #expect(Set(SetupSection.allCases).subtracting(SetupSection.handoffSections) == [.secrets])
+        #expect(sections == Set(SetupSection.handoffSections.map { String(describing: $0) }))
+        for section in SetupSection.handoffSections {
             let proposal = ApplicationState.Proposal(id: "id", actor: "main", operation: "open_settings", summary: nil,
                                                      arguments: ["section": .string(String(describing: section))])
             #expect(ApplicationHandoff(proposal, github: nil) == .section(section))
@@ -401,6 +402,7 @@ extension ApplicationPreferencesTests {
         }
         #expect(handoff("open_tool", ["tool": .string("preferences")]) == .unavailable)
         #expect(handoff("open_settings", ["section": .string("unknown")]) == .unavailable)
+        #expect(handoff("open_settings", ["section": .string("secrets")]) == .unavailable)
         #expect(handoff("set_background", ["enabled": .string("true")]) == .unavailable)
         #expect(handoff("set_background", ["enabled": .boolean(true)]) == .background(true))
         #expect(handoff("recenter_graph") == .recenter)

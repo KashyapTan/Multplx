@@ -5,7 +5,7 @@ import Testing
 @MainActor @Suite(.serialized)
 struct SettingsTypographyTests {
     // The minimum sidebar and the desktop capture that exposed the clipped
-    // selection. All 13 rows fit with the private font and a reserved track.
+    // selection. All rows fit with the private font and a reserved track.
     @Test(arguments: [CGSize(width: 850, height: 672), CGSize(width: 1207, height: 771)])
     func sidebarFitsTheWholeNavigationAtCommonHeights(viewport: CGSize) async throws {
         let width = SettingsLayout.sidebarWidth(for: viewport.width)

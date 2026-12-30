@@ -40,9 +40,11 @@ mod peers;
 mod performance;
 mod personal;
 mod preferences;
+mod private_https;
 mod provider;
 mod recovery;
 mod references;
+mod secret_use;
 mod servers;
 mod session_pulls;
 mod sessions;
@@ -578,6 +580,7 @@ struct Host {
     // Drop owned MCP children before releasing the workspace writer lease.
     local_servers: Option<crate::library::mcp::LocalServers>,
     widgets: widgets::Runtime,
+    secrets: secret_use::Reviews,
     store: Store<State>,
     connected: bool,
     quitting: bool,
@@ -684,6 +687,7 @@ impl Host {
             last_failure: BTreeMap::new(),
             local_servers: None,
             widgets: widgets::Runtime::new(&home),
+            secrets: Default::default(),
             runtime,
             registry,
             home,
@@ -816,6 +820,11 @@ impl Host {
             application_revision: Some(state.application.revision),
             native_revision: Some(state.native.revision()),
             widget_revision: include_history.then_some(self.widgets.revision),
+            secret_requests: if include_history && session == state.selected_session() {
+                self.secret_reviews()
+            } else {
+                Vec::new()
+            },
             widget_error: self
                 .widgets
                 .error
@@ -955,6 +964,7 @@ impl Host {
         if previous != self.store.cursor() {
             self.prune_suggestions();
             self.widgets.reconcile(self.store.state());
+            self.reconcile_secrets()?;
         }
         result
     }
@@ -997,12 +1007,14 @@ impl Host {
                 || (!child_action && req.command.target() != original.command.target())
                 || matches!(
                     &req.command,
-                    Command::Settings {
-                        action: SettingsAction::Application { .. }
-                            | SettingsAction::TrustWorkspace { .. }
-                            | SettingsAction::Widgets { .. },
-                        ..
-                    }
+                    Command::PrivateHttpsExecute { .. }
+                        | Command::Settings {
+                            action: SettingsAction::SecretUse { .. }
+                                | SettingsAction::Application { .. }
+                                | SettingsAction::TrustWorkspace { .. }
+                                | SettingsAction::Widgets { .. },
+                            ..
+                        }
                 )
             {
                 return Err(Fault(
@@ -1015,6 +1027,9 @@ impl Host {
         // Cleanup only drops ephemeral access. It must work even when
         // persistent storage becomes unavailable after a viewer attached.
         if self.connected && self.widgets.cleanup(&req.command) {
+            if let Command::ReleaseWidgetViewer { viewer } = &req.command {
+                self.release_secret_viewer(viewer.as_deref())?;
+            }
             return Ok(Reply::Settings {
                 id: req.id.clone(),
                 value: serde_json::Value::Null,
@@ -1049,7 +1064,16 @@ impl Host {
             });
         };
         let key = format!("app:{id}");
-        if let Some(prior) = self.store.lookup(&key, original)? {
+        // Private authorizations and their effects have no durable receipt.
+        let private = matches!(
+            req.command,
+            Command::PrivateHttpsExecute { .. }
+                | Command::Settings {
+                    action: SettingsAction::SecretUse { .. },
+                    ..
+                }
+        );
+        if !private && let Some(prior) = self.store.lookup(&key, original)? {
             return self.recover_receipt(req, prior);
         }
         self.store.state().check(target)?;
@@ -1066,6 +1090,25 @@ impl Host {
                 "stale_target",
                 "Return to this session before continuing.".into(),
             ));
+        }
+        if private {
+            if !target.is_main() || approved.is_some() {
+                return Err(Fault(
+                    "invalid_request",
+                    "Use the main conversation.".into(),
+                ));
+            }
+            req.validate()?;
+            return match &req.command {
+                Command::Settings {
+                    action: SettingsAction::SecretUse { request, viewer },
+                    ..
+                } => self.review_secret(id, target, request, viewer.as_deref()),
+                Command::PrivateHttpsExecute {
+                    request, viewer, ..
+                } => self.execute_private_https(req, target, request, viewer.as_deref()),
+                _ => unreachable!(),
+            };
         }
         if let Command::Settings {
             action: SettingsAction::Widgets { request, viewer },

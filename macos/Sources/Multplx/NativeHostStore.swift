@@ -72,7 +72,8 @@ import HostBridge
     private var revalidating = false { didSet { traceReadiness() } }
     private let cache: NativeHostCache?
     var connectionGeneration: UUID { generation }
-    var widgetActivation: UUID { wake }
+    var wakeGeneration: UUID { wake }
+    var widgetActivation: UUID { wakeGeneration }
     @ObservationIgnored private(set) var hasWidgetMounts = false
     @ObservationIgnored private var generation = UUID() {
         didSet { chatImages = ChatImageLoader() }
@@ -321,6 +322,8 @@ import HostBridge
         await refresh()
     }
 
+    // Both capabilities are released by the same viewer-scoped wake and Quit operation.
+    func noteSecretClaim() { hasWidgetMounts = true }
     func noteWidgetMount() { hasWidgetMounts = true }
 
     /// Release only a token owned by this viewer. A pending projection or
@@ -672,7 +675,7 @@ import HostBridge
             }
             throw NativeHostError(code: code, message: message, retryable: frame.retryable ?? false)
         }
-        let settingsRead = ["settings", "update"].contains(operation) && frame.type == "settings"
+        let settingsRead = ["settings", "update", "private_https_execute"].contains(operation) && frame.type == "settings"
         let expectedType = readType ?? "receipt"
         let decoded: Reply?
         if decodeInBackground && (settingsRead || reading) {

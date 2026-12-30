@@ -22,10 +22,13 @@ const RECOVERY: &str =
 const PENDING_LIFETIME: Duration = Duration::from_secs(60);
 const IDLE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
+mod private;
+
 type ResultValue = Result<Value, String>;
 
 pub(super) struct Runtime {
     mounts: BTreeMap<String, Mount>,
+    private: private::Reads,
     broker: Option<Broker>,
     store: Option<WidgetStore>,
     uploads: Uploads,
@@ -55,6 +58,7 @@ struct Mount {
     project: Option<ProjectBinding>,
     sources: BTreeMap<String, String>,
     unsupported: Vec<String>,
+    release_digest: Option<String>,
     live: Arc<AtomicBool>,
     created: Instant,
     last_used: Instant,
@@ -132,6 +136,7 @@ impl Runtime {
         };
         Self {
             mounts: BTreeMap::new(),
+            private: Default::default(),
             broker: None,
             store,
             uploads: Default::default(),
@@ -182,6 +187,7 @@ impl Runtime {
     fn retain(&mut self, keep: impl Fn(&Mount) -> bool) {
         let before = self.mounts.len();
         self.mounts.retain(|_, m| keep(m));
+        self.expire_private_reads();
         if self.mounts.len() < before
             && let Some(broker) = &mut self.broker
         {
@@ -220,8 +226,13 @@ impl Runtime {
         self.retain(|_| false);
     }
 
+    pub(super) fn expire_private_reads(&mut self) {
+        self.private.prune();
+    }
+
     fn unmount(&mut self, token: &str) {
         let removed = self.mounts.remove(token).is_some();
+        self.expire_private_reads();
         if removed && let Some(broker) = &mut self.broker {
             broker.prune();
         }
@@ -343,6 +354,23 @@ impl Runtime {
                 self.unmount(token);
                 Ok(Value::Null)
             }
+            WidgetRequest::PrivateRead(read) => {
+                let mount = self.mounts.get_mut(&read.token.0).ok_or(EXPIRED)?;
+                mount.admit()?;
+                let store = self.store.as_mut().ok_or(EXPIRED)?;
+                self.private.start(mount, store, read)
+            }
+            WidgetRequest::PrivatePoll {
+                token,
+                receipt,
+                credential_revision,
+            } => {
+                let mount = self.mounts.get_mut(&token.0).ok_or(EXPIRED)?;
+                mount.admit()?;
+                let store = self.store.as_mut().ok_or(EXPIRED)?;
+                self.private
+                    .poll(mount, store, receipt, credential_revision)
+            }
             WidgetRequest::Call {
                 token,
                 method,
@@ -404,6 +432,7 @@ impl Runtime {
         let bundle = store.read(id, version)?;
         if bundle["version"] != version
             || bundle["manifest"] != *manifest
+            || bundle["release_digest"] != release["release_digest"]
             || !bundle["html"].is_string()
         {
             return Err("Widget code unavailable.".into());
@@ -444,14 +473,16 @@ impl Runtime {
             .ok_or(INVALID)?
             .iter()
             .filter_map(Value::as_str)
-            .filter(|name| unsupported_source(name))
+            .filter(|name| {
+                unsupported_source(name)
+                    && !manifest["privateSources"]
+                        .as_array()
+                        .is_some_and(|sources| sources.iter().any(|source| source["name"] == *name))
+            })
             .map(str::to_owned)
             .collect();
-        let mut bytes = [0u8; 16];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut bytes))
-            .map_err(|_| "Could not issue widget access.")?;
-        let token = format!("{:032x}", u128::from_be_bytes(bytes));
+        let token = opaque_token()?;
+        let release_digest = bundle["release_digest"].as_str();
         let now = Instant::now();
         self.mounts.insert(
             token.clone(),
@@ -467,6 +498,7 @@ impl Runtime {
                 project,
                 sources,
                 unsupported,
+                release_digest: release_digest.map(str::to_owned),
                 surface: surface.into(),
                 window: contains(&manifest["surfaces"], "window"),
                 live: Arc::new(AtomicBool::new(true)),
@@ -476,12 +508,22 @@ impl Runtime {
                 calls: 0,
             },
         );
-        Ok(
-            json!({"token":token, "id":id, "version":version, "revision":revision,
+        let mut mounted = json!({"token":token, "id":id, "version":version, "revision":revision,
             "generation":generation, "manifest":manifest, "html":bundle["html"],
-            "preview":preview, "grants":grants}),
-        )
+            "preview":preview, "grants":grants});
+        if let Some(digest) = release_digest {
+            mounted["release_digest"] = digest.into();
+        }
+        Ok(mounted)
     }
+}
+
+fn opaque_token() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|_| "Could not issue widget access.")?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn placed(item: &Value, surface: &str) -> bool {

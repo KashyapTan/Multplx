@@ -15,11 +15,15 @@ pub use library::{LibraryChoice, LocalServer, SessionCredentials};
 pub(crate) use library::{LibraryItem, LibraryView};
 mod model_routes;
 mod native;
+mod private_https;
+mod secret_use;
+pub use private_https::PrivateHttpsExecute;
+pub use secret_use::{SecretPhase, SecretReview, SecretRoute, SecretStatus, SecretUse};
 mod widgets;
 pub use events::*;
 pub use model_routes::*;
 pub use native::*;
-pub use widgets::{WidgetMountToken, WidgetRequest};
+pub use widgets::{WidgetMountToken, WidgetPrivateRead, WidgetRequest};
 
 pub const VERSION: u32 = 1;
 /// Shared background capacity. Main conversations are admitted separately.
@@ -77,6 +81,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         viewer: Option<String>,
         token: WidgetMountToken,
+    },
+    // Accepted on the inherited app channel only. This variant must
+    // never enter a receipt, journal or serializable application action.
+    #[serde(skip_serializing)]
+    PrivateHttpsExecute {
+        target: Target,
+        request: Box<PrivateHttpsExecute>,
+        #[serde(default)]
+        viewer: Option<String>,
     },
     /// Create a new root conversation without replacing a provider thread.
     CreateWorkspaceSession {
@@ -522,6 +535,12 @@ impl std::fmt::Debug for PersonalText {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SettingsAction {
+    #[serde(skip_serializing)]
+    SecretUse {
+        request: Box<SecretUse>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer: Option<String>,
+    },
     Widgets {
         request: Box<WidgetRequest>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -840,7 +859,8 @@ impl Command {
             | Self::Snapshot
             | Self::ReleaseWidgetViewer { .. }
             | Self::ReleaseWidgetMount { .. } => None,
-            Self::CreateWorkspaceSession { target, .. }
+            Self::PrivateHttpsExecute { target, .. }
+            | Self::CreateWorkspaceSession { target, .. }
             | Self::CreateWorkerThread { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
@@ -1136,6 +1156,8 @@ pub struct Snapshot {
     pub widget_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_requests: Vec<SecretReview>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_pull_requests: Vec<SessionPullRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1708,6 +1730,17 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::PrivateHttpsExecute {
+                target,
+                request,
+                viewer,
+            } => {
+                if !target.is_main() {
+                    return Err("Use the main conversation.".into());
+                }
+                widgets::validate_viewer(viewer.as_deref())?;
+                request.validate()?;
+            }
             Command::ReleaseWidgetViewer { viewer }
             | Command::ReleaseWidgetMount { viewer, .. } => {
                 widgets::validate_viewer(viewer.as_deref())?
@@ -2191,6 +2224,10 @@ impl Request {
                     return Err("settings require the main conversation".into());
                 }
                 match action {
+                    SettingsAction::SecretUse { request, viewer } => {
+                        widgets::validate_viewer(viewer.as_deref())?;
+                        request.validate()?;
+                    }
                     SettingsAction::Widgets { request, viewer } => {
                         widgets::validate_viewer(viewer.as_deref())?;
                         request.validate()?;

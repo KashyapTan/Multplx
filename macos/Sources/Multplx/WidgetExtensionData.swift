@@ -5,10 +5,11 @@ import Observation
 /// source while this release is active in the selected workspace session.
 @MainActor @Observable final class WidgetExtensionData {
     private enum Issue: Int {
-        case project, unavailable, stale
+        case privateData, project, unavailable, stale
 
         var label: String {
             switch self {
+            case .privateData: "No data. Check Secrets"
             case .project: "Choose a project"
             case .unavailable: "No data available"
             case .stale: "Showing older data"
@@ -17,6 +18,7 @@ import Observation
 
         var explanation: String {
             switch self {
+            case .privateData: "A private data source is unavailable. Its access is managed in Settings → Secrets."
             case .project: "The widget needs a project for its Git data."
             case .unavailable: "A data source is unavailable."
             case .stale: "The widget is showing older data."
@@ -28,10 +30,15 @@ import Observation
         let id: String
         let version, generation: UInt64
         let name: String
+        let privateDigest: String?
 
         func matches(_ item: WidgetExtensionItem) -> Bool {
-            item.id == id && item.enabled && item.version == version && item.generation == generation &&
-                item.grants.contains(name) && item.active?.manifest.permissions.contains(name) == true
+            guard item.id == id, item.enabled, item.version == version, item.generation == generation,
+                  item.active?.manifest.permissions.contains(name) == true else { return false }
+            if let privateDigest {
+                return item.privateReadOptions.contains { $0.source.name == name && $0.source.digest == privateDigest }
+            }
+            return item.grants.contains(name)
         }
     }
 
@@ -51,10 +58,12 @@ import Observation
     func begin(_ args: String, for item: WidgetExtensionItem) -> Read? {
         guard let release = item.active,
               let fields = try? JSONDecoder().decode([String: String].self, from: Data(args.utf8)),
-              fields.count == 1, let name = fields["name"],
-              ["git.changes", "workspace.summary"].contains(name) ||
+              fields.count == 1, let name = fields["name"] else { return nil }
+        let digest = item.privateReadOptions.first { $0.source.name == name }?.source.digest
+        guard digest != nil || ["git.changes", "workspace.summary"].contains(name) ||
                 release.manifest.sources?.contains(where: { $0.name == name }) == true else { return nil }
-        let source = Source(id: item.id, version: release.version, generation: item.generation, name: name)
+        let source = Source(id: item.id, version: release.version, generation: item.generation,
+                            name: name, privateDigest: digest)
         guard source.matches(item) else { return nil }
         let read = Read(source: source)
         latest[source] = read.id
@@ -92,6 +101,7 @@ import Observation
         case .pending: return
         case .current: issue = nil
         case .stale: issue = .stale
+        case .missing where source.privateDigest != nil: issue = .privateData
         case .missing("project") where source.name == "git.changes": issue = .project
         default: issue = .unavailable
         }
@@ -104,6 +114,7 @@ import Observation
         // Keep them editable and diagnosable even if no data request runs.
         let available = Set(["storage", "workspace.summary", "git.changes", "agent.draft",
                              "notifications.propose", "window.open"] + (manifest.sources?.map(\.name) ?? []))
+            .union(item.privateReadOptions.map { $0.source.name })
         if !manifest.permissions.allSatisfy(available.contains) { return .unavailable }
         return issues.compactMap { source, issue in source.matches(item) ? issue : nil }
             .min { $0.rawValue < $1.rawValue }

@@ -230,7 +230,8 @@ impl Host {
     }
 
     pub(super) fn bridge_pending(&self, target: &Target) -> bool {
-        self.has_library_io(Some(target))
+        self.secrets.waiting(target)
+            || self.has_library_io(Some(target))
             || self.bridge.reviews.values().any(|r| r.target == *target)
     }
 

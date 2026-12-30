@@ -118,7 +118,6 @@ struct ChatMessageActions: View {
         @State private var draft: String
         @State private var submitted = false
         @State private var error: String?
-        @FocusState private var editing: Bool
 
         init(request: Presentation, close: @escaping () -> Void) {
             self.request = request
@@ -143,16 +142,9 @@ struct ChatMessageActions: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if request.action == .edit {
-                    TextEditor(text: $draft).astraScrollbars()
-                        .font(.astra(size: textSize))
-                        .padding(5)
-                        .scrollContentBackground(.hidden)
-                        .astraCard()
-                        .frame(height: 125)
-                        .focused($editing)
+                    ComposerReplyInput(text: $draft, placeholder: "Edited message", identifier: "chat-message-edit-draft",
+                                       textSize: textSize, height: 125, focusOnAppear: true)
                         .disabled(submitted)
-                        .accessibilityLabel("Edited message")
-                        .accessibilityIdentifier("chat-message-edit-draft")
                 } else if !request.message.text.isEmpty {
                     ViewThatFits(in: .vertical) {
                         retryText.fixedSize(horizontal: false, vertical: true)
@@ -191,7 +183,6 @@ struct ChatMessageActions: View {
             .padding(20)
             .frame(width: 450)
             .astraPanel()
-            .onAppear { editing = request.action == .edit }
         }
 
         private var retryText: some View {

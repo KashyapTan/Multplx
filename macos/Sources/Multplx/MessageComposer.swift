@@ -66,6 +66,8 @@ struct ComposerBackdrop: View {
     var text = "" { didSet { changed?() } }
     var attachments: [ChatAttachment] = [] { didSet { changed?() } }
     var chatReferences: [ChatReference] = [] { didSet { changed?() } }
+    var secretReferences: [ComposerSecretReference] = [] { didSet { changed?() } }
+    var submissionText: String { ComposerSecretReference.message(text, references: secretReferences) }
     var deliveryID: String? { didSet { changed?() } }
     var missingAttachment = false { didSet { changed?() } }
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
@@ -76,7 +78,8 @@ struct ComposerBackdrop: View {
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
-    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || !chatReferences.isEmpty }
+    var hasReferences: Bool { !chatReferences.isEmpty || !secretReferences.isEmpty }
+    var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || hasReferences }
     @ObservationIgnored var changed: (() -> Void)?
     @ObservationIgnored var archiveVersion: UUID? = UUID()
     // A saved draft releases staged files only after its archive transaction.
@@ -88,11 +91,12 @@ struct ComposerBackdrop: View {
         }
         attachments.removeAll()
         chatReferences.removeAll()
+        if !secretReferences.isEmpty { secretReferences.removeAll() }
     }
 }
 
 @MainActor private final class ComposerEditor {
-    weak var view: NSTextView?
+    weak var view: ComposerPasteEditor?
 
     func clear() {
         guard let view else { return }
@@ -138,6 +142,7 @@ struct MessageComposer: View {
     var onQueue: ((String, [ChatAttachment]) throws -> Void)? = nil
     var onCheckDelivery: (() -> Void)? = nil
     var onDraftStateChanged: (Bool) -> Void = { _ in }
+    var secretVault: () -> WidgetSecretVault = { .shared }
     let onSend: (String, [ChatAttachment]) async throws -> Void
 
     @Environment(\.chatTextSize) private var chatTextSize
@@ -170,17 +175,19 @@ struct MessageComposer: View {
     // Return can still reach the text view while a popover owns the selection.
     @State private var modelEditor: AgentSettings?
     @State private var widgetPresented = false
+    @State private var reviewing: PrivatePaste?
     @Environment(Workspace.self) private var workspace: Workspace?
     private var ready: Bool {
-        !widgetPresented && modelEditor == nil && tools.chatFilter == nil && !busy && !content.changingSettings && !content.unconfirmed
-            && (!trimmedText.isEmpty || (!attachments.isEmpty && !containsSkill))
-            && canSend(trimmedText, attachments)
+        reviewing == nil && !widgetPresented && modelEditor == nil && tools.chatFilter == nil && !busy
+            && !content.changingSettings && !content.unconfirmed
+            && (!trimmedText.isEmpty || ((!attachments.isEmpty || !content.secretReferences.isEmpty) && !containsSkill))
+            && canSend(content.submissionText, attachments)
     }
     @Environment(\.sideChatPresented) private var sideChatPresented
     @State private var focused = false
     // When both editors are mounted, only the focused editor may submit
     // or interrupt its own conversation from a keyboard shortcut.
-    private var acceptsShortcut: Bool { !widgetPresented && (focused || (!sideChatPresented && sideChat == nil)) }
+    private var acceptsShortcut: Bool { reviewing == nil && !widgetPresented && (focused || (!sideChatPresented && sideChat == nil)) }
     @State private var tools = ComposerTools()
     @State private var referenceSelection: NSRange?
     @Environment(\.presentsChatReferences) private var presentsChatReferences
@@ -229,9 +236,9 @@ struct MessageComposer: View {
             if recipient?.provider == "claude" {
                 claudeNotice
             }
-            if !attachments.isEmpty || !content.chatReferences.isEmpty {
+            if !attachments.isEmpty || content.hasReferences {
                 AttachmentRow(attachments: attachments, onRemove: remove, chats: content.chatReferences,
-                              onRemoveChat: removeChat)
+                              onRemoveChat: removeChat, secrets: content.secretReferences, onRemoveSecret: removeSecret)
                     .disabled(busy || content.unconfirmed)
                     .padding(.horizontal, 6)
                     // The 18pt bezel already has 3pt of clearance inside the
@@ -244,6 +251,7 @@ struct MessageComposer: View {
                 editor.padding(.horizontal, 14)
                 HStack(spacing: footerSpacing) {
                     if let sideChat {
+                        secretButton
                         SideChatSettings(agent: sideChat)
                     } else if let recipient {
                         HStack(spacing: ComposerMetrics.iconSpacing) {
@@ -254,6 +262,7 @@ struct MessageComposer: View {
                                               arrowEdge: .bottom) {
                                     ComposerToolBrowser(tools: tools, agent: recipient, draft: content, select: select)
                                 }
+                            secretButton
                         }
                         if let host {
                             ComposerSessionFooter(host: host, recipient: recipient, draft: content,
@@ -262,6 +271,7 @@ struct MessageComposer: View {
                         } else { Spacer(minLength: 0) }
                     } else {
                         attachButton
+                        secretButton
                         Spacer(minLength: 0)
                     }
                     if let workspace, retainedDraft != nil, recipient != nil || sideChat != nil {
@@ -346,6 +356,13 @@ struct MessageComposer: View {
             }
         }
         .font(.astra(.body))
+        .sheet(item: $reviewing) { request in
+            ComposerSecretReview(paste: request.paste, vault: secretVault(), scope: request.scope,
+                                isCurrent: { isCurrent(request) },
+                                attach: { attach($0, to: request) },
+                                finish: { finish(request) },
+                                cancel: { cancel(request) })
+        }
         .anchorPreference(key: ChatReferenceAnchor.self, value: .bounds) { bounds in
             popup.map { ChatReferenceAnchor.Item(bounds: bounds, menu: $0) }
         }
@@ -382,6 +399,7 @@ struct MessageComposer: View {
         })
         .onAppear { visible = true }
         .onDisappear {
+            if let reviewing { cancel(reviewing) }
             visible = false
             tools.presented = false
             tools.update(nil)
@@ -437,7 +455,8 @@ struct MessageComposer: View {
         return ComposerTextInput(text: Binding(get: { draft }, set: { editDraft($0) }), focused: $focused, control: editorControl,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
-                          onSubmit: submit, onAttachments: importAttachments, onEscape: onEscape,
+                          onSubmit: submit, onAttachments: importAttachments,
+                          onSecret: review, onPasteProblem: { content.error = $0 }, onEscape: onEscape,
                           onStop: stop?.enabled == true ? stop?.perform : nil, expands: expandsEditor,
                           currentToken: { tools.token },
                           onToken: { token in
@@ -506,6 +525,98 @@ struct MessageComposer: View {
             .foregroundStyle(AstraStyle.text)
             .disabled(busy || content.unconfirmed)
             .accessibilityIdentifier(editorID + "-attach")
+    }
+
+    private var secretButton: some View {
+        AstraIconButton("Paste Secret", icon: "shield-check", size: ComposerMetrics.iconSize,
+                        minimumTarget: ComposerMetrics.controlSize, targetWidth: ComposerMetrics.iconTargetWidth,
+                        help: "Paste Secret (⌃⌘V). Protect any copied value, including ones ordinary paste may miss.") {
+            editorControl.view?.pasteSecret(nil)
+        }
+        .foregroundStyle(AstraStyle.text)
+        .disabled(busy || content.unconfirmed || reviewing != nil || sideChat?.sideSourceUnavailable == true)
+        .accessibilityIdentifier(editorID + "-paste-secret")
+    }
+
+    private final class PrivatePaste: Identifiable {
+        let id = UUID()
+        let paste: ComposerSecretPaste
+        let range: NSRange
+        let draft: ObjectIdentifier
+        let originalText: String
+        var version: UUID?
+        let target: NativeTarget?
+        let scope: WidgetSecretScope?
+
+        init(paste: ComposerSecretPaste, range: NSRange, draft: MessageDraft,
+             target: NativeTarget?, scope: WidgetSecretScope?) {
+            self.paste = paste
+            self.range = range
+            self.draft = ObjectIdentifier(draft)
+            originalText = draft.text
+            version = draft.archiveVersion
+            self.target = target
+            self.scope = scope
+        }
+    }
+
+    private var secretScope: WidgetSecretScope? {
+        guard let workspace, !workspace.demo, let host, workspace.host === host, workspace.home == host.home,
+              !workspace.chat.workspaceSelection.switching, let agent = recipient ?? sideChat, !agent.archived,
+              host.snapshot?.chatAgents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
+        else { return nil }
+        return host.widgetSecretScope
+    }
+
+    private func review(_ paste: ComposerSecretPaste, at range: NSRange) {
+        guard isEnabled, visible, reviewing == nil, !busy, !content.unconfirmed,
+              let editor = editorControl.view, editor.isEditable, !editor.hasMarkedText(),
+              editor.string == content.text, Range(range, in: content.text) != nil else {
+            paste.discard()
+            content.error = "Private paste blocked. Finish editing and paste again."
+            return
+        }
+        tools.update(nil)
+        content.error = nil
+        reviewing = PrivatePaste(paste: paste, range: range, draft: content,
+                                 target: (recipient ?? sideChat)?.target, scope: secretScope)
+    }
+
+    private func isCurrent(_ request: PrivatePaste) -> Bool {
+        reviewing?.id == request.id && isEnabled && visible && !busy && !content.unconfirmed
+            && request.draft == ObjectIdentifier(content) && request.version == content.archiveVersion
+            && request.originalText == content.text
+            && request.target == (recipient ?? sideChat)?.target && request.scope == secretScope
+            && editorControl.view?.isEditable == true && editorControl.view?.string == content.text
+            && Range(request.range, in: content.text) != nil
+    }
+
+    private func cancel(_ request: PrivatePaste) {
+        request.paste.discard()
+        guard reviewing?.id == request.id else { return }
+        reviewing = nil
+        focusRequest += 1
+    }
+
+    private func attach(_ name: ComposerSecretReference, to request: PrivatePaste) -> Bool {
+        guard isCurrent(request) else { return false }
+        if !content.secretReferences.contains(name) { content.secretReferences.append(name) }
+        // Only our own approved change may advance the draft under this sheet.
+        request.version = content.archiveVersion
+        return true
+    }
+
+    private func finish(_ request: PrivatePaste) {
+        guard isCurrent(request), let editor = editorControl.view else { return }
+        editor.insertRemainder(of: request.paste, at: request.range)
+        cancel(request)
+    }
+
+    private func removeSecret(_ reference: ComposerSecretReference) {
+        guard !busy, !content.unconfirmed else { return }
+        content.secretReferences.removeAll { $0.id == reference.id }
+        content.error = nil
+        focusRequest += 1
     }
 
     private var sendingProgress: some View {
@@ -611,7 +722,7 @@ struct MessageComposer: View {
     private func submit() {
         guard isEnabled, ready else { return }
         tools.update(nil)
-        let text = trimmedText
+        let text = content.submissionText
         let draft = content
         let pending = draft.attachments
         if let onQueue {
@@ -945,13 +1056,15 @@ struct AttachmentRow: View {
     var onRemove: ((ChatAttachment) -> Void)? = nil
     var chats: [ChatReference] = []
     var onRemoveChat: ((ChatReference) -> Void)? = nil
+    var secrets: [ComposerSecretReference] = []
+    var onRemoveSecret: ((ComposerSecretReference) -> Void)? = nil
     var sentRow: (target: NativeTarget, id: String)?
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             chips().fixedSize(horizontal: true, vertical: false)
             if onRemove != nil {
-                DraftChipScroll(count: chats.count + attachments.count) { reveal in chips(reveal: reveal) }
+                DraftChipScroll(count: chats.count + attachments.count + secrets.count) { reveal in chips(reveal: reveal) }
                     .frame(height: DraftChipMetrics.target)
             } else {
                 ScrollView(.horizontal) {
@@ -1020,6 +1133,19 @@ struct AttachmentRow: View {
                     AttachmentChip(attachment: attachment, chip: AttachmentChipLabel(attachments, at: index),
                                    sent: sent, onRemove: onRemove)
                         .modifier(DraftChipFocus(index: chats.count + index, reveal: reveal))
+                }
+            }
+            ForEach(Array(secrets.enumerated()), id: \.element.id) { index, secret in
+                if let onRemoveSecret {
+                    DraftChip(removeLabel: "Remove secret reference \(secret.alias)", removeID: "chat-secret-remove",
+                              remove: { onRemoveSecret(secret) }) {
+                        DraftChipLabel(name: secret.alias, truncation: .head) { AstraIcon("shield-check", size: $0) }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Secret reference \(secret.alias)")
+                            .accessibilityIdentifier("chat-secret")
+                            .help("Secret name \(secret.alias). Removing this reference leaves the saved secret in Settings.")
+                    }
+                    .modifier(DraftChipFocus(index: chats.count + attachments.count + index, reveal: reveal))
                 }
             }
         }
@@ -1138,6 +1264,55 @@ private struct AttachmentChip: View {
     }
 }
 
+/// Answer, replay and handoff editors can send plain text to a provider, but
+/// cannot attach a secret. Use the same pre-edit checks and explain a refusal
+/// without adding text to a pending decision or changing its recipient.
+struct ComposerReplyInput: View {
+    @Binding var text: String
+    let placeholder: String
+    let identifier: String
+    var textSize: CGFloat = 13
+    var height: CGFloat?
+    var focusOnAppear = false
+    var lines: ClosedRange<Int> = 1...6
+    @State private var focused = false
+    @State private var control = ComposerEditor()
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ComposerTextInput(text: $text, focused: $focused, control: control, placeholder: placeholder,
+                              identifier: identifier, focusOnAppear: focusOnAppear, focusRequest: 0,
+                              height: height, textSize: textSize, onSubmit: nil, onAttachments: nil,
+                              onSecret: nil, onPasteProblem: { problem = $0 }, onEscape: nil, onStop: nil,
+                              expands: false, currentToken: { nil }, onToken: { _ in },
+                              onCompletion: { _ in false }, suggestion: nil, consume: { false }, lines: lines)
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(verbatim: placeholder)
+                            .font(.astra(size: textSize))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, ComposerMetrics.verticalTextInset)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .astraCard(radius: 6)
+                .overlay {
+                    if focused {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.36)).allowsHitTesting(false)
+                    }
+                }
+            if let problem {
+                Text(problem).font(.astra(.caption)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: text) { _, _ in problem = nil }
+    }
+}
+
 private struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
@@ -1148,8 +1323,10 @@ private struct ComposerTextInput: NSViewRepresentable {
     let focusRequest: Int
     let height: CGFloat?
     let textSize: CGFloat
-    let onSubmit: () -> Void
-    let onAttachments: ([ChatAttachmentSource]) -> Void
+    let onSubmit: (() -> Void)?
+    let onAttachments: (([ChatAttachmentSource]) -> Void)?
+    let onSecret: ((ComposerSecretPaste, NSRange) -> Void)?
+    let onPasteProblem: (String) -> Void
     let onEscape: (() -> Void)?
     let onStop: (() -> Void)?
     let expands: Bool
@@ -1158,6 +1335,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onCompletion: (Selector) -> Bool
     let suggestion: ComposerPromptSuggestion?
     let consume: () -> Bool
+    var lines: ClosedRange<Int>?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1197,6 +1375,8 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.delegate = context.coordinator
         editor.focusOnAppear = focusOnAppear
         editor.onAttachments = onAttachments
+        editor.onSecret = onSecret
+        editor.onPasteProblem = onPasteProblem
         scroll.documentView = editor
         return scroll
     }
@@ -1205,6 +1385,8 @@ private struct ComposerTextInput: NSViewRepresentable {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
         editor.onAttachments = onAttachments
+        editor.onSecret = onSecret
+        editor.onPasteProblem = onPasteProblem
         editor.onStop = onStop
         editor.setAccessibilityHelp(suggestion?.help)
         editor.setAccessibilityLabel(placeholder)
@@ -1244,6 +1426,14 @@ private struct ComposerTextInput: NSViewRepresentable {
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
         ).height
         let fullHeight = ceil(measured) + ComposerMetrics.verticalTextInset * 2
+        if let lines {
+            let font = NSFont.astra(ofSize: textSize)
+            let step = ceil(font.ascender - font.descender + font.leading)
+            let inset = ComposerMetrics.verticalTextInset * 2
+            let low = max(ComposerMetrics.minimumEditorHeight, step * CGFloat(lines.lowerBound) + inset)
+            let high = step * CGFloat(lines.upperBound) + inset
+            return CGSize(width: width, height: max(low, min(high, fullHeight)))
+        }
         return CGSize(width: width, height: min(108, max(ComposerMetrics.minimumEditorHeight, fullHeight)))
     }
 
@@ -1286,6 +1476,10 @@ private struct ComposerTextInput: NSViewRepresentable {
         func textView(_ textView: NSTextView, doCommandBy command: Selector) -> Bool {
             guard textView.isEditable, !textView.hasMarkedText() else { return false }
             if parent.onCompletion(command) { return true }
+            if parent.onSubmit == nil, command == #selector(NSResponder.insertTab(_:)), let window = textView.window {
+                window.selectNextKeyView(nil)
+                return true
+            }
             // Plain Tab remains available for completions and indentation.
             // Shift-Tab returns to the response without changing the draft.
             if command == #selector(NSResponder.insertBacktab(_:)), let window = textView.window {
@@ -1300,19 +1494,19 @@ private struct ComposerTextInput: NSViewRepresentable {
                 onEscape()
                 return true
             }
-            guard command == #selector(NSResponder.insertNewline(_:)) else { return false }
+            guard command == #selector(NSResponder.insertNewline(_:)), let onSubmit = parent.onSubmit else { return false }
             if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return true }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             if modifiers.contains(.shift) || modifiers.contains(.option) {
                 textView.insertNewlineIgnoringFieldEditor(nil)
             } else {
-                parent.onSubmit()
+                onSubmit()
             }
             return true
         }
     }
 
-    private final class Editor: NSTextView, AstraInlineDismissal {
+    private final class Editor: ComposerPasteEditor, AstraInlineDismissal {
         // A read-only NSTextView remains selectable and is normally a Tab
         // stop. A covered composer must preserve selection without accepting
         // keyboard focus from the foreground presentation.
@@ -1349,7 +1543,6 @@ private struct ComposerTextInput: NSViewRepresentable {
         private let history = UndoManager()
         override var undoManager: UndoManager? { history }
         var focusOnAppear = false
-        var onAttachments: (([ChatAttachmentSource]) -> Void)?
         var onStop: (() -> Void)?
 
         // Command-period stops only this editor’s turn without invoking
@@ -1379,23 +1572,6 @@ private struct ComposerTextInput: NSViewRepresentable {
                 guard let self, isEditable, let window, window.attachedSheet == nil else { return }
                 window.makeFirstResponder(self)
             }
-        }
-
-        override func paste(_ sender: Any?) {
-            guard isEditable else { return }
-            let attachments = ChatAttachmentSource.read(from: .general)
-            if !attachments.isEmpty, let onAttachments {
-                onAttachments(attachments)
-            } else {
-                super.paste(sender)
-            }
-        }
-
-        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-            if item.action == #selector(paste(_:)), isEditable, ChatAttachmentSource.canRead(from: .general) {
-                return true
-            }
-            return super.validateUserInterfaceItem(item)
         }
     }
 }

@@ -48,9 +48,11 @@ extension ChatDrafts {
         let missingAttachment: Bool
         let files: [File]
         let chatReferences: [ChatReference]?
+        let secretReferences: [ComposerSecretReference]?
 
         var containsInput: Bool {
-            !text.isEmpty || !files.isEmpty || chatReferences?.isEmpty == false || deliveryID != nil || missingAttachment
+            !text.isEmpty || !files.isEmpty || chatReferences?.isEmpty == false || secretReferences?.isEmpty == false
+                || deliveryID != nil || missingAttachment
         }
 
         static let empty = SavedMessage()
@@ -62,6 +64,7 @@ extension ChatDrafts {
             missingAttachment = false
             files = []
             chatReferences = nil
+            secretReferences = nil
         }
 
         enum File: Codable, Equatable, Sendable {
@@ -76,6 +79,8 @@ extension ChatDrafts {
             missingAttachment = delivery.missingAttachment
             files = Self.files(delivery.attachments)
             chatReferences = delivery.chatReferences.isEmpty ? nil : delivery.chatReferences
+            // A submitted delivery already carries the safe names in its text.
+            secretReferences = nil
         }
 
         init(_ message: MessageDraft) {
@@ -85,6 +90,7 @@ extension ChatDrafts {
             missingAttachment = message.missingAttachment
             files = Self.files(message.attachments)
             chatReferences = message.chatReferences.isEmpty ? nil : message.chatReferences
+            secretReferences = message.secretReferences.isEmpty ? nil : message.secretReferences
         }
 
         private static func files(_ attachments: [ChatAttachment]) -> [File] {
@@ -99,6 +105,7 @@ extension ChatDrafts {
             message.archiveVersion = version
             message.text = text
             message.chatReferences = chatReferences ?? []
+            message.secretReferences = secretReferences ?? []
             message.deliveryID = deliveryID
             message.missingAttachment = missingAttachment
             message.attachments = files.compactMap { file in

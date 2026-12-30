@@ -40,8 +40,12 @@ extension NativeSessionTests {
             #expect(document.bounds.height > scroll.bounds.height)
             _ = document.scrollToVisible(CGRect(x: 0, y: document.bounds.maxY - 8, width: 8, height: 8))
             #expect(scroll.documentVisibleRect.minY > 0)
-            let answer = try #require(view.views(NSTextField.self).first { $0.isEditable })
-            let editFrame = answer.convert(answer.bounds, to: view.host)
+            let answer = try #require(view.views(ComposerPasteEditor.self).first {
+                $0.isEditable && $0.accessibilityIdentifier() == "chat-answer-field"
+            })
+            let viewport = try #require(answer.enclosingScrollView)
+            let editFrame = viewport.convert(viewport.bounds, to: view.host)
+            #expect(!editFrame.isEmpty)
             #expect(view.host.bounds.contains(editFrame))
             #expect(editFrame.maxY <= view.host.bounds.maxY)
         }

@@ -185,9 +185,8 @@ import SwiftUI
                     }
                 }
             }
-            TextField("Your answer", text: $review.draft, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(2...8)
-                .accessibilityIdentifier("widget-questions-answer")
+            ComposerReplyInput(text: $review.draft, placeholder: "Your answer",
+                               identifier: "widget-questions-answer", lines: 2...8)
             if !review.draft.isEmpty {
                 Text("Exact answer for each selected question").font(.astra(.caption))
                 Text(verbatim: review.draft).textSelection(.enabled)
