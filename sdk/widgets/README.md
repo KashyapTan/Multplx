@@ -152,6 +152,9 @@ Use `multplx.on(event, listener)` to receive context on `mount`, `ready`, `chang
 Call the returned function to unsubscribe.
 The SDK exposes `surface`, `preview` and `theme` after mounting and sets `data-theme` on the document root.
 Use responsive CSS, accessible labels and visible focus states.
+Check compact views at their actual width and height so primary content and controls stay in reach.
+Avoid repeating the host title or showing redundant status and debug labels.
+Check text, button labels and primary artwork against their backgrounds in both app themes.
 Cancel animations and disconnect observers on suspension or destruction.
 The app can remove hidden frames immediately, so persist completed edits as they happen.
 
