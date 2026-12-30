@@ -258,8 +258,10 @@ fn decide(h: &mut Host, question: &Value, allow: bool) {
 fn answered(s: &Value, task: &str, expected: &str) -> bool {
     let row = agent(s, task);
     assert!(row["paused"] != true && row["state"] != "failed", "{row}");
+    // A visible reply can precede verified exit. Do not stop it on relaunch.
     row["state"] == "idle"
         && row["queue"] == json!([])
+        && row["target"]["turn_id"].is_null()
         && row["messages"]
             .as_array()
             .unwrap()
