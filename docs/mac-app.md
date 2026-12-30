@@ -421,16 +421,18 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 ### Prompt suggestions
 
-In **Settings → Chat**, turn on **Prompt suggestions** under **Workspace** (off by default).
+Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
+Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
 After you send a text message from Home or an agent’s chat, Codex or Claude Code may suggest a follow-up in the empty composer.
 Multplx skips skill commands and messages with attachments.
 Claude Code can skip suggestions in new sessions or when its own settings disable them.
 Cursor does not support prompt suggestions in Multplx.
 
-Press Tab or click the **Tab** button in the composer to insert the suggestion as an editable draft without sending it.
+In the composer, press Tab or click the Tab key beside the suggestion to insert an editable draft without sending it.
 Press Escape, start typing or paste text to dismiss it.
 
 Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
+Codex makes at most one low-effort request on the conversation’s model per eligible turn. Either provider may return no suggestion.
 Cached input can still incur charges, so savings are not guaranteed.
 The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
 

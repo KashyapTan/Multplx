@@ -76,7 +76,9 @@ struct State {
     peers: BTreeMap<String, peers::Note>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // Older images omitted both the original default and explicit opt-outs.
+    // Preserve that choice on upgrade and always persist both values now.
+    #[serde(default)]
     prompt_suggestions_enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     workspace_approval: BTreeMap<String, String>,
@@ -234,7 +236,7 @@ impl State {
         Self {
             peers: Default::default(),
             brew_handoff: None,
-            prompt_suggestions_enabled: false,
+            prompt_suggestions_enabled: true,
             workspace_approval: BTreeMap::new(),
             application: application::Configuration::new_workspace(),
             native: Default::default(),

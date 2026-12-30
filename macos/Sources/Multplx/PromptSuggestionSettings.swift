@@ -42,7 +42,7 @@ struct PromptSuggestionSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PreferenceSwitch(title: "Prompt suggestions",
-                             detail: "Codex and Claude can suggest a follow-up. Tab inserts it. Escape dismisses it. Claude may omit suggestion costs from Usage.",
+                             detail: "Press or click Tab to insert a follow-up. Escape dismisses it. Codex uses at most one low-effort request per eligible turn. Claude may omit suggestion costs from Usage.",
                              identifier: "settings-prompt-suggestions",
                              isOn: Binding(get: { reviewed.enabled }, set: { submit($0) }),
                              blocked: !host.hasLiveSnapshot || saving || issue != nil,

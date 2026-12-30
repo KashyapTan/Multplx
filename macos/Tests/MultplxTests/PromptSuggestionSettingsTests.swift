@@ -96,11 +96,12 @@ struct PromptSuggestionSettingsTests {
         return host
     }
 
-    @Test func workspaceToggleFromWorkerChatRequiresAnExplicitChangeAndSurvivesReopening() async throws {
-        let peer = SuggestionSettingsPeer()
+    @Test(arguments: [true, false])
+    func workspaceToggleFromWorkerChatRequiresAnExplicitChangeAndSurvivesReopening(_ startingValue: Bool) async throws {
+        let peer = SuggestionSettingsPeer(enabled: startingValue)
         let host = await connect(peer)
         let initial = try #require(PromptSuggestionPreference(host.snapshot))
-        #expect(!initial.enabled)
+        #expect(initial.enabled == startingValue)
         let worker = try #require(host.snapshot?.agents.first { $0.target.taskID == "worker" })
         let suite = "PromptSuggestions.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -118,16 +119,18 @@ struct PromptSuggestionSettingsTests {
         }
         #expect(await peer.changes.isEmpty)
         try #require(toggle()).press()
-        try await view.wait(for: "confirmed opt-in") { host.isReady && host.snapshot?.promptSuggestionsEnabled == true }
+        try await view.wait(for: "confirmed preference change") {
+            host.isReady && host.snapshot?.promptSuggestionsEnabled == !startingValue
+        }
         #expect(host.snapshot?.settingsAgent(worker.target) == worker)
-        await #expect(throws: NativeHostError.stale) { try await initial.save(true, host: host) }
-        #expect(await peer.changes == [true])
+        await #expect(throws: NativeHostError.stale) { try await initial.save(!startingValue, host: host) }
+        #expect(await peer.changes == [!startingValue])
         let reopened = await connect(peer)
-        let enabled = try #require(PromptSuggestionPreference(reopened.snapshot))
-        #expect(enabled.enabled)
-        try await enabled.save(false, host: reopened)
-        #expect(reopened.snapshot?.promptSuggestionsEnabled == false)
-        #expect(await peer.changes == [true, false])
+        let saved = try #require(PromptSuggestionPreference(reopened.snapshot))
+        #expect(saved.enabled == !startingValue)
+        try await saved.save(startingValue, host: reopened)
+        #expect(reopened.snapshot?.promptSuggestionsEnabled == startingValue)
+        #expect(await peer.changes == [!startingValue, startingValue])
     }
 
     @Test(arguments: [false, true])

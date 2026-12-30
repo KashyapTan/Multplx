@@ -247,13 +247,20 @@ mod tests {
     fn offers_are_foreground_only_and_fenced_by_live_identity_and_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let mut host = Host::open(&tmp.path().join("workspace")).unwrap();
-        assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(false));
+        assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(true));
         let mut state = host.store.state().clone();
-        // Old images without a setting require a fresh explicit opt-in.
-        let old = serde_json::to_value(&state).unwrap();
-        assert!(old.get("prompt_suggestions_enabled").is_none());
+        // A prior host omitted the field for both untouched and opted-out
+        // workspaces. Never reinterpret an ambiguous value as permission.
+        let key = "prompt_suggestions_enabled";
+        let mut old = serde_json::to_value(&state).unwrap();
+        assert_eq!(old[key], true);
+        old.as_object_mut().unwrap().remove(key);
+        let restored = serde_json::from_value::<State>(old).unwrap();
+        assert!(!restored.prompt_suggestions_enabled);
+        let persisted = serde_json::to_value(&restored).unwrap();
+        assert_eq!(persisted[key], false);
         assert!(
-            !serde_json::from_value::<State>(old)
+            !serde_json::from_value::<State>(persisted)
                 .unwrap()
                 .prompt_suggestions_enabled
         );
@@ -300,6 +307,8 @@ mod tests {
         });
         let source = chat.agent.target.clone();
         state.tree.update_target(&source).unwrap();
+        assert!(state.prompt_suggestions_for(&state.chats[MAIN]));
+        state.prompt_suggestions_enabled = false;
         assert!(!state.prompt_suggestions_for(&state.chats[MAIN]));
         state.prompt_suggestions_enabled = true;
         assert!(state.prompt_suggestions_for(&state.chats[MAIN]));

@@ -91,7 +91,8 @@ fn private(lab: &Lab, snapshot: &Value, text: &str) {
 fn opted_in_codex_offer_is_live_stable_private_and_metered_once() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], false);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
+    toggle(&mut h, false);
     h.queue("suggestion fixture");
     assert!(offer(&settled_main(&mut h)).is_null());
     assert_eq!(count(&lab, "thread/sample"), 0);
@@ -138,7 +139,7 @@ fn opted_in_codex_offer_is_live_stable_private_and_metered_once() {
 fn turning_off_cancels_a_pending_offer_and_never_resurrects_one() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     lab.mark("hold-suggestion");
     h.queue("suggestion fixture");
     let live = held_sample(&mut h, &lab);
@@ -180,7 +181,7 @@ fn turning_off_cancels_a_pending_offer_and_never_resurrects_one() {
 fn delegated_work_never_samples_direct_worker_messages_can() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     h.main(batch("suggestion fixture"));
     let idle = h.until(|s| {
         find(s, "leaf").is_some_and(|a| {
@@ -216,7 +217,7 @@ fn delegated_work_never_samples_direct_worker_messages_can() {
 fn new_input_disarms_a_live_offer_without_stopping_the_source_turn() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     lab.mark("hold-suggestion-end");
     h.queue("suggestion fixture");
     let live = h.until(|s| offer(s)["text"] == SAMPLE);
@@ -249,6 +250,7 @@ fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns()
     let mut h = accounts::adopt(&lab, "claude");
     let setup = accounts::verified(&mut h, &lab, "claude");
     h.accept(accounts::select(&setup, "claude"));
+    toggle(&mut h, false);
     h.queue("suggestion fixture");
     assert!(offer(&settled_main(&mut h)).is_null());
     toggle(&mut h, true);
@@ -292,7 +294,7 @@ fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns()
 fn codex_late_metered_reply_and_missing_reply_preserve_the_ordinary_answer() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     lab.mark("measured-suggestion");
     h.queue("suggestion fixture");
     let active = optional_read(&mut h);
@@ -335,7 +337,7 @@ fn codex_late_metered_reply_and_missing_reply_preserve_the_ordinary_answer() {
 fn queued_input_preempts_a_late_sample_without_releasing_the_previous_turn_early() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     lab.mark("measured-suggestion");
     h.queue("suggestion fixture");
     let pending = optional_read(&mut h);
@@ -374,7 +376,7 @@ fn queued_input_preempts_a_late_sample_without_releasing_the_previous_turn_early
 fn explicit_stop_of_an_active_turn_with_a_sample_never_becomes_idle() {
     let lab = Lab::new();
     let mut h = lab.connected();
-    toggle(&mut h, true);
+    assert_eq!(h.read("snapshot")["prompt_suggestions_enabled"], true);
     lab.mark("hold-suggestion");
     h.queue("suggestion fixture");
     let live = held_sample(&mut h, &lab);
