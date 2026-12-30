@@ -93,7 +93,6 @@ struct PermissionSettings: View {
     let host: NativeHostStore
     let target: NativeTarget
     @State var editor = SessionPermissionEditor()
-    @State private var hovering = false
 
     private var proposed: AgentPermission? {
         editor.reviewed?.target == target && editor.issue == nil ? editor.proposed : nil
@@ -168,9 +167,9 @@ struct PermissionSettings: View {
                     AstraIcon("chevron-down", size: 14).foregroundStyle(AstraStyle.muted)
                 }
                 .font(.astra(size: 13, weight: .medium)).padding(.horizontal, 10).frame(minHeight: 32)
-                .background(hovering && !editor.busy && host.hasLiveSnapshot ? AstraStyle.selection : AstraStyle.card, in: shape)
+                .astraControlHover()
+                .background(AstraStyle.card, in: shape)
                 .overlay(shape.strokeBorder(AstraStyle.line).allowsHitTesting(false))
-                .onHover { hovering = $0 }
             }
             .fixedSize()
             .disabled(editor.busy || !host.hasLiveSnapshot || proposed == nil)

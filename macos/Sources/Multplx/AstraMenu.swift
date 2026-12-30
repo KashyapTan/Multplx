@@ -196,8 +196,6 @@ struct AstraMenuLabel: View {
     let text: String
     let icon: String?
     let style: AstraMenuStyle
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovering = false
 
     var body: some View {
         let regular = style == .regular
@@ -219,8 +217,8 @@ struct AstraMenuLabel: View {
             }
         }
         .foregroundStyle(AstraStyle.text)
-        .background(hovering && enabled ? AstraStyle.selection : bordered ? AstraStyle.card : .clear, in: shape)
+        .astraControlHover()
+        .background(bordered ? AstraStyle.card : .clear, in: shape)
         .overlay { if bordered { shape.strokeBorder(AstraStyle.line).allowsHitTesting(false) } }
-        .onHover { hovering = $0 }
     }
 }

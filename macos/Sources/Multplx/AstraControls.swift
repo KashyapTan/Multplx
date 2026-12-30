@@ -1,6 +1,34 @@
 import ScrollChrome
 import SwiftUI
 
+extension View {
+    func astraSelection(_ selected: Bool) -> some View {
+        background(selected ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .astraControlHover(selected: selected)
+            .astraRenderTrace(.selection)
+    }
+
+    func astraControlHover(selected: Bool = false) -> some View {
+        modifier(AstraControlHover(selected: selected))
+    }
+}
+
+/// Compact labels often draw all the way to their edges. Keep the entire
+/// hit target, but reserve the filled background for persistent selection.
+private struct AstraControlHover: ViewModifier {
+    let selected: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(AstraControlAppearance.hoverOpacity(enabled: enabled, selected: selected,
+                                                        hovered: hovered, increasedContrast: contrast == .increased))
+            .onHover { if hovered != $0 { hovered = $0 } }
+    }
+}
+
 /// Some providers return repeated strings without separate row identifiers.
 /// Keep duplicates distinct without tying the next row to an array offset.
 struct AstraStringItem: Identifiable, Hashable {

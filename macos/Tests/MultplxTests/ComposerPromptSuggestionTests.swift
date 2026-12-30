@@ -10,7 +10,12 @@ struct ComposerPromptSuggestionTests {
     private func recipient(_ role: String, working: Bool = false) -> NativeAgent {
         let name = role == "orchestrator" ? "main" : "worker"
         let state = working ? "busy" : "idle"
-        let target = ChatFixture.agent(name, state: state, turn: working ? "turn" : nil).target
+        var target = ChatFixture.agent(name, state: state, turn: working ? "turn" : nil).target
+        if role == "worker" {
+            target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "thread-fixture",
+                                  taskID: "thread-fixture", attemptID: "a", generation: 3, revision: 2,
+                                  executionID: "exec", sessionID: "individual", turnID: working ? "turn" : nil)
+        }
         var agent = NativeAgent(target: target, name: name, role: role, provider: "codex", state: state)
         agent.promptSuggestion = suggestion
         agent.hasPendingEffects = working
@@ -65,6 +70,13 @@ struct ComposerPromptSuggestionTests {
         changed = snapshot
         changed.agents[1].actualModel = "another-model"
         #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
+        changed = snapshot
+        for status in ["pending", "saved", "sent", "uncertain", "unavailable", "unknown", "answered", "superseded"] {
+            changed.questions = [.init(id: "question", target: agent.target, kind: "question", text: "Continue?",
+                                       status: status)]
+            let resolved = status == "answered" || status == "superseded"
+            #expect((ComposerPromptSuggestion(agent: agent, snapshot: changed) != nil) == resolved)
+        }
         #expect(ComposerPromptSuggestion(agent: agent, snapshot: projection(active)) == nil)
         #expect(ComposerPromptSuggestion(agent: active, snapshot: snapshot) == nil)
         var unbound = ChatFixture.agent("worker", state: "busy", turn: nil)
@@ -88,7 +100,7 @@ struct ComposerPromptSuggestionTests {
         #expect(saved?.main != nil && saved?.main?.promptSuggestion == nil)
     }
 
-    @Test(arguments: ["home", "orchestrator", "coordinator", "researcher"], [false, true])
+    @Test(arguments: ["home", "orchestrator", "worker", "coordinator", "researcher"], [false, true])
     func tabInsertsExactlyOneEditableDraftWithoutSending(_ surface: String, _ working: Bool) async throws {
         let home = surface == "home"
         let agent = recipient(home ? "orchestrator" : surface, working: working)
@@ -110,14 +122,12 @@ struct ComposerPromptSuggestionTests {
         #expect(field.string.isEmpty && !drafts.draft.hasContent)
         #expect(view.window.makeFirstResponder(field))
         let tab = #selector(NSResponder.insertTab(_:))
-        if home {
-            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
-                characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
-            field.keyDown(with: key)
-        } else {
-            field.doCommand(by: tab)
-        }
+        if surface == "worker" { #expect(agent.isIndividual) }
+        view.window.simulatesKeyWindow = true
+        let key = try tabKey(in: view.window)
+        if working { field.keyDown(with: key) }
+        else { view.window.sendEvent(key) }
+        field.keyDown(with: try tabKey(in: view.window, repeated: true))
         #expect(field.string == suggestion.text)
         #expect(field.selectedRange() == NSRange(location: suggestion.text.utf16.count, length: 0))
         #expect(drafts.draft.text == suggestion.text && !drafts.draft.sending)
@@ -130,6 +140,67 @@ struct ComposerPromptSuggestionTests {
         }
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
         #expect(drafts.deliveries.isEmpty && drafts.draft.text.isEmpty)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    private func tabKey(in window: NSWindow, repeated: Bool = false,
+                        modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: repeated, keyCode: 48))
+    }
+
+    @Test(arguments: ["home", "orchestrator", "worker", "researcher"], [false, true])
+    func visibleTabKeyInsertsLongSuggestionInItsOwnConversation(_ surface: String, _ dark: Bool) async throws {
+        let home = surface == "home"
+        var agent = recipient(home ? "orchestrator" : surface)
+        let text = "Check the documentation covering configuration and implementation requirements before release"
+        agent.promptSuggestion = .init(id: "offer", text: text)
+        var snapshot = projection(agent)
+        if !home && surface != "orchestrator" {
+            snapshot.agents[0].promptSuggestion = .init(id: "separate", text: "Different conversation")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "Suggestion.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        await host.refresh()
+        let portfolio = try #require(workspace.store.snapshot)
+        let view = HostedView(Group {
+            if home {
+                OrbitHomeChat(workspace: workspace, snapshot: portfolio, hasDraft: .constant(false))
+            } else {
+                NativeChatConversation(controller: workspace.chat, agent: agent, writable: true, inChatModal: true)
+            }
+        }.environment(host).defaultAppStorage(defaults).environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.accessibilityEnabled, true),
+            width: home ? ComposerMetrics.homeWidth : 740, height: 320)
+        defer { view.close() }
+        view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.window.simulatesKeyWindow = true
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        try await view.wait(for: "live hint") { field.accessibilityHelp()?.contains(text) == true }
+        let scroll = try #require(field.enclosingScrollView)
+        let button = try #require(view.widgetElements().first { $0.id == "composer-insert-suggestion" })
+        #expect(button.role == .button && button.label == "Insert suggested prompt" && button.isEnabled)
+        let frame = view.host.convert(view.window.convertFromScreen(try #require(button.frame)), from: nil)
+        let rect = scroll.convert(scroll.bounds, to: view.host)
+        #expect(rect.insetBy(dx: -1, dy: -1).contains(frame))
+        #expect(frame.width >= 40 && frame.height >= ComposerMetrics.minimumEditorHeight)
+        try view.click(CGPoint(x: frame.midX, y: frame.midY))
+        let drafts = workspace.chat.drafts.drafts(for: agent.target)
+        try await view.wait(for: "Tab click to insert without sending") {
+            field.string == text && drafts.draft.text == text && view.window.firstResponder === field
+        }
+        #expect(drafts.deliveries.isEmpty)
+        if agent.target.taskID != "main" {
+            let main = workspace.chat.drafts.drafts(for: snapshot.main?.target)
+            #expect(main.draft.text.isEmpty)
+        }
         #expect(await peer.writes.isEmpty)
     }
 
@@ -151,10 +222,14 @@ struct ComposerPromptSuggestionTests {
         #expect(view.window.makeFirstResponder(nil))
         let tab = #selector(NSResponder.insertTab(_:))
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         #expect(view.window.makeFirstResponder(field))
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window, modifiers: .shift)))
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window, repeated: true)))
         field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0),
                             replacementRange: NSRange(location: 0, length: 0))
         #expect(field.hasMarkedText())
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
         let escape = #selector(NSResponder.cancelOperation(_:))
         #expect(field.delegate?.textView?(field, doCommandBy: escape) == false)
@@ -187,6 +262,7 @@ struct ComposerPromptSuggestionTests {
         // Revalidate at the key event, even before SwiftUI repaints the field.
         draft.attachments = [ChatAttachment(reference: "attached")]
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         draft.attachments.removeAll()
         let modal = AstraModalMonitor(.overlay)
         var closes = 0
@@ -200,6 +276,7 @@ struct ComposerPromptSuggestionTests {
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber, context: nil,
             characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
+        #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         #expect(AstraModalMonitor.route(escape))
         #expect(draft.dismissedPrompt == nil)
         menu.attach(to: nil)
@@ -228,7 +305,14 @@ private actor PromptTurnPeer: NativeHostTransport {
         current = NativeAgent(target: initial, name: "main", role: "orchestrator", provider: "codex", state: "idle")
     }
 
-    func reveal() {
+    func reveal(settled: NativeAgent? = nil) {
+        if let settled, let send = sends.last {
+            current = settled
+            current.messages = [
+                .init(id: send.id, role: "user", text: send.text ?? "", status: "completed"),
+                .init(id: "exec:reply", role: "assistant", text: "OK", status: "completed")
+            ]
+        }
         current.promptSuggestion = working.promptSuggestion
         cursor += 1
     }
@@ -273,7 +357,7 @@ private struct PromptHome: View {
 }
 
 extension ComposerPromptSuggestionTests {
-    @Test(arguments: ["type", "paste", "late", "accept"])
+    @Test(arguments: ["type", "paste", "late", "accept", "settled"])
     func emptyHomeThenDirectSendAndLiveOffer(_ action: String) async throws {
         let agent = recipient("orchestrator", working: true)
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -299,7 +383,7 @@ extension ComposerPromptSuggestionTests {
         }
         #expect(!offered())
         if action == "late" { field.insertText("NEW", replacementRange: field.selectedRange()) }
-        await peer.reveal()
+        await peer.reveal(settled: action == "settled" ? recipient("orchestrator") : nil)
         await host.refresh()
         try await view.wait(for: "provider hint received") { controller.main?.promptSuggestion == suggestion }
         let tab = #selector(NSResponder.insertTab(_:))
@@ -315,9 +399,13 @@ extension ComposerPromptSuggestionTests {
             try #require(board.setString("NEW", forType: .string))
             try #require(field.readSelection(from: board, type: .string))
         case "accept": field.doCommand(by: tab)
+        case "settled":
+            #expect(drafts.deliveries.isEmpty && controller.main?.target.turnID == nil)
+            view.window.simulatesKeyWindow = true
+            view.window.sendEvent(try tabKey(in: view.window))
         default: break
         }
-        let expected = action == "accept" ? suggestion.text : "NEW"
+        let expected = action == "accept" || action == "settled" ? suggestion.text : "NEW"
         try await view.wait(for: "editable draft only") {
             !offered() && field.string == expected && drafts.draft.text == expected
         }

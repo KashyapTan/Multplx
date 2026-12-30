@@ -192,17 +192,14 @@ struct WidgetSettingsRow<Icon: View, Options: View>: View {
 }
 
 struct WidgetLayoutLabel: View {
-    @State private var hovering = false
-
     var body: some View {
         HStack(spacing: 4) {
             AstraIcon("panels-top-left", size: 16)
             AstraIcon("chevron-down", size: 12)
         }
-        .foregroundStyle(hovering ? AstraStyle.text : AstraStyle.muted)
+        .foregroundStyle(AstraStyle.muted)
         .frame(width: 46, height: 28)
-        .background(hovering ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .astraControlHover()
     }
 }
