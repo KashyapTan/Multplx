@@ -228,7 +228,7 @@ struct MCPSettingsPane: View {
                       toggle: { model.expandedID = row.id },
                       changeCodex: { server in
                           model.expandedID = nil
-                          Task { await model.reviewCodex(server, host: host) }
+                          model.enqueueReview(.changeCodex(server), host: host)
                       }, remove: { model.expandedID = nil; model.show(.remove($0)) },
                       agents: expanded ? host.snapshot?.agents ?? [] : [], search: model.search,
                       stale: model.inventory == nil,
@@ -239,7 +239,7 @@ struct MCPSettingsPane: View {
                       }, openProviders: { model.expandedID = nil; navigate?(.models) },
                       edit: {
                           model.expandedID = nil
-                          Task { await model.edit(row.server, host: host) }
+                          model.enqueueReview(.edit(row.server), host: host)
                       }, retry: expanded ? retryAction(for: row.server) : nil,
                       retrying: model.discovering.contains(row.server.discoveryProvider ?? ""))
     }
@@ -401,7 +401,7 @@ struct MCPSettingsPane: View {
                 if model.busy { ProgressView().controlSize(.small) }
                 if back { Button("Edit") { model.show(.add) } }
                 Button(action) {
-                    if reviewing && model.draft.usesLibrary { Task { await model.reviewLocal(host: host) } }
+                    if reviewing && model.draft.usesLibrary { model.enqueueReview(.local, host: host) }
                     else if reviewing { model.review() }
                     else { Task { await model.confirm(host: host) } }
                 }.buttonStyle(AstraButtonStyle(primary: true))

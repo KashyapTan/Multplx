@@ -153,6 +153,30 @@ struct MCPDraft {
         return target
     }
 
+    enum ReviewAction {
+        case edit(MCPInventory.Server), changeCodex(MCPInventory.Server), local
+    }
+
+    // Reserve the click before yielding to the main actor. Closing or replacing
+    // the pane must also retire a review whose task has not started yet.
+    @discardableResult
+    func enqueueReview(_ action: ReviewAction, host: NativeHostStore) -> Task<Void, Never>? {
+        guard !busy else { return nil }
+        let id = UUID()
+        let context = LibraryContext(host)
+        pendingReview = id
+        return Task {
+            guard pendingReview == id else { return }
+            pendingReview = nil
+            guard !Task.isCancelled, context == LibraryContext(host) else { return }
+            switch action {
+            case .edit(let server): await edit(server, host: host)
+            case .changeCodex(let server): await reviewCodex(server, host: host)
+            case .local: await reviewLocal(host: host)
+            }
+        }
+    }
+
     // A preview can finish after the pane has reopened or a newer read has started.
     // Let the exchange drain. Only its original intent may present a result or error.
     private func readForReview<Value>(host: NativeHostStore,

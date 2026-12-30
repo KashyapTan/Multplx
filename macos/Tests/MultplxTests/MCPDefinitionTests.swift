@@ -29,6 +29,60 @@ private let commandPreview = """
 """
 
 extension ExtensionSettingsTests {
+    @Test func mcpCloseBeforeActivationTaskStartsRequiresOneNewReview() async throws {
+        let off = savedWorkspace.replacingOccurrences(of: #""codexEnabled":true"#, with: #""codexEnabled":false"#)
+        let review = #"{"revision":"r1.http","url":"https://old.invalid/reports"}"#
+        let peer = ExtensionSettingsPeer([.catalog(off), .catalog(review), .saved, .catalog(savedWorkspace)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        // No suspension between the button action, dismissal and reopening.
+        let old = try #require(model.enqueueReview(.changeCodex(server), host: host))
+        model.close()
+        model.active = true
+        await old.value
+        try #require(model.browsing && model.error == nil)
+        try #require(await peer.kinds == ["mcp"])
+        let fresh = try #require(model.enqueueReview(.changeCodex(server), host: host))
+        await fresh.value
+        await model.confirm(host: host)
+        #expect(model.browsing && model.inventory?.servers.first?.codexEnabled == true)
+        #expect(await peer.kinds == ["mcp", "review_mcp", "set_mcp_enabled", "mcp"])
+    }
+
+    @Test func mcpQueuedEditorAndLocalPreviewRespectNavigationBeforeDispatch() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(savedCommand), .catalog(commandDefinition), .catalog(commandPreview)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        let old = try #require(model.enqueueReview(.edit(server), host: host))
+        model.revealList()
+        let fresh = try #require(model.enqueueReview(.edit(server), host: host))
+        await old.value
+        await fresh.value
+        try #require(model.draft.editing == server && !model.busy)
+        model.draft.arguments = [.init("next.js")]
+        let preview = try #require(model.enqueueReview(.local, host: host))
+        model.close()
+        model.active = true
+        await preview.value
+        guard case .add = model.screen else {
+            Issue.record("Closing Settings should retain the editor without opening a confirmation")
+            return
+        }
+        try #require(await peer.kinds == ["mcp", "library_read_local"])
+        let retry = try #require(model.enqueueReview(.local, host: host))
+        await retry.value
+        guard case .confirmLocal(let value) = model.screen else {
+            Issue.record("Expected one new review to present the retained draft")
+            return
+        }
+        #expect(value.editing == server && !model.approveEnvironment)
+        #expect(await peer.kinds == ["mcp", "library_read_local", "library_preview_edit_local"])
+    }
+
     enum MCPReviewChange: CaseIterable, Sendable { case close, account, turn }
 
     @Test(arguments: MCPReviewChange.allCases)
