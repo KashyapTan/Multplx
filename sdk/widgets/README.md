@@ -99,7 +99,7 @@ In **Settings → Widgets**, use the layout menu next to the widget's switch.
 | `sidebar` | Show in | Thread sidebar |
 | `chat` | Show in | Chat |
 | `composer` | Show in | Composer |
-| `expanded` | Open in | Large view |
+| `expanded` | Manage | Settings preview |
 | `inspector` | Open in | Inspector |
 | `workspace` | Open in | Full workspace |
 | `window` | Open in | New window |
@@ -107,7 +107,14 @@ In **Settings → Widgets**, use the layout menu next to the widget's switch.
 New widgets appear on Home by default when they declare `widget`.
 Updates preserve existing placement choices for supported surfaces.
 Adding a surface to an existing widget makes it available in the menu.
-For Home, the enlarged view uses `expanded` when declared and falls back to `widget`.
+**Enlarge** on Home uses `expanded` when declared and falls back to `widget`.
+Declare both for a Home card with a separate enlarged layout.
+For a widget that declares only `expanded`, the layout menu shows **Settings preview** directly.
+
+**Thread sidebar** replaces Tasks and Git on the right.
+The left thread list has no widget slot.
+**Chat** opens above the transcript.
+**Inspector** opens a separate overlay on the right.
 Tell the user where to open the widget, how to use it and which checks you performed.
 
 ## Startup and cleanup

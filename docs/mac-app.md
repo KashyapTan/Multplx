@@ -1408,11 +1408,21 @@ Open **Settings → Widgets** to manage up to 128 custom widgets in this workspa
 The switch turns a widget on or off everywhere and keeps its data.
 Use the layout button beside the switch to see the available options.
 
-- **Show in** lets you choose Home, the thread sidebar, Chat or the composer.
+- **Show in** lets you choose **Home**, **Thread sidebar**, **Chat** or **Composer**.
   Checkmarks show the selected locations.
-- **Open in** opens the inspector, full workspace or a separate window.
-- **Manage** lets you preview the widget in Settings, adjust its layout or restore the previous version while keeping your current data.
+  On Home, choose **Enlarge** in the widget’s title bar.
+- **Open in** offers **Inspector** (an overlay on the right), **Full workspace** and **New window**.
+- **Manage** lets you adjust the layout or restore the previous version while keeping your current data.
+  Choose **Settings preview** when available to see the enlarged layout in Settings.
   Confirming **Remove widget** permanently deletes all versions and saved data.
+
+For conversation widgets, choose the widget by name in the appropriate menu.
+
+- **Thread sidebar** replaces Tasks and Git on the right.
+  Choose **Show Tasks and Git** if the panel is hidden, then open **Sidebar widgets**.
+  The thread list on the left has no widget slot.
+- Open **Chat widgets** above the messages.
+- Open **Composer widgets** beside the message editor.
 
 #### Widget data and actions
 

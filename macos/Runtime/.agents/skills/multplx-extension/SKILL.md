@@ -35,9 +35,13 @@ Stage only when asked to create or change a widget.
 IDs match `^[a-z][a-z0-9-]{0,47}$`.
 Names allow 96 UTF-8 bytes.
 Choose intended surfaces.
-Home is the default when declared.
-In Settings > Widgets use Show in for Home (`widget`), Thread sidebar (`sidebar`), Chat and Composer.
-Open in offers Large view (`expanded`), Inspector, Full workspace (`workspace`) and New window (`window`).
+Settings > Widgets > Show in lists Home (`widget`, default if declared), Thread sidebar (`sidebar`), Chat and Composer.
+Thread sidebar replaces Tasks and Git on the right.
+The left thread list has no widgets.
+Chat sits above messages.
+Open in lists Inspector (right overlay), Full workspace (`workspace`) and New window (`window`).
+On Home, Enlarge uses `expanded` (fallback `widget`).
+Use Settings preview for `expanded` (under Manage if shown).
 Set `expected_revision` to zero for new IDs or the current revision.
 Use `widget_stage` for manifest changes.
 Keep ID, compatible data and editable `source`.
