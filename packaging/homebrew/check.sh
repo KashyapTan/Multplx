@@ -39,6 +39,7 @@ for _ in {1..50}; do
   sleep 0.2
 done
 root="http://127.0.0.1:${port:?}"
+prior=$(python3 -I packaging/homebrew/prior-cask.py "$scratch" "$root")
 
 update_tap() {
   cp "$1" "$formula"
@@ -120,7 +121,7 @@ verify_launcher() {
   [[ -f "$stage/launcher-inode" && ! -L "$stage/launcher-inode" ]] || exit 1
   /usr/bin/stat -f "%i" "$launcher" | cmp - "$stage/launcher-inode"
   cmp "$launcher/Contents/MacOS/MultplxLauncher" "$stage/signed-launcher"
-  cmp macos/Packaging/Discovery.swift "$stage/Discovery.swift"
+  cmp "${2:-macos/Packaging/Discovery.swift}" "$stage/Discovery.swift"
   [[ $(cat "$launcher/Contents/Resources/prefix") == "$(brew --prefix)" ]] || exit 1
   grep -Fx preserved "$apps/Multplx.app/sentinel"
 }
@@ -239,7 +240,30 @@ brew uninstall --cask multplx-app
 # literal bracket must still protect a replacement, even an identical copy.
 custom="$scratch/Apps [work]"
 custom_app="$custom/Multplx (Homebrew).app"
+# Reuse the current formula and local bottle. Exercise the old cask's
+# actual uninstall steps before testing replacement protection on the new one.
+if [[ -n "$prior" ]]; then
+  cp "$scratch/candidate/formula.rb" "$scratch/prior/"
+  update_tap "$scratch/prior/formula.rb"
+fi
 brew install --appdir="$custom" "$companion"
+if [[ -n "$prior" ]]; then
+  [[ ! -e "$launcher" && ! -L "$launcher" ]] || exit 1
+  launcher="$custom_app" verify_launcher "$prior" "$scratch/http/prior/Discovery.swift"
+  update_tap "$scratch/candidate/formula.rb"
+  brew upgrade --cask multplx-app
+  [[ ! -e "$launcher" && ! -L "$launcher" ]] || exit 1
+fi
+launcher="$custom_app" verify_launcher "$version"
+if [[ -n "$prior" ]]; then
+  # Observe this temporary path without opening Finder during the swap.
+  # The Applications installs still require discovery before first launch.
+  "$scratch/registered" "$brew_id.launcher" "$custom_app" 1 || {
+    [[ $? == 1 ]] || exit 1
+    echo "No passive Launch Services listing in the temporary test folder"
+  }
+  echo "Verified reconstructed previous-main cask $prior upgrade to $version in the custom Applications folder"
+fi
 mv "$custom_app" "$scratch/owned"
 cp -R "$scratch/owned" "$custom_app"
 if brew uninstall --cask multplx-app; then echo "Removed an unowned copy" >&2; exit 1; fi
