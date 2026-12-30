@@ -1720,7 +1720,7 @@ extension WidgetExtensionClientTests {
 
     @Test(arguments: ["lost", "denied"])
     func noStorageEventOrConflictForUnconfirmedOrDeniedWrites(_ failure: String) async throws {
-        let (peer, _, registry, item) = try await documentPeers()
+        let (peer, host, registry, item) = try await documentPeers()
         let home = try await registry.mount(item, on: "widget")
         let writer = try await registry.mount(item, on: "window")
         defer { home.disposed(); writer.disposed() }
@@ -1733,7 +1733,23 @@ extension WidgetExtensionClientTests {
             Issue.record("Expected save failure")
         } catch { #expect(!(error is WidgetStorageConflict)) }
         #expect(home.storage.notice == nil && writer.storage.notice == nil)
-        #expect(registry.error?.contains("save") == true)
+        let warning = try #require(registry.error)
+        #expect(warning.contains("save"))
+
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        let other = try #require(registry.items.last)
+        #expect(registry.error == warning)
+        if failure == "lost" {
+            await peer.interrupt("manage", with: .denied)
+            #expect(await !registry.perform(.disable, on: other))
+            #expect(registry.error == "Permission denied")
+        }
+        #expect(await registry.perform(.disable, on: other))
+        #expect(home.current && writer.current && registry.error == warning)
+        await registry.refresh()
+        #expect(registry.catalogLoaded && registry.error == nil)
         #expect(await peer.saved.count == (failure == "lost" ? 1 : 0))
         #expect(await peer.calls.filter { $0 == "call" }.count == 1)
     }
@@ -1758,8 +1774,12 @@ extension WidgetExtensionClientTests {
         case "remove": #expect(await registry.perform(.remove, on: item))
         case "disable": #expect(await registry.perform(.disable, on: item))
         case "scope":
+            registry.unconfirmedSave(in: writer.binding)
+            #expect(registry.error?.contains("save") == true)
             await peer.update(2, generation: 2)
             await host.refresh()
+            #expect(registry.binding != nil && registry.binding != writer.binding)
+            #expect(registry.error == nil)
         case "upgrade":
             await peer.replaceActiveCode()
             await host.refresh()
@@ -1770,6 +1790,10 @@ extension WidgetExtensionClientTests {
         await #expect(throws: NativeHostError.stale) { try await write.value }
         try await eventually { await peer.calls.contains("release_widget_mount") }
         #expect(await peer.saved.count == 1)
+        if change == "scope" {
+            try await eventually { registry.catalogLoaded && registry.binding != writer.binding }
+            #expect(registry.error == nil)
+        }
         if change == "close" || change == "rollback" {
             try await eventually { revisions == [1] }
             #expect(home.current && home.storage.notice == .updated)

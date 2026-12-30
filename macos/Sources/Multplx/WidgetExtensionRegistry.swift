@@ -7,9 +7,13 @@ import Observation
     let data = WidgetExtensionData()
     private(set) var items: [WidgetExtensionItem] = []
     private var notice: String?
+    private var hasUnconfirmedSave = false
     private var stoppedGenerations: [String: UInt64] = [:]
     var error: String? {
         if let notice { return notice }
+        if hasUnconfirmedSave {
+            return "Couldn’t confirm a widget save. Check your changes before trying again."
+        }
         // A successful edit can clear its notice without hiding the
         // existing Refresh action for another interrupted candidate.
         if attempted.values.contains(where: \.interrupted) {
@@ -110,6 +114,7 @@ import Observation
             changes = [:]
             items = []
             notice = nil
+            hasUnconfirmedSave = false
             startupError = nil
             verified = scope != nil && revision == 0 && failure == nil
             binding = scope
@@ -136,6 +141,7 @@ import Observation
 
     func refresh() async {
         notice = nil
+        hasUnconfirmedSave = false
         attempted = validating.map { [$0.id: ($0.revision, false)] } ?? [:]
         retry = UUID()
         scheduleRead()
@@ -384,7 +390,8 @@ import Observation
 
     func unconfirmedSave(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        notice = "Couldn’t confirm a widget save. Check your changes before trying again."
+        // Management receipts and catalog updates cannot confirm a document write.
+        hasUnconfirmedSave = true
     }
 
     func dismissReview(for session: WidgetExtensionSession) {
