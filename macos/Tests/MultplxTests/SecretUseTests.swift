@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -25,6 +26,37 @@ import Testing
         let displayed = try #require(reopened.review)
         await reopened.allow(displayed, always: false)
         #expect(SecretReviewDeadline(reopened)?.expires == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func shortReviewFitsWhileLongDestinationsScrollBeforeApproval(_ long: Bool) async throws {
+        let fixture = try await SecretUseFixture()
+        let decision = try await fixture.decision()
+        let path = long ? String(repeating: "reports/", count: 24) : ""
+        let address = "https://api.example.org/" + path + "stats"
+        await decision.prepare(.https(address))
+        let review = try #require(decision.review)
+        #expect(review.recipient.reviewDestination == address)
+
+        let sheet = SecretUseSheet(decision: decision)
+        let host = NSHostingView(rootView: sheet)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        func viewport(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.compactMap { viewport(in: $0) }.first
+        }
+        let scroll = try #require(viewport(in: host))
+        // A detached scroll view can report a zero-size document. Measure its
+        // actual content independently at the same width and text style.
+        let width = scroll.bounds.width - SecretUseSheet.reviewGutter.width
+        let document = NSHostingView(rootView: sheet.reviewDocument.frame(width: width)
+            .font(.astra(.body)).buttonStyle(AstraButtonStyle()))
+        let height = document.fittingSize.height
+        #expect(host.window == nil && document.window == nil)
+        #expect(height > 0 && scroll.bounds.height > 0)
+        #expect((height > scroll.bounds.height) == long)
+        #expect(await fixture.peer.calls.isEmpty)
     }
 
     @Test(arguments: [true, false])

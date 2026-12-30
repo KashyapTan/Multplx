@@ -20,7 +20,7 @@ struct SecretReviewDeadline: View {
             AstraIcon("clock-3", size: 12).accessibilityHidden(true)
             Text("Until \(time)").accessibilityLabel("Request expires at \(time)")
         }
-        .font(.astra(.subheadline)).foregroundStyle(.secondary)
+        .font(.astra(.subheadline)).foregroundStyle(AstraStyle.muted)
         .fixedSize(horizontal: false, vertical: true)
         .help("This request expires at \(time) if you haven’t responded.")
     }
@@ -48,7 +48,7 @@ struct SecretUseRow: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(verbatim: ticket.requester.name + " · " + ticket.request.alias)
-                        .foregroundStyle(.secondary).lineLimit(2)
+                        .foregroundStyle(AstraStyle.muted).lineLimit(2)
                     SecretReviewDeadline(ticket.request)
                 }
                 Spacer(minLength: 4)
@@ -89,35 +89,7 @@ struct SecretUseSheet: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("secret-use-close")
             }
-            AstraScrollView(gutter: .padded(trailing: 12)) {
-                VStack(alignment: .leading, spacing: 14) {
-                    identity
-                    Divider()
-                    if decision.approving {
-                        Text(verbatim: status).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("secret-use-status")
-                    } else if let review = decision.review {
-                        SecretActionSummary(recipient: review.recipient)
-                        Text("The agent gets only the outcome. Always allow saves this exact access even if the action fails. Change it in Settings → Secrets.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Button("Change destination") { decision.edit() }
-                            .disabled(busy).accessibilityIdentifier("secret-use-edit")
-                        HStack {
-                            Spacer()
-                            Button("Always allow") { confirm(review, always: true) }
-                                .accessibilityIdentifier("secret-use-always")
-                            Button("Allow once") { confirm(review, always: false) }
-                                .buttonStyle(AstraButtonStyle(primary: true))
-                                .accessibilityIdentifier("secret-use-once")
-                        }
-                        .disabled(busy)
-                    } else {
-                        destinationEditor
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(decision.stage == .preparing)
-            }
+            AstraScrollView(gutter: Self.reviewGutter) { reviewDocument }
             if !decision.approving { controls }
         }
         .padding(20).frame(width: 488, height: 454)
@@ -131,6 +103,37 @@ struct SecretUseSheet: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("secret-use-sheet")
+    }
+
+    static let reviewGutter = AstraScrollGutter.padded(trailing: 12)
+
+    // Keep both approvals below the exact recipient and warnings, even when they require scrolling.
+    var reviewDocument: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            identity
+            Divider()
+            if decision.approving {
+                Text(verbatim: status).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("secret-use-status")
+            } else if let review = decision.review {
+                SecretActionSummary(recipient: review.recipient)
+                Text("The agent gets only the outcome. Always allow saves this exact access even if the action fails. Change it in Settings → Secrets.")
+                    .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("Always allow") { confirm(review, always: true) }
+                        .accessibilityIdentifier("secret-use-always")
+                    Button("Allow once") { confirm(review, always: false) }
+                        .buttonStyle(AstraButtonStyle(primary: true))
+                        .accessibilityIdentifier("secret-use-once")
+                }
+                .disabled(busy)
+            } else {
+                destinationEditor
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(decision.stage == .preparing)
     }
 
     private var status: String {
@@ -150,7 +153,10 @@ struct SecretUseSheet: View {
             Button("Deny") { Task { await decision.deny() } }
                 .accessibilityIdentifier("secret-use-deny")
             Spacer()
-            if decision.review == nil && !local {
+            if decision.review != nil {
+                Button("Change destination") { decision.edit() }
+                    .accessibilityIdentifier("secret-use-edit")
+            } else if !local {
                 Button("Review destination", action: reviewAddress)
                     .accessibilityIdentifier("secret-use-review")
             }
@@ -182,7 +188,7 @@ struct SecretUseSheet: View {
             Text(verbatim: ticket.requester.name).font(.astra(.headline))
             Text(verbatim: [ticket.role, ticket.localAllowed ? "Full access" : "Workspace edit",
                             ticket.requester.fingerprint].joined(separator: " · "))
-                .font(.astra(.caption)).foregroundStyle(.secondary)
+                .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
             HStack(spacing: 8) {
                 Text("Secret")
                 Text(verbatim: ticket.request.alias).monospaced()
@@ -217,7 +223,7 @@ struct SecretUseSheet: View {
                     .accessibilityIdentifier("secret-use-invalid-address")
             }
             Text("The address stays hidden until review. Leave out credentials, queries and fragments.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(AstraStyle.muted).fixedSize(horizontal: false, vertical: true)
         }
         if decision.unavailable {
             Text("Can’t use this secret here. Check the destination and Settings → Secrets.")
