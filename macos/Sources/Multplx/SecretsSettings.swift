@@ -71,8 +71,8 @@ struct SecretsSettingsPane: View {
             if !saving && model.records == nil && model.issue == nil { refresh = UUID() }
         }
         .onDisappear { model.close() }
-        .sheet(item: Binding(get: { model.review }, set: { if $0 == nil { model.cancel() } })) { review in
-            SecretReviewSheet(model: model, request: review)
+        .sheet(item: model.reviewBinding) { [model] opened in
+            SecretReviewSheet(model: model, opened: opened)
         }
         .sheet(item: model.panelBinding, onDismiss: { refresh = UUID() }) { [model] panel in
             switch panel.content {
@@ -178,6 +178,13 @@ struct SecretsSettingsPane: View {
 }
 
 extension SecretsSettingsModel {
+    var reviewBinding: Binding<PresentedReview?> {
+        let opened = review
+        return Binding(get: { opened }, set: { next in
+            if next == nil, let opened { self.cancel(opened) }
+        })
+    }
+
     var panelBinding: Binding<Panel?> {
         let opened = panel
         return Binding(get: { opened }, set: { next in
