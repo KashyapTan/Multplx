@@ -7,15 +7,15 @@ import Observation
     let data = WidgetExtensionData()
     private(set) var items: [WidgetExtensionItem] = []
     private var notice: String?
-    private var hasUnconfirmedSave = false
+    private var saveWarningID: UUID?
+    var displayedSaveID: UUID? { notice == nil ? saveWarningID : nil }
     private var stoppedGenerations: [String: UInt64] = [:]
     var error: String? {
         if let notice { return notice }
-        if hasUnconfirmedSave {
+        if saveWarningID != nil {
             return "Couldn’t confirm a widget save. Check your changes before trying again."
         }
-        // A successful edit can clear its notice without hiding the
-        // existing Refresh action for another interrupted candidate.
+        // Interrupted candidates keep Refresh available across unrelated edits.
         if attempted.values.contains(where: \.interrupted) {
             return "Couldn’t verify the widget update. Refresh to check its status."
         }
@@ -114,7 +114,7 @@ import Observation
             changes = [:]
             items = []
             notice = nil
-            hasUnconfirmedSave = false
+            saveWarningID = nil
             startupError = nil
             verified = scope != nil && revision == 0 && failure == nil
             binding = scope
@@ -139,9 +139,9 @@ import Observation
         scheduleRead()
     }
 
-    func refresh() async {
-        notice = nil
-        hasUnconfirmedSave = false
+    func refresh(dismissingSave id: UUID? = nil) async {
+        if let id, id == displayedSaveID { saveWarningID = nil }
+        if id == nil { notice = nil }
         attempted = validating.map { [$0.id: ($0.revision, false)] } ?? [:]
         retry = UUID()
         scheduleRead()
@@ -390,8 +390,8 @@ import Observation
 
     func unconfirmedSave(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        // Management receipts and catalog updates cannot confirm a document write.
-        hasUnconfirmedSave = true
+        // Only a Refresh of this exact displayed warning may dismiss it.
+        saveWarningID = UUID()
     }
 
     func dismissReview(for session: WidgetExtensionSession) {

@@ -1748,10 +1748,48 @@ extension WidgetExtensionClientTests {
         }
         #expect(await registry.perform(.disable, on: other))
         #expect(home.current && writer.current && registry.error == warning)
-        await registry.refresh()
+        await registry.refresh(dismissingSave: registry.displayedSaveID)
         #expect(registry.catalogLoaded && registry.error == nil)
         #expect(await peer.saved.count == (failure == "lost" ? 1 : 0))
         #expect(await peer.calls.filter { $0 == "call" }.count == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func refreshDismissesOnlyTheDisplayedSaveWarning(_ saveFirst: Bool) async throws {
+        let (peer, host, registry, _) = try await documentPeers()
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        let scope = try #require(registry.binding)
+        let other = try #require(registry.items.last)
+        if saveFirst { registry.unconfirmedSave(in: scope) }
+        let queued = registry.displayedSaveID
+        await peer.interrupt("manage", with: .denied)
+        #expect(await !registry.perform(.disable, on: other))
+        if saveFirst {
+            // An earlier click must not dismiss the newer management error.
+            let earlier = try #require(queued)
+            await registry.refresh(dismissingSave: earlier)
+        } else {
+            registry.unconfirmedSave(in: scope)
+        }
+        #expect(registry.error == "Permission denied")
+        #expect(registry.displayedSaveID == nil)
+
+        await registry.refresh(dismissingSave: registry.displayedSaveID)
+        let displayed = try #require(registry.displayedSaveID)
+        #expect(registry.error?.contains("save") == true)
+        await registry.refresh() // Window Retry does not display the Settings warning.
+        #expect(registry.displayedSaveID == displayed)
+
+        // A queued click on the old warning cannot acknowledge the next save.
+        registry.unconfirmedSave(in: scope)
+        await registry.refresh(dismissingSave: displayed)
+        let latest = try #require(registry.displayedSaveID)
+        #expect(latest != displayed)
+        await registry.refresh(dismissingSave: latest)
+        #expect(registry.error == nil)
+        #expect(await !peer.calls.contains("call"))
     }
 
     @Test(arguments: ["close", "rollback", "revoke", "remove", "disable", "scope", "upgrade"])
