@@ -31,7 +31,9 @@ struct GitHubPullSummary: Equatable, Sendable {
     }
 
     func matches(_ details: GitHubPullDetails) -> Bool {
-        // Compare reported totals. A limited file preview can legitimately omit rows.
+        // Distinct returned files set a lower bound even when the old total was omitted.
+        // A partial preview can legitimately contain fewer rows than the new total.
+        if let changedFiles, changedFiles < details.files.count { return false }
         func compatible(_ latest: Int?, _ cached: Int?) -> Bool {
             latest == nil || cached == nil || latest == cached
         }
