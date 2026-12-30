@@ -63,6 +63,13 @@ extension Workspace {
             .map { "> " + $0 }.joined(separator: "\n") + "\n\n"
     }
 
+    private static func quoteSeparator(after draft: String) -> String {
+        guard let last = draft.last else { return "" }
+        guard last.isNewline else { return "\n\n" }
+        // Reuse the preceding quote's blank line. A CRLF pair is one Character.
+        return draft.dropLast().last?.isNewline == true ? "" : String(last)
+    }
+
     func open(_ target: NativeTarget, in snapshot: NativeHostSnapshot, selection: String?) {
         let source = Source(target, in: snapshot)
         if selection == nil {
@@ -180,6 +187,6 @@ extension Workspace {
         guard !draft.busy, !draft.unconfirmed, !drafts.managing, drafts.edit == nil else {
             throw WorkspaceFailure("Finish the current draft action before adding this reply.")
         }
-        draft.text += (draft.text.isEmpty ? "" : "\n\n") + Self.quote(message.text)
+        draft.text += Self.quoteSeparator(after: draft.text) + Self.quote(message.text)
     }
 }

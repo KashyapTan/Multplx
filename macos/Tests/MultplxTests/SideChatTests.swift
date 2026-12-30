@@ -107,6 +107,39 @@ import Testing
         #expect(await peer.writes.count == 2)
     }
 
+    @Test func consecutiveRepliesAddOnlyMissingLineBreaksToTheOriginalDraft() async throws {
+        let parent = ChatFixture.agent()
+        let first = side("side-one", parent: parent)
+        var second = side("side-two", parent: parent)
+        second.messages = [NativeMessage(id: "answer", role: "assistant",
+                                         text: "Three\r\n\r\n  Four", status: "completed")]
+        var snapshot = ChatFixture.projection([parent])
+        snapshot.sideChats = [first, second]
+        let (chat, peer) = try await ChatFixture.open(snapshot)
+        let source = SideChats.Source(parent.target, in: snapshot)
+        let main = chat.drafts.drafts(for: parent.target).draft
+        let one = try #require(chat.transcript(for: first).first)
+        let two = try #require(chat.transcript(for: second).first)
+
+        for (original, separator) in [
+            ("", ""), ("Notes", "\n\n"), ("Notes\n", "\n"), ("Notes\n\n", ""),
+            ("Notes\n\n\n\n", ""), ("Notes\r\n", "\r\n"), ("Notes\r\n\r\n", ""),
+            ("Notes\r\n\n", ""), (" \t ", "\n\n"), ("  Notes\n\tKeep indentation  ", "\n\n"), ("Notes  \n", "\n")
+        ] {
+            main.text = original
+            chat.sideChats.select(first.id, for: source)
+            try chat.sideChats.add(one, from: first.target, to: parent.target, source: source, chat: chat)
+            let expected = original + separator + "> One\n> Two\n\n"
+            #expect(main.text == expected)
+
+            chat.sideChats.select(second.id, for: source)
+            try chat.sideChats.add(two, from: second.target, to: parent.target, source: source, chat: chat)
+            #expect(main.text == expected + "> Three\n> \n>   Four\n\n")
+        }
+        #expect(main.attachments.isEmpty && !main.hasReferences)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func draftHistoryAndDelayedActionsStayWithTheirSource() async throws {
         let parent = ChatFixture.agent()
         let other = ChatFixture.agent("writer")
