@@ -196,6 +196,9 @@ The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the
 CI uses the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
 On a disposable Apple silicon Mac it builds two source generations, runs `brew bottle` and tests fresh installs and an upgrade over loopback HTTP.
 It checks Homebrew’s download requests and installation receipts, the app signature and launch, both commands and preservation of user data.
+It also builds the companion cask from checksummed launcher source and checks collisions, upgrades, removal and Launch Services registration.
+The formula sandbox cannot write to the user’s Applications folder.
+The cask manages a small launcher there and resolves the current formula at launch so the updater can keep checking the installed keg.
 The test exercises Homebrew’s normal installation path.
 It cannot guarantee acceptance by every Mac’s local security policy.
 Only a successful push build on `KashyapTan/Multplx` branch `main` can publish.
@@ -218,8 +221,8 @@ It uploads the tested bottle to a commit-specific GitHub prerelease and verifies
 The tag is `brew-<full commit ID>`.
 A prerelease never replaces the repository’s latest stable release.
 The separate tap job reconstructs the formula from the tested digests and Homebrew’s platform and Cellar metadata.
-The job updates `Formula/multplx.rb` on the tap’s `tap` branch.
-The first publication also replaces the original tap README if it still matches the bootstrap file exactly.
+The job updates `Formula/multplx.rb` and `Casks/multplx-app.rb` together on the tap’s `tap` branch.
+It replaces the tap README only when it still matches a known earlier template.
 Concurrent pushes use fast-forward updates and an ancestry check to prevent a delayed run from downgrading the tap.
 Rerun a failed job on the original main push after resolving the cause.
 If GitHub changes the archive bytes for an existing commit, verify the source and publish a new checked main revision.

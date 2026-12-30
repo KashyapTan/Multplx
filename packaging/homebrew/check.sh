@@ -8,8 +8,14 @@ git init --quiet -b tap "$tap"
 mkdir -p "$tap/Formula" "$scratch/http" "$RUNNER_TEMP/bottle"
 formula="$tap/Formula/multplx.rb"
 full=kashyaptan/multplx/multplx
+companion=kashyaptan/multplx/multplx-app
+apps="$HOME/Applications"
+launcher="$apps/Multplx (Homebrew).app"
+brew_id=com.kashyaptan.multplx.brew
+[[ ! -e "$apps/.retained-launcher" && ! -L "$apps/.retained-launcher" ]] || exit 1
+[[ ! -e "$launcher" && ! -L "$launcher" && ! -e "$apps/Multplx.app" && ! -L "$apps/Multplx.app" ]] || exit 1
 brew update
-export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_SUDO=1
 
 # Use distinct source archives so that an upgrade must remove an old asset.
 old="$scratch/old.tar.gz"
@@ -36,6 +42,11 @@ root="http://127.0.0.1:${port:?}"
 
 update_tap() {
   cp "$1" "$formula"
+  if [[ -f ${1%/*}/cask.rb ]]; then
+    mkdir -p "$tap/Casks"
+    cp "${1%/*}/cask.rb" "$tap/Casks/multplx-app.rb"
+    git -C "$tap" add Casks
+  fi
   git -C "$tap" add Formula
   git -C "$tap" -c user.name=test -c user.email=test@example.invalid commit -qm fixture
   if [[ -z ${checkout:-} ]]; then
@@ -64,6 +75,7 @@ build_bottle() {
   render
   update_tap "$dir/formula.rb"
   brew install --build-bottle "$full"
+  [[ -x "$(brew --prefix multplx)/libexec/multplx-register" && ! -e "$launcher" ]] || exit 1
   (cd "$dir" && brew bottle --json --no-rebuild "$full")
   bottles=("$dir"/*.bottle.json)
   [[ ${#bottles[@]} == 1 && -s ${bottles[0]} ]] || { echo "Expected one bottle receipt" >&2; exit 1; }
@@ -90,6 +102,42 @@ build_bottle() {
 build_bottle "$old" "$scratch/previous"
 build_bottle "$archive" "$scratch/candidate"
 
+# Use the public launcher source on main and the exact checkout over loopback on PRs.
+packaging/homebrew/cask.sh > "$scratch/candidate/cask.rb"
+if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REPOSITORY" != KashyapTan/Multplx ]]; then
+  cp macos/Packaging/Discovery.swift "$scratch/http/"
+  sed -i '' "s|^  url .*|  url \"$root/Discovery.swift\"|" "$scratch/candidate/cask.rb"
+fi
+sed 's/^  version .*/  version "1"/' "$scratch/candidate/cask.rb" > "$scratch/previous/cask.rb"
+swiftc packaging/homebrew/CheckRegistration.swift -o "$scratch/registered"
+verify_launcher() {
+  [[ -d "$launcher" && ! -L "$launcher" && -x "$launcher/Contents/MacOS/MultplxLauncher" ]] || exit 1
+  codesign --verify --deep --strict "$launcher"
+  plutil -extract CFBundleIdentifier raw "$launcher/Contents/Info.plist" | grep -Fx "$brew_id.launcher"
+  cmp macos/Packaging/Discovery.swift "$(brew --caskroom)/multplx-app/$1/Discovery.swift"
+  [[ $(cat "$launcher/Contents/Resources/prefix") == "$(brew --prefix)" ]] || exit 1
+  grep -Fx preserved "$apps/Multplx.app/sentinel"
+}
+
+support="$HOME/Library/Application Support/Multplx"
+workspace_home="$support/Workspace"
+snapshot="$support/History/last-workspace.json"
+verify_discovery() {
+  # Check the passive result first. On Macs with deferred discovery, Finder
+  # registers apps as it encounters them while browsing Applications.
+  if ! "$scratch/registered" "$brew_id.launcher" "$launcher" 20; then
+    echo "Passive lookup missed the launcher. Browsing the Applications folder before first launch."
+    /usr/bin/open -a Finder "$apps"
+    "$scratch/registered" "$brew_id.launcher" "$launcher" 60
+  fi
+  mdfind -onlyin "$apps" "kMDItemCFBundleIdentifier == '$brew_id.launcher'" | grep -Fx "$launcher" ||
+    echo "Spotlight indexing unavailable or pending before first launch"
+  if pgrep -x Multplx || pgrep -x MultplxLauncher || [[ -e "$workspace_home" || -e "$snapshot" ]]; then
+    echo "Unexpected launch or workspace initialization during discovery" >&2
+    exit 1
+  fi
+}
+
 # Check the installed product after Homebrew relocation, including the private
 # host hashes and protocol versions the app itself requires before connecting.
 swiftc macos/Sources/HostBridge/BundleManifest.swift macos/Packaging/Verify.swift -o "$scratch/verify-app"
@@ -114,19 +162,74 @@ verify_pour "$scratch/previous"
 workspace multplx paths
 marker="$scratch/upgrade/data/multplx/runtime/docs/homebrew-upgrade-fixture"
 saved="$scratch/upgrade/data/multplx/home/data/retained"
+"$scratch/registered" "$brew_id" "$(brew --prefix multplx)/libexec/Multplx.app" 20
+# Existing formula users can add the launcher without disturbing a standalone app.
+mkdir -p "$apps/Multplx.app"
+echo preserved > "$apps/Multplx.app/sentinel"
+ln -s "$scratch/missing" "$launcher"
+if brew install --appdir="$apps" "$companion"; then echo "Accepted a foreign link" >&2; exit 1; fi
+[[ $(readlink "$launcher") == "$scratch/missing" ]] || exit 1
+unlink "$launcher"
+brew install --appdir="$apps" "$full" "$companion"
+verify_launcher 1
+verify_discovery
 test -f "$marker"
 echo retained > "$saved"
-update_tap "$scratch/candidate/formula.rb"
+# First advance only the formula, as the in-app updater does.
+mkdir "$scratch/transition"
+cp "$scratch/candidate/formula.rb" "$scratch/transition/"
+cp "$scratch/previous/cask.rb" "$scratch/transition/"
+update_tap "$scratch/transition/formula.rb"
 brew upgrade multplx
+verify_launcher 1
+# Make a broken next cask and require rollback to the old signed launcher.
+sed 's|run "/usr/bin/swiftc"|run "/usr/bin/false"|' "$scratch/candidate/cask.rb" > "$scratch/transition/cask.rb"
+update_tap "$scratch/transition/formula.rb"
+if brew upgrade --cask multplx-app; then echo "Expected cask build failure" >&2; exit 1; fi
+verify_launcher 1
+update_tap "$scratch/candidate/formula.rb"
+brew upgrade multplx multplx-app
+version=$(git rev-list --first-parent --count HEAD)
+verify_launcher "$version"
 verify_pour "$scratch/candidate"
 workspace mx spawn --help > /dev/null
 workspace multplx paths
 test ! -e "$marker"
 grep -Fx retained "$saved"
 
+# Refuse a swapped target. Cleanup must use the installed receipt rather than
+# the current formula binary or any other copy of Multplx.
+mv "$launcher" "$apps/.retained-launcher"
+ln -s "$apps/Multplx.app" "$launcher"
+if brew uninstall --cask multplx-app; then echo "Removed a replacement" >&2; exit 1; fi
+[[ $(readlink "$launcher") == "$apps/Multplx.app" ]] || exit 1
+unlink "$launcher"
+mv "$apps/.retained-launcher" "$launcher"
+brew uninstall --cask multplx-app
+[[ ! -e "$launcher" && ! -L "$launcher" ]] || exit 1
+
+# Homebrew path guards expand brackets as globs. A custom folder with a
+# literal bracket must still protect a replacement, even an identical copy.
+custom="$scratch/Apps [work]"
+custom_app="$custom/Multplx (Homebrew).app"
+brew install --appdir="$custom" "$companion"
+mv "$custom_app" "$scratch/owned"
+cp -R "$scratch/owned" "$custom_app"
+if brew uninstall --cask multplx-app; then echo "Removed an unowned copy" >&2; exit 1; fi
+codesign --verify --strict "$custom_app"
+mv "$custom_app" "$scratch/unowned"
+mv "$scratch/owned" "$custom_app"
+brew uninstall --cask multplx-app
+[[ ! -e "$custom_app" && ! -L "$custom_app" ]] || exit 1
+
 brew uninstall multplx
 brew trust --formula "$full"
 brew install multplx
+verify_pour "$scratch/candidate"
+brew uninstall multplx
+brew install --appdir="$HOME/Applications" kashyaptan/multplx/multplx kashyaptan/multplx/multplx-app
+verify_launcher "$version"
+verify_discovery
 verify_pour "$scratch/candidate"
 brew test multplx
 app=$(realpath "$(brew --prefix multplx)/libexec/Multplx.app")
@@ -134,9 +237,6 @@ XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data" XDG_BIN_HOME="$s
   packaging/homebrew/test-runtime.sh "$app"
 
 # A fresh native launch must not bootstrap either a default or an XDG CLI home.
-support="$HOME/Library/Application Support/Multplx"
-workspace_home="$support/Workspace"
-snapshot="$support/History/last-workspace.json"
 check_cli_absent() {
   local path
   for path in "$HOME/.config/multplx" "$HOME/.local/share/multplx" "$scratch/app-cli"; do
@@ -146,7 +246,7 @@ check_cli_absent() {
 check_cli_absent
 [[ ! -e "$workspace_home" && ! -e "$snapshot" ]] || { echo "Expected a fresh Mac workspace" >&2; exit 1; }
 XDG_CONFIG_HOME="$scratch/app-cli/config" XDG_DATA_HOME="$scratch/app-cli/data" \
-  XDG_BIN_HOME="$scratch/app-cli/bin" multplx --app
+  XDG_BIN_HOME="$scratch/app-cli/bin" /usr/bin/open -b "$brew_id.launcher"
 
 # A process name alone cannot establish readiness. Only a successful private
 # host handshake saves the first native snapshot, as an offline recovery copy.
@@ -168,4 +268,11 @@ check_process "$pid" Multplx
 host=$(pgrep -P "$pid" -x multplx-host || true)
 check_process "$host" multplx-host
 kill -0 "$pid" "$host"
+check_cli_absent
+"$scratch/registered" "$brew_id.launcher" "$launcher" 20
+"$scratch/registered" "$brew_id" "$app" 20
+# The long-standing terminal shortcut still targets this same running app.
+XDG_CONFIG_HOME="$scratch/app-cli/config" XDG_DATA_HOME="$scratch/app-cli/data" \
+  XDG_BIN_HOME="$scratch/app-cli/bin" multplx --app
+[[ $(pgrep -x Multplx) == "$pid" ]] || exit 1
 check_cli_absent

@@ -4,8 +4,15 @@ set -euo pipefail
 script=$(realpath "$0")
 resources=${script%/*}
 tool=${0##*/}
+app=${resources%/Contents/Resources}
+# Formula installs run in Homebrew's sandbox. Register the native bundle
+# when the user invokes multplx, outside the build and postinstall phases.
+# A headless session must still be able to use the terminal.
+if [[ $tool == multplx && $app =~ /Cellar/multplx/[1-9][0-9]*/libexec/Multplx\.app$ ]]; then
+  "${app%/*}/multplx-register" "$app" >/dev/null 2>&1 || true
+fi
 if [[ $tool == multplx && $# == 1 && $1 == --app ]]; then
-  exec /usr/bin/open "${resources%/Contents/Resources}"
+  exec /usr/bin/open "$app"
 fi
 
 config=${XDG_CONFIG_HOME:-"$HOME/.config"}/multplx

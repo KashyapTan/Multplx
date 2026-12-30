@@ -50,6 +50,9 @@ fn request(stream: &mut TcpStream) -> Option<String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .ok()?;
+    // macOS can inherit O_NONBLOCK from the listener. Only accept should
+    // poll. Reads between browser fragments must honor the socket timeout.
+    stream.set_nonblocking(false).ok()?;
     let mut bytes = Vec::new();
     while bytes.len() < 16384 && Instant::now() < until {
         let mut buf = [0u8; 1024];
@@ -102,4 +105,68 @@ pub(super) fn parse(
             .filter(|v| !v.is_empty() && v.len() <= 4096 && v.bytes().all(|b| b.is_ascii_graphic()))
             .map(|v| v.into_owned()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustix::fs::{OFlags, fcntl_getfl};
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        // Reproduce macOS listener flag inheritance on every platform.
+        stream.set_nonblocking(true).unwrap();
+        (stream, client)
+    }
+
+    #[test]
+    fn fragmented_callback_waits_for_the_remaining_headers() {
+        let (mut stream, mut browser) = pair();
+        let probe = stream.try_clone().unwrap();
+        let prefix = b"GET /callback?state=ok&code=fixture HTTP/1.1\r\n";
+        let headers = b"Host: 127.0.0.1:1\r\n\r\n";
+        browser.write_all(prefix).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let queued = || rustix::io::ioctl_fionread(&probe).unwrap();
+        while queued() != prefix.len() as u64 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Do not send the last fragment until the first has been consumed.
+                while queued() != 0 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert!(!fcntl_getfl(&probe).unwrap().contains(OFlags::NONBLOCK));
+                assert!(probe.read_timeout().unwrap().is_some());
+                assert!(probe.write_timeout().unwrap().is_some());
+                browser.write_all(headers).unwrap();
+            });
+            let text = request(&mut stream).unwrap();
+            assert_eq!(
+                parse(&text, "127.0.0.1:1", "ok", "", false),
+                Some(Some("fixture".into()))
+            );
+        });
+    }
+
+    #[test]
+    fn incomplete_callback_fails_on_disconnect_or_timeout() {
+        let (mut stream, mut browser) = pair();
+        browser.write_all(b"GET /callback?state=ok").unwrap();
+        browser.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(request(&mut stream).is_none());
+
+        let (mut stream, _browser) = pair();
+        assert!(request(&mut stream).is_none());
+        assert_eq!(stream.read_timeout().unwrap(), Some(Duration::from_secs(1)));
+        assert_eq!(
+            stream.write_timeout().unwrap(),
+            Some(Duration::from_secs(1))
+        );
+    }
 }

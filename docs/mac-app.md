@@ -9,16 +9,17 @@ The [command-line workspace](getting-started.md#prerequisites) keeps its own tas
 ## Availability and installation
 
 Use macOS 14 or later on Apple silicon.
-With [Homebrew](getting-started.md#install-with-homebrew), install the formula and open the app.
+With [Homebrew](getting-started.md#install-with-homebrew), use the same command for a new install or to add the Applications launcher to an existing formula.
 
 ```sh
-brew install kashyaptan/multplx/multplx
-multplx --app
+brew install --appdir="$HOME/Applications" kashyaptan/multplx/multplx kashyaptan/multplx/multplx-app
 ```
 
-This trusts the named formula and installs both the app and the Multplx commands.
+Open **Multplx (Homebrew)** from your user Applications folder or search for it in Spotlight after indexing.
+The named formula installs the app and commands.
+The companion cask builds the launcher locally with Apple Command Line Tools.
 The Homebrew app uses an ad hoc signature without Apple notarization.
-If your organization requires a local build, see the [source build and Finder shortcut](getting-started.md#install-with-homebrew).
+If your organization requires a local build, see the [source build and launcher instructions](getting-started.md#install-with-homebrew).
 For a separate development workspace, follow [Native Mac builds](../CONTRIBUTING.md#native-mac-builds) and open `macos/dist/Multplx.app`.
 If macOS rejects the signature or Multplx reports a changed component, preserve the workspace and get an intact build your administrator permits.
 Keep macOS security checks enabled.
@@ -1400,13 +1401,13 @@ If background work is enabled, choose **Turn off** beside **Keep active work run
 
 #### Homebrew
 
-Open the installed Homebrew app with `multplx --app`.
+Open **Multplx (Homebrew)** from Applications or use `multplx --app`.
 Choose **Update** in the notice to upgrade the Multplx formula and reopen the app automatically.
 Homebrew updates the app and the Multplx commands together.
 Your workspace stays in Application Support.
 
 If the update fails, follow the message before choosing **Retry** or **Reopen** where offered.
-If Homebrew is still installing, wait for it to finish before reopening with `multplx --app`.
+If Homebrew is still installing, wait for it to finish before reopening the app.
 You can also [upgrade in Terminal](getting-started.md#update-or-remove-a-homebrew-installation).
 
 #### Standalone and development builds

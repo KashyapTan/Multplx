@@ -129,4 +129,8 @@ if [[ $channel == homebrew ]]; then
   cp Homebrew.sh "$resources/mx"
 fi
 python3 Packaging/seal.py "$app" "$channel" "$identity" "$version" "$build" "${1:-}"
+if [[ ${1:-} == --install ]]; then
+  swift -D DEVELOPMENT_INSTALL Packaging/Discovery.swift "$output/Multplx.app" ||
+    echo "Installed Multplx, but macOS could not register it. Open it from Applications." >&2
+fi
 echo "Built $output/Multplx.app"
