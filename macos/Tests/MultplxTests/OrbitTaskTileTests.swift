@@ -154,6 +154,43 @@ struct OrbitTaskTileTests {
         #expect(TaskTilePlacement.restore(defaults.data(forKey: "orbit.tasks.layout.preview") ?? Data()) == slot.placement)
     }
 
+    @Test func wideningAnUpperTaskCardKeepsItsSlotAfterRelease() async throws {
+        let suite = "orbit-test-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = WidgetPreferences.key("preview")
+        var layout = WidgetLayout()
+        let preferred = TaskTilePlacement(right: true, width: 312, height: 244)
+        layout.enable(.questions, true)
+        layout.place(.tasks, at: preferred)
+        layout.place(.questions, at: preferred)
+        defaults.set(try #require(layout.data), forKey: key)
+        let workspace = Workspace(demo: true, welcomeDefaults: defaults)
+        let snapshot = try #require(workspace.store.snapshot)
+        let area = try #require(TaskTileArea(CGSize(width: 1291, height: 900)))
+        let view = HostedView(OrbitTaskTile(workspace: workspace, snapshot: snapshot)
+            .defaultAppStorage(defaults), width: area.size.width, height: area.size.height)
+        defer { view.close() }
+        view.host.layoutSubtreeIfNeeded()
+        let plan = MixedWidgetPlan(area: area, items: layout.board([]), page: 0)
+        let task = try #require(plan.slots.first { $0.id == .native(.tasks) })
+        #expect(task.placement.bottom == 276)
+        let rect = area.frame(task.placement)
+        let start = CGPoint(x: rect.minX + 7, y: rect.minY + 7)
+        try dragHandle(in: view, from: start, to: CGPoint(x: start.x - 4, y: start.y))
+        try await view.wait(for: "saved width") {
+            WidgetLayout(data: defaults.data(forKey: key) ?? Data())[.tasks].placement.width == 316
+        }
+        let restored = WidgetLayout(data: try #require(defaults.data(forKey: key)))
+        #expect(restored[.tasks].placement == TaskTilePlacement(right: true, width: 316, height: 244))
+        let larger = try #require(TaskTileArea(CGSize(width: 1440, height: 1000)))
+        for viewport in [area, larger] {
+            let next = MixedWidgetPlan(area: viewport, items: restored.board([]), page: 0)
+            #expect(next.slots.map(\.id) == plan.slots.map(\.id))
+            #expect(next.slots.map(\.placement.bottom) == [24, 276])
+        }
+    }
+
     @Test func hostedTitleMoveAndCornerDragsKeepTaskClosed() async throws {
         let suite = "orbit-test-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -317,11 +317,14 @@ struct WidgetFrame<Content: View>: View {
 
     private func commit(_ value: TaskTilePlacement, resizing: Bool? = nil) {
         var item = slot.item
-        item.placement = value
         if resizing == true {
-            guard let preferred = slot.preferredResize(to: value) else { return }
-            item.placement = preferred
-        } else if resizing == false {
+            guard let resize = slot.preferredResize(to: value, in: area) else { return }
+            item.placement = resize.placement
+            update(item, resize.priority)
+            return
+        }
+        item.placement = value
+        if resizing == false {
             item.placement.width = slot.item.placement.width
             item.placement.height = slot.item.placement.height
         }

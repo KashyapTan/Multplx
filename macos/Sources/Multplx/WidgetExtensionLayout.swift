@@ -107,6 +107,7 @@ extension WidgetLayout {
             self[kind].hidden = item.hidden
             self[kind].collapsed = item.collapsed
             if priority { place(kind, at: item.placement) }
+            else { self[kind].placement = item.placement }
         case .custom:
             custom.save(item, priority: priority)
         }
