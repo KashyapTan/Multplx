@@ -4,6 +4,14 @@ use super::*;
 use std::time::{Duration, Instant};
 
 const PROMPT: &str = "Predict one natural follow-up the user might type, in their language and style. Reply in 2–6 words on one line, or stay silent if unclear. No tools or explanation.";
+const TITLE: &str = r#"Return only JSON {"title":"..."}. Name the subject of the first user message in their language in 2–6 short words. Use topic words from their message only. Do not repeat their prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
+const BOTH: &str = r#"Return only JSON {"title":"...","suggestion":"..."}, in the user's language. Title: name the subject of the first user message in 2–6 short words using only its topic words. Suggestion: predict a natural follow-up they might type in 2–6 words, or null if unclear. Never repeat the prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
+
+#[derive(serde::Deserialize)]
+struct Fields {
+    title: Option<Value>,
+    suggestion: Option<Value>,
+}
 
 #[derive(Default)]
 pub(super) struct Suggestion {
@@ -17,7 +25,7 @@ pub(super) struct Suggestion {
 
 impl Adapter {
     pub(super) fn arm_suggestion(&mut self, id: &str, input: &[Value]) {
-        if self.config.prompt_suggestions
+        if (self.config.prompt_suggestions || self.config.thread_title)
             && self.config.native_command_message.as_deref() == Some(id)
             && !self.config.probe
             && !self.config.verify_checkpoint
@@ -54,13 +62,19 @@ impl Adapter {
         {
             return None;
         }
+        let prompt = match (self.config.thread_title, self.config.prompt_suggestions) {
+            (true, true) => BOTH,
+            (true, false) => TITLE,
+            (false, true) => PROMPT,
+            (false, false) => return None,
+        };
         self.next += 1;
         self.suggestion.request = Some(self.next);
         self.suggestion.deadline = Some(Instant::now() + Duration::from_secs(8));
         Some(Output::Send(
             json!({"id":self.next,"method":"thread/sample","params":{
                 "threadId":self.session,"expectedTurnId":self.turn,"allowInProgressTurn":true,
-                "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":PROMPT
+                "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":prompt
             }}),
         ))
     }
@@ -186,11 +200,53 @@ impl Adapter {
                 || matches!(self.phase, Phase::Settling | Phase::Done)
                     && self.end == Some(End::Completed))
             && self.settled()
-            && let Some(text) = result["text"].as_str()
-            && self.assigned_skill(text).is_none()
-            && let Some(offer) = prompt_suggestion(&self.turn, text)
+            && let Some(text) = result["text"].as_str().filter(|s| s.len() <= 1024)
         {
-            out.push(offer);
+            // Never feed a title or an unparsed envelope to the composer.
+            // Each requested field is usable independently of the other.
+            let fields = if self.config.thread_title {
+                if !text.trim_start().starts_with('{') {
+                    return Some(out);
+                }
+                let Ok(fields) = serde_json::from_str::<Fields>(text) else {
+                    return Some(out);
+                };
+                Some(fields)
+            } else {
+                None
+            };
+            let requested_title = fields
+                .as_ref()
+                .and_then(|f| f.title.as_ref())
+                .and_then(Value::as_str);
+            if let Some(title) = requested_title
+                && let Some(title) = suggestion_text(title)
+                && self.assigned_skill(title).is_none()
+            {
+                out.push(event(Event::ThreadTitle {
+                    turn: self.turn.clone(),
+                    text: title.to_owned(),
+                }));
+            }
+            let suggestion = match &fields {
+                Some(fields) => fields
+                    .suggestion
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .filter(|s| {
+                        !s.contains(['{', '}'])
+                            && !requested_title
+                                .is_some_and(|t| t.trim().eq_ignore_ascii_case(s.trim()))
+                    }),
+                None => Some(text),
+            };
+            if self.config.prompt_suggestions
+                && let Some(text) = suggestion
+                && self.assigned_skill(text).is_none()
+                && let Some(offer) = prompt_suggestion(&self.turn, text)
+            {
+                out.push(offer);
+            }
         }
         Some(out)
     }

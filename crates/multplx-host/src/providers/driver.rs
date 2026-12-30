@@ -608,9 +608,14 @@ impl Session {
                     && self.config.prompt_suggestions
                     && matches!(self.config.provider.as_str(), "claude" | "codex")
                     && self.turn.as_ref() == Some(turn) => {}
+            Event::ThreadTitle { turn, .. }
+                if self.phase == Phase::Active
+                    && self.config.thread_title
+                    && self.config.provider == "codex"
+                    && self.turn.as_ref() == Some(turn) => {}
             Event::SampleUsage { turn, .. }
                 if running
-                    && self.config.prompt_suggestions
+                    && (self.config.prompt_suggestions || self.config.thread_title)
                     && self.config.provider == "codex"
                     && self.turn.as_ref() == Some(turn) => {}
             Event::Progress(_) if self.phase != Phase::Terminal => {}
@@ -712,7 +717,9 @@ impl Driver {
             bridge,
             adapter,
             sample: route
-                .filter(|_| config.prompt_suggestions && config.provider == "codex")
+                .filter(|_| {
+                    (config.prompt_suggestions || config.thread_title) && config.provider == "codex"
+                })
                 .map(|(worker, _)| SamplePermit(worker.route.clone())),
             state: Session::new(config),
         })
@@ -939,7 +946,7 @@ impl Driver {
     }
 
     pub(super) fn suggestions_enabled(&self) -> bool {
-        self.state.config.prompt_suggestions
+        self.state.config.prompt_suggestions || self.state.config.thread_title
     }
 
     pub(super) fn awaiting_prompt_suggestion(&self) -> bool {
@@ -989,7 +996,13 @@ impl Driver {
                 let expired = cancelled() || std::time::Instant::now() >= until;
                 events.retain(|event| match event {
                     Event::PromptSuggestion { turn, .. } if !expired => {
-                        Some(turn) == self.state.turn.as_ref()
+                        self.state.config.prompt_suggestions
+                            && Some(turn) == self.state.turn.as_ref()
+                    }
+                    Event::ThreadTitle { turn, .. } if !expired => {
+                        provider == "codex"
+                            && self.state.config.thread_title
+                            && Some(turn) == self.state.turn.as_ref()
                     }
                     Event::SampleUsage { turn, .. } if provider == "codex" => {
                         Some(turn) == self.state.turn.as_ref()
@@ -1079,6 +1092,17 @@ mod tests {
             session.config.provider = provider.into();
             assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));
             assert_eq!(session.observe(&usage), Err(Error::Protocol));
+            let title = |turn: &str| Event::ThreadTitle {
+                turn: turn.into(),
+                text: "Release plan".into(),
+            };
+            assert_eq!(session.observe(&title("t")), Err(Error::Protocol));
+            session.config.thread_title = true;
+            assert_eq!(session.observe(&title("stale")), Err(Error::Protocol));
+            assert_eq!(session.observe(&title("t")).is_ok(), provider == "codex");
+            assert_eq!(session.observe(&usage).is_ok(), provider == "codex");
+            assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));
+            session.config.thread_title = false;
             session.config.prompt_suggestions = true;
             assert_eq!(session.observe(&offer("stale")), Err(Error::Protocol));
             assert_eq!(session.observe(&offer("t")).is_ok(), provider != "cursor");

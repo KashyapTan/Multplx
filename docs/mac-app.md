@@ -287,7 +287,7 @@ An empty draft disappears from the list when you leave it.
 Each draft keeps the project selected when you opened it, or uses a private workspace if none was selected.
 Check the model and reasoning effort in the composer before sending your first message.
 Drafts stay off the graph and out of **Tasks** until you send a message.
-After you send a message, its opening words become the thread title.
+Sending the first message gives the thread a [short title](#chat-titles).
 Other agents see a label such as **Thread 1** in their directory.
 
 Select the thread on Home or in **Threads** to continue.
@@ -299,6 +299,21 @@ The orchestrator receives no automatic updates from that branch.
 
 After the first message, it can [exchange messages with other agents](#how-agents-message-each-other) in the session.
 Use [@ references](#reference-another-chat) to share a conversation with it.
+
+### Chat titles
+
+Multplx gives each new session or individual thread a two- to six-word title on your Mac when you send the first message.
+You can find the title in **Chat history** for a session, or in **Threads** and on Home for an individual thread.
+The orchestrator keeps its role label. Existing conversations and named tasks keep their names.
+
+For a short text opening, Codex can refine the title once when it answers.
+Multplx requests low effort on the conversation’s model, with no tools or new chat turn.
+It skips this request for drafts, attachments, chat references, recognized secrets and messages over 1,024 bytes.
+Claude Code, Cursor and chats without a usable reply keep the local title. Multplx never retries or switches providers for a title.
+
+Codex uses the conversation context, so even a short title can count toward plan limits or incur API charges.
+When [prompt suggestions](#prompt-suggestions) are on, the first title and suggestion share a single request.
+Turning suggestions off still allows the title request.
 
 ### Find an agent, message or decision
 
@@ -432,7 +447,7 @@ In the composer, press Tab or click the Tab key beside the suggestion to insert 
 Press Escape, start typing or paste text to dismiss it.
 
 Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
-Codex makes at most one low-effort request on the conversation’s model per eligible turn. Either provider may return no suggestion.
+Codex makes at most one low-effort request on the conversation’s model per eligible turn, including any [chat title](#chat-titles). Either provider may return no suggestion.
 Cached input can still incur charges, so savings are not guaranteed.
 The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
 

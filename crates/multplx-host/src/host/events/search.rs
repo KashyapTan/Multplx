@@ -194,7 +194,12 @@ impl State {
                         text: m.text.as_str().into(),
                         time: None,
                     });
-                std::iter::once(record("agent", agent.name.as_str().into()))
+                let name = if agent.target.is_worker_thread() {
+                    chat.saved_title().unwrap_or(&agent.name)
+                } else {
+                    &agent.name
+                };
+                std::iter::once(record("agent", name.into()))
                     .chain(assignment.map(|item| record("task", item.text.as_str().into())))
                     .chain(assignment.map(|_| record("task_id", origin.task_id.as_str().into())))
                     .chain(earlier)
@@ -435,7 +440,7 @@ impl State {
                 continue;
             }
             let title = titles.entry(session).or_insert_with(|| {
-                if public(root.session_preview()) {
+                if root.saved_title().is_some() || public(root.session_preview()) {
                     label(&root.session_title()).unwrap_or_else(|| "New session".into())
                 } else {
                     "Session".into()

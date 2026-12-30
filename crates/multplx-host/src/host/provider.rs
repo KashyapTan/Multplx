@@ -59,6 +59,8 @@ pub(super) struct Dispatch {
     pub(super) new_session: bool,
     #[serde(skip)]
     pub(super) sample_recorded: bool,
+    #[serde(skip)]
+    pub(super) title: Option<titles::Title>,
     pub(super) tools: BTreeSet<String>,
     pub(super) terminal: Option<Outcome>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -84,6 +86,7 @@ pub(super) struct Run {
     // This capability expires with the live run, even across a restart.
     pub(super) markdown: markdown_images::Pending,
     pub prompt_suggestions: bool,
+    pub thread_title: bool,
     pub suggestion_cancelled: bool,
     pub started: Instant,
     pub target: Target,
@@ -350,6 +353,7 @@ impl State {
         chat.agent.context_window = None;
         chat.execution = Some(Dispatch {
             prelaunch: true,
+            title: chat.reserve_title(),
             ..Dispatch::default()
         });
         chat.agent.reason = None;
@@ -744,6 +748,7 @@ impl Host {
         let started = Instant::now();
         let catalog = probe.as_ref().and_then(|p| p.catalog.clone());
         let prompt_suggestions = config.prompt_suggestions;
+        let thread_title = config.thread_title;
         let execution = Execution::launch_as(
             config,
             target.clone(),
@@ -782,6 +787,7 @@ impl Host {
             Run {
                 markdown: Default::default(),
                 prompt_suggestions,
+                thread_title,
                 suggestion_cancelled: false,
                 started,
                 target,
@@ -1119,6 +1125,10 @@ impl Host {
             config.native_command_message = chat.native_command_message();
             config.prompt_suggestions = state.prompt_suggestions_for(chat)
                 && !state.native.invokes_claude_skill(&config, chat);
+            config.thread_title = chat.execution.as_ref().is_some_and(|d| d.title.is_some())
+                && state.sample_eligible(chat)
+                && config.provider == "codex"
+                && config.resume.is_none();
         }
         if chat.compacting() {
             config.instructions.clear();
@@ -1136,6 +1146,10 @@ impl Host {
         // execution lifetime. A stale hint must never abort a later run.
         if let Observation::Event(Event::PromptSuggestion { turn, text }) = observation {
             self.prompt_suggestion(id, &turn, text);
+            return Ok(());
+        }
+        if let Observation::Event(Event::ThreadTitle { turn, text }) = observation {
+            self.apply_title(id, &turn, &text);
             return Ok(());
         }
         self.store.verify()?;
@@ -1519,7 +1533,7 @@ impl Host {
                 } => {
                     // Charge a genuine sample once, even if subsequent input
                     // or a setting change already dismissed the hint.
-                    if !run.prompt_suggestions
+                    if !(run.prompt_suggestions || run.thread_title)
                         || run.provider != "codex"
                         || target.turn_id.as_ref() != Some(&turn)
                         || target.session_id.is_none()

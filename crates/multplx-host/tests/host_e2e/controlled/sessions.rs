@@ -344,6 +344,14 @@ fn chat_reference(provider: &str) {
     };
     host.queue("orchard first");
     let source = host.idle();
+    assert_eq!(
+        source["workspace_sessions"][0]["title"],
+        "Orchard discussion"
+    );
+    assert_eq!(
+        agent(&source, "main")["chat_reference"]["session_title"],
+        "Orchard discussion"
+    );
     let fresh = create(&mut host, &source);
     assert_eq!(agent(&fresh, "main")["provider"], provider);
     let target = main_target(&fresh);

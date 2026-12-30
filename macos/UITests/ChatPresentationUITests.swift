@@ -995,7 +995,9 @@ extension ChatUITests {
         let app = try await launch(connectedChat: true, profile: "preferences")
         let mainDraft = "Keep the release checklist here"
         let plan = "Plan the launch"
+        let planTitle = "Launch plan"
         let notes = "Draft release notes"
+        let notesTitle = "Release notes draft"
         let editor = element("worker-composer", app)
         let model = app.buttons["worker-composer-model"]
         let usage = app.buttons["worker-composer-context"]
@@ -1042,7 +1044,7 @@ extension ChatUITests {
         XCTAssertFalse(idle.contains { launches.contains($0.name) })
         reviewWindow(app, named: "New individual thread with model and unsent prompt")
         button("worker-composer-send", app).click()
-        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", plan))
+        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", planTitle))
         try received(plan, in: app)
         XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
         expect(control("agent-thread-", first), NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
@@ -1054,9 +1056,9 @@ extension ChatUITests {
         XCTAssertEqual(create.label, "New Thread")
         XCTAssertTrue(create.isHittable && button("agent-threads-new", app).isHittable)
         create.click()
-        let second = try newThread("Thread 2", typing: "@Plan")
+        let second = try newThread("Thread 2", typing: "@Launch")
         XCTAssertNotEqual(first, second)
-        let suggestion = button("composer-chat-" + plan, app)
+        let suggestion = button("composer-chat-" + planTitle, app)
         XCTAssertTrue(suggestion.label.contains("Current"))
         try requireSetup(ownsForeground(app), "Lost focus before dismissing thread references")
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
@@ -1064,7 +1066,7 @@ extension ChatUITests {
         let after = try await observed([plan])
         XCTAssertEqual(before.filter { launches.contains($0.name) }, after.filter { launches.contains($0.name) })
         send(notes, in: app, worker: true)
-        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notes))
+        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notesTitle))
         try received(notes, in: app)
         draft("Mention the beta", in: app, worker: true)
         let events = try await observed([plan, notes])
@@ -1089,7 +1091,7 @@ extension ChatUITests {
         closeSheet(app)
 
         func checkGraph() throws {
-            for (key, title) in [(first, plan), (second, notes)] {
+            for (key, title) in [(first, planTitle), (second, notesTitle)] {
                 let node = control("orbit-node-", key)
                 try requireSetup(node.existsOrWait(timeout: 10), "Missing individual thread on Home")
                 XCTAssertTrue(node.label.hasPrefix(title))
@@ -1107,7 +1109,7 @@ extension ChatUITests {
         let node = control("orbit-node-", first)
         node.hover()
         node.click()
-        transcript(app, recipient: plan)
+        transcript(app, recipient: planTitle)
         XCTAssertTrue(control("agent-thread-", first).isSelected)
         try received(plan, in: app)
         XCTAssertFalse(message("Received: " + notes, in: app).exists)
@@ -1116,7 +1118,7 @@ extension ChatUITests {
         XCTAssertEqual(button("worker-composer-effort", app).value as? String, "Low")
         reviewWindow(app, named: "Reopened individual thread with its conversation and draft")
         control("agent-thread-", second).click()
-        transcript(app, recipient: notes)
+        transcript(app, recipient: notesTitle)
         XCTAssertTrue(control("agent-thread-", second).isSelected)
         try received(notes, in: app)
         XCTAssertFalse(message("Received: " + plan, in: app).exists)
@@ -1136,19 +1138,20 @@ extension ChatUITests {
         draft("Main checklist", in: app)
         button("workspace-new-thread", app).click()
         transcript(app, recipient: "Thread 1")
-        let title = "Plan the launch"
-        send(title, in: app, worker: true)
-        try received(title, in: app)
+        let opening = "Plan the launch"
+        let title = "Launch plan"
+        send(opening, in: app, worker: true)
+        try received(opening, in: app)
         transcript(app, recipient: title)
         try await waitForEvent("terminal", count: 3)
-        try await observed([mainRequest, review, title])
+        try await observed([mainRequest, review, opening])
 
         let brief = "private note"
         let request = assignment(brief, name: "Writer")
         send(request, in: app, worker: true)
         try received(request, in: app)
         try await waitForEvent("terminal", count: 5)
-        let expected = [mainRequest, review, title, request, brief]
+        let expected = [mainRequest, review, opening, request, brief]
         let events = try await observed(expected)
         let sessions = events.filter { $0.name == "input" }.map(\.session)
         // Main, Lead, individual thread and Writer each have a provider session.
@@ -1171,7 +1174,7 @@ extension ChatUITests {
         writer.click()
         transcript(app, recipient: "Writer")
         try received(brief, in: app)
-        XCTAssertFalse(message("Received: " + title, in: app).exists)
+        XCTAssertFalse(message("Received: " + opening, in: app).exists)
         let lead = try row("Lead")
         let head = button("agent-thread-graph:orchestrator", app)
         head.click()

@@ -247,6 +247,10 @@ import SwiftUI
                    debounce: Bool = true) async {
         guard !Task.isCancelled, showingChats,
               search == nil || (search?.token == token && search?.query == (token?.query ?? chatFilter)) else { return }
+        // Newly verified chats can insert a row before a keyboard selection.
+        // Changing the query or paging already clears the selection.
+        let keep = chatSearch?.target == search?.target && navigated && results.indices.contains(highlight)
+            ? results[highlight].id : nil
         resetChats()
         filter()
         guard let search, let host, let agent else {
@@ -263,7 +267,7 @@ import SwiftUI
             guard request == chatRequest else { return }
             let page = try await ChatReferencePage.read(search, host: host, agent: agent)
             guard request == chatRequest, search.token == token else { return }
-            let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : nil
+            let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : keep
             let phrase = search.token?.chatPhrase == true
             let matches = phrase ? page.rows.filter { $0.matches(search.query) } : page.rows
             if phrase && matches.isEmpty && page.before == nil && chatAnchors.isEmpty {
@@ -274,6 +278,7 @@ import SwiftUI
             nextChats = page.before
             filter()
             restoreSelection(selected)
+            if selected != nil { navigated = true }
         } catch {
             guard !Task.isCancelled, request == chatRequest else { return }
             if token?.chatPhrase == true { update(nil); return }

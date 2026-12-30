@@ -549,7 +549,7 @@ impl Worker {
         {
             let mut route = self.route.lock().map_err(|_| Error::Uncertain)?;
             let grant = match &result {
-                Observation::Event(Event::PromptSuggestion { .. })
+                Observation::Event(Event::PromptSuggestion { .. } | Event::ThreadTitle { .. })
                     if route.suggestion_cancelled =>
                 {
                     return Ok(());

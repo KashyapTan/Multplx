@@ -56,6 +56,11 @@ struct ChatReferencePage: Decodable, Sendable {
         let token: ComposerToken?
         let query: String
         let anchors: [String]
+        // A first answer may arrive before its transcript can be shared.
+        // Refresh when verification finishes, including in earlier sessions,
+        // without restarting the query on every streamed token.
+        private let available: Set<String>
+        private let backgroundActive: UInt64?
 
         @MainActor init?(host: NativeHostStore?, agent: NativeAgent?, token: ComposerToken?, anchors: [String],
                          filter: String? = nil) {
@@ -74,6 +79,8 @@ struct ChatReferencePage: Decodable, Sendable {
             self.token = token
             self.query = query
             self.anchors = anchors
+            available = Set(state.agents.compactMap(\.chatReference?.id))
+            backgroundActive = state.workspaceBackgroundActiveCount
         }
     }
 

@@ -242,11 +242,13 @@ pub fn new(config: &Config) -> Result<Adapter> {
 impl AdapterProtocol for Adapter {
     fn discard_unsent_sample(&mut self) {
         self.config.prompt_suggestions = false;
+        self.config.thread_title = false;
         self.suggestion = Default::default();
     }
 
     fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
         self.config.prompt_suggestions = false;
+        self.config.thread_title = false;
         self.retire_sample().into_iter().collect()
     }
 

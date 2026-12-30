@@ -92,7 +92,7 @@ fn draft_previews_reserve_nothing_and_promote_only_the_chosen_address() {
         &send("first-send", &second.target, "Keep the first title"),
     );
     let snapshot = host.snapshot();
-    assert_eq!(snapshot.agents[1].name, "Keep the first title");
+    assert_eq!(snapshot.agents[1].name, "Keep first title");
     assert!(snapshot.empty_worker_threads.is_empty());
     assert!(host.store.home_lease(first.target.lease_id()).is_none());
 }
@@ -206,7 +206,7 @@ fn empty_thread_is_a_replayable_session_member_with_no_assignment_or_turn() {
     );
     apply(&mut host, &send("user", target, "  Review\nthis sample  "));
     let snapshot = host.snapshot();
-    assert_eq!(snapshot.agents[1].name, "Review this sample");
+    assert_eq!(snapshot.agents[1].name, "Sample review");
     assert_eq!(snapshot.agents[1].queue.len(), 1);
     assert!(snapshot.agents[2].queue.is_empty());
     assert_eq!(snapshot.agents[0], original);

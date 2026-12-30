@@ -56,6 +56,8 @@ pub struct Config {
     pub native_command_message: Option<String>,
     /// Explicit workspace opt-in on an interactive user turn only.
     pub prompt_suggestions: bool,
+    /// One optional Codex sample, shared with a suggestion when enabled.
+    pub thread_title: bool,
     pub options: std::collections::BTreeMap<String, String>,
     /// The source profile digest, never a credential or account locator.
     pub existing_codex: Option<String>,
@@ -239,6 +241,11 @@ pub enum Event {
     },
     /// Optional draft for a single provider turn. Never a new user message.
     PromptSuggestion {
+        turn: String,
+        text: String,
+    },
+    /// A compact user-facing label, never a transcript item or tool command.
+    ThreadTitle {
         turn: String,
         text: String,
     },

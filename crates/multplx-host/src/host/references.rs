@@ -179,7 +179,12 @@ impl State {
             .messages
             .iter()
             .find(|m| m.role == "user" && session.visible(m))
-            .map(|row| row.text.trim().chars().take(80).collect::<String>())
+            .map(|row| {
+                session
+                    .saved_title()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| row.text.trim().chars().take(80).collect::<String>())
+            })
             .unwrap_or_default();
         let state = if agent.archived {
             "archived"

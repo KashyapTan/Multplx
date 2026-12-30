@@ -1,6 +1,10 @@
 use super::*;
 
 fn start(enabled: bool, direct: bool, prompt: &str) -> Adapter {
+    start_with_title(enabled, direct, prompt, false)
+}
+
+fn start_with_title(enabled: bool, direct: bool, prompt: &str, thread_title: bool) -> Adapter {
     let mut a = new(&Config {
         provider: "codex".into(),
         version: "0.174.0".into(),
@@ -9,6 +13,7 @@ fn start(enabled: bool, direct: bool, prompt: &str) -> Adapter {
         model: Some("fixture".into()),
         native_command_message: direct.then(|| "message".into()),
         prompt_suggestions: enabled,
+        thread_title,
         ..Default::default()
     })
     .unwrap();
@@ -92,6 +97,105 @@ fn reply() -> Value {
 }
 
 #[test]
+fn first_turn_title_and_optional_hint_share_one_low_effort_metered_request() {
+    for (hints, text, title, hint) in [
+        (
+            false,
+            r#"{"title":"Release plan","suggestion":"Check the plan."}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"Check the plan."}"#,
+            true,
+            true,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":15}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":false,"suggestion":"Check the plan."}"#,
+            false,
+            true,
+        ),
+        (true, r#"{"suggestion":"Check the plan."}"#, false, true),
+        (true, r#"{"title":"Release plan"}"#, true, false),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"release plan"}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":"bad\ntext","suggestion":"Check the plan."}"#,
+            false,
+            true,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"{\"title\":\"Plan\"}"}"#,
+            true,
+            false,
+        ),
+        (true, r#"["Release plan","Check the plan."]"#, false, false),
+        (true, "Release plan", false, false),
+    ] {
+        let mut a = start_with_title(hints, true, "Review the release.", true);
+        receipt(&mut a, "message");
+        let out = answer(&mut a);
+        let instruction = if hints { BOTH } else { TITLE };
+        assert!(
+            matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
+            if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
+                "allowInProgressTurn":true,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":instruction}}))
+        );
+        let mut frame = reply();
+        frame["result"]["text"] = json!(text);
+        let events = a.handle(Input::Frame(frame.clone())).unwrap();
+        assert!(matches!(
+            events.first(),
+            Some(Output::Event(Event::SampleUsage {
+                input: 220,
+                output: 24,
+                ..
+            }))
+        ));
+        assert_eq!(events.len(), 1 + usize::from(title) + usize::from(hint));
+        assert_eq!(events.iter().any(|e| matches!(e, Output::Event(Event::ThreadTitle { turn,text }) if turn=="t" && text=="Release plan")), title);
+        assert_eq!(events.iter().any(|e| matches!(e, Output::Event(Event::PromptSuggestion { turn,text }) if turn=="t" && text=="Check the plan.")), hint);
+        assert!(a.handle(Input::Frame(frame)).unwrap().is_empty());
+        assert_eq!(answer(&mut a).len(), 1);
+    }
+}
+
+#[test]
+fn a_title_needs_the_direct_receipt_and_never_retries_or_publishes_after_cancellation() {
+    for direct in [false, true] {
+        let mut a = start_with_title(false, direct, "Review the release.", true);
+        receipt(&mut a, "other");
+        assert_eq!(answer(&mut a).len(), 1);
+        assert_eq!(a.next, 1);
+    }
+    let mut a = start_with_title(false, true, "Review the release.", true);
+    receipt(&mut a, "message");
+    assert_eq!(answer(&mut a).len(), 2);
+    assert!(a.retire_sample().is_some());
+    let mut frame = reply();
+    frame["result"]["text"] = json!(r#"{"title":"Release plan"}"#);
+    assert!(matches!(
+        a.handle(Input::Frame(frame)).unwrap().as_slice(),
+        [Output::Event(Event::SampleUsage { .. })]
+    ));
+    assert_eq!(answer(&mut a).len(), 1);
+}
+
+#[test]
 fn only_one_authorized_warm_sample_and_no_extra_turn() {
     let mut a = sampling();
     let out = a.handle(Input::Frame(reply())).unwrap();
@@ -164,6 +268,33 @@ fn normal_orchestrator_progress_and_host_tools_leave_one_sample_for_the_answer()
             Output::Event(Event::PromptSuggestion { .. })
         ]
     ));
+}
+
+#[test]
+fn first_title_after_tools_uses_the_normal_answer_slot() {
+    let mut a = start_with_title(true, true, "Check the status.", true);
+    receipt(&mut a, "message");
+    assert!(matches!(
+        phased_answer(&mut a, Some("commentary"), "Checking.").as_slice(),
+        [Output::Event(Event::DisplayOnly { .. })]
+    ));
+    assert!(matches!(
+        host_call(&mut a).as_slice(),
+        [Output::Event(Event::Call { .. })]
+    ));
+    assert!(a.sample().is_none());
+    a.handle(Input::ToolResult {
+        id: "call".into(),
+        result: json!({"internal":"private fixture"}),
+        error: false,
+    })
+    .unwrap();
+    let out = phased_answer(&mut a, Some("final_answer"), "Done.");
+    assert!(
+        matches!(out.as_slice(), [Output::Event(Event::FinalAnswer{..}), Output::Send(v)]
+        if v["method"] == "thread/sample" && v["params"]["prompt"] == BOTH)
+    );
+    assert_eq!(answer(&mut a).len(), 1);
 }
 
 #[test]

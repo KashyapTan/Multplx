@@ -53,6 +53,7 @@ mod side_chat;
 mod skills;
 mod steering;
 mod suggestions;
+mod titles;
 mod transport;
 mod trust;
 mod updates;
@@ -147,6 +148,9 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    /// User-facing only. The saved provider and peer label never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<titles::Title>,
     // Direct composer message ID -> selections. A provider acknowledgement
     // activates the grant, independently of projected transcript clipping.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -335,6 +339,7 @@ impl State {
         };
         Chat {
             agent,
+            title: None,
             pending_handoff: None,
             handoff: None,
             created_pulls: Default::default(),
@@ -558,7 +563,9 @@ impl Chat {
                 ));
             }
         };
+        let fresh = matches!(command, Command::Send { .. }) && self.can_name_new_chat();
         let effect = self.queue.apply(&format!("command:{id}"), operation)?;
+        self.update_title_source(id, command, fresh);
         if matches!(effect, Some(QueueEffect::Interrupt { .. }))
             && let Command::Send {
                 target,

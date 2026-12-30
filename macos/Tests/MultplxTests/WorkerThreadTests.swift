@@ -147,7 +147,7 @@ private actor ThreadPeer: NativeHostTransport {
             }
             if mode == .loseSend { throw NativeHostError.timedOut }
             let original = state.agents[index]
-            var updated = NativeAgent(target: original.target, name: input.text ?? "Sent", role: "worker",
+            var updated = NativeAgent(target: original.target, name: "Message review", role: "worker",
                                       provider: original.provider, state: "idle", preferences: original.preferences)
             updated.projectID = original.projectID
             updated.messages = [NativeMessage(id: id, role: "user", text: input.text ?? "", status: "completed")]
@@ -399,7 +399,8 @@ private actor ThreadPeer: NativeHostTransport {
             #expect(await peer.sent?.chatReferenceIDs == ["ref"])
             #expect(workspace.store.snapshot?.tasks.map(\.nativeTarget) == [first])
             #expect(workspace.store.snapshot?.currentGraphAgents == [PortfolioTask.key(for: first)])
-            #expect(chat.agent(for: first)?.name == "First message")
+            #expect(chat.agent(for: first)?.name == "Message review")
+            #expect(chat.agent(for: first)?.messages.first?.text == "First message")
             #expect(local.draft.text.isEmpty && local.draft.attachments.isEmpty && local.draft.chatReferences.isEmpty)
             #expect(other.draft.chatReferences == [reference])
             #expect(workspace.host.snapshot?.draftNode(first) == nil)

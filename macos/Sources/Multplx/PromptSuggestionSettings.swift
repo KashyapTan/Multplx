@@ -42,11 +42,11 @@ struct PromptSuggestionSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PreferenceSwitch(title: "Prompt suggestions",
-                             detail: "Press or click Tab to insert a follow-up. Escape dismisses it. Codex uses at most one low-effort request per eligible turn. Claude may omit suggestion costs from Usage.",
+                             detail: "Press or click Tab to insert a follow-up. Escape dismisses it. Codex requests low effort and can share the first suggestion request with the title. Claude may omit suggestion costs from Usage.",
                              identifier: "settings-prompt-suggestions",
                              isOn: Binding(get: { reviewed.enabled }, set: { submit($0) }),
                              blocked: !host.hasLiveSnapshot || saving || issue != nil,
-                             reason: "Suggestions count toward plan limits or API charges.")
+                             reason: "Titles and suggestions can count toward plan limits or incur API charges. With suggestions off, Codex can still request one title per new chat.")
             if let issue {
                 HStack {
                     Text(issue).font(SettingsLayout.secondaryFont).fixedSize(horizontal: false, vertical: true)

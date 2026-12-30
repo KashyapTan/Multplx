@@ -20,10 +20,18 @@ struct Offer {
 
 impl State {
     pub(super) fn prompt_suggestions_for(&self, chat: &Chat) -> bool {
+        self.prompt_suggestions_enabled
+            && self.sample_eligible(chat)
+            && chat
+                .queue
+                .active()
+                .is_some_and(|a| !titles::private_input(&a.message.text))
+    }
+
+    pub(super) fn sample_eligible(&self, chat: &Chat) -> bool {
         // The queue's durable origin handles both main and direct worker
         // messages. Delegations, reports, schedules and replies are routed.
-        self.prompt_suggestions_enabled
-            && matches!(chat.agent.provider.as_str(), "claude" | "codex")
+        matches!(chat.agent.provider.as_str(), "claude" | "codex")
             && self.in_selected_session(&chat.agent.target.conversation_id)
             && !chat.agent.archived
             && !chat.compacting()
@@ -114,7 +122,7 @@ impl Host {
                     .runs
                     .get(&agent.target.execution_id)
                     .is_some_and(|run| {
-                        run.prompt_suggestions
+                        (run.prompt_suggestions || run.thread_title)
                             && run.target == agent.target
                             && run.execution.awaiting_prompt_suggestion()
                     })
@@ -196,7 +204,7 @@ impl Host {
     pub(super) fn clear_suggestion(&mut self, target: &Target) {
         self.suggestions.entries.remove(&target.conversation_id);
         if let Some(run) = self.runs.get_mut(&target.execution_id)
-            && run.prompt_suggestions
+            && (run.prompt_suggestions || run.thread_title)
             && !run.suggestion_cancelled
         {
             run.suggestion_cancelled = true;
@@ -216,12 +224,13 @@ impl Host {
         for run in self
             .runs
             .values_mut()
-            .filter(|r| r.prompt_suggestions && !r.suggestion_cancelled)
+            .filter(|r| (r.prompt_suggestions || r.thread_title) && !r.suggestion_cancelled)
         {
             let chat = state.chats.get(&run.target.conversation_id);
             if self.quitting
                 || chat.is_none_or(|c| {
-                    !state.prompt_suggestions_for(c)
+                    !state.sample_eligible(c)
+                        || (run.prompt_suggestions && !state.prompt_suggestions_enabled)
                         || c.agent.target != run.target
                         || c.launch_account(state).is_err()
                         || c.execution

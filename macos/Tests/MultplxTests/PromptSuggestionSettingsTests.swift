@@ -113,8 +113,10 @@ struct PromptSuggestionSettingsTests {
             view.widgetElements(scanVisibleContent: true).first { $0.id == "settings-prompt-suggestions" }
         }
         try await view.wait(for: "prompt suggestions control and disclosure") {
-            toggle()?.isEnabled == true && view.widgetElements(scanVisibleContent: true).contains {
-                $0.value.contains("Suggestions count toward plan limits") || $0.label.contains("Suggestions count toward plan limits")
+            let elements = view.widgetElements(scanVisibleContent: true)
+            let disclosures = ["Titles and suggestions can count toward plan limits", "one title per new chat"]
+            return toggle()?.isEnabled == true && disclosures.allSatisfy { text in
+                elements.contains { $0.value.contains(text) || $0.label.contains(text) }
             }
         }
         #expect(await peer.changes.isEmpty)
