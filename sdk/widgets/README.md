@@ -118,7 +118,8 @@ For a widget that declares only `expanded`, the layout menu shows **Settings pre
 
 **Thread sidebar** replaces Tasks and Git on the right.
 The left thread list has no widget slot.
-**Chat** opens above the transcript.
+**Chat** opens above the transcript with up to 168 points of height.
+A storage notice can leave less space.
 **Inspector** opens a separate overlay on the right.
 Tell the user where to open the widget, how to use it and which checks you performed.
 
@@ -164,8 +165,10 @@ Call the returned function to unsubscribe.
 The SDK exposes `surface`, `preview` and `theme` after mounting and sets `data-theme` on the document root.
 Use responsive CSS, accessible labels and visible focus states.
 Check compact views at their actual width and height so primary content and controls stay in reach.
+In short, wide views, reflow content as the height changes and let users scroll to anything that overflows.
 Avoid repeating the host title or showing redundant status and debug labels.
-Check text, button labels and primary artwork against their backgrounds in both app themes.
+Aim for a contrast ratio of 4.5:1 between text and its background in both app themes, including button labels.
+Check that primary artwork stands out against its backgrounds in both themes.
 Cancel animations and disconnect observers on suspension or destruction.
 The app can remove hidden frames immediately, so persist completed edits as they happen.
 

@@ -26,8 +26,8 @@ Page with `next_offset` as `offset` until absent.
 
 ## Create or revise
 
-Use this skeleton for format and lifecycle only.
-Replace all sample UI, data and logic with the requested design.
+Keep only the format and lifecycle.
+Replace all sample UI, data and logic.
 Stage only requested changes.
 
 `{"action":"invoke","operation":"widget_stage","arguments":{"request_id":"request-1","expected_revision":0,"manifest":{"id":"widget-id","name":"Widget name","sdkVersion":1,"surfaces":["widget","expanded","sidebar","chat","composer","inspector","workspace","window"],"permissions":[]},"html":"<!doctype html><style>body{padding:1em;color-scheme:light dark}</style><button disabled>Loading…</button><small role='status'></small><script>const t=multplx.storage,b=document.querySelector('button'),s=document.querySelector('small');let d,busy,pending;\nfunction show(x){if(x.value!==null&&typeof x.value!=='boolean')throw Error();d=x;b.textContent=d.value?'On':'Off'}\nasync function load(){show(await t.read())}\nasync function sync(save){if(busy||save&&b.disabled)return;busy=b.disabled=true;s.textContent=save?'Saving…':'Updating…';let note='Saved';try{if(save)try{show(await t.write(d.revision,!d.value))}catch{pending=true;note='Check saved state'}while(pending){pending=false;await load()}s.textContent=note;b.disabled=false}catch{pending=true;s.textContent='Reopen to reload'}finally{busy=false}}\nmultplx.initialize(load);\nmultplx.on('ready',({preview})=>{if(preview)return;b.disabled=false;b.addEventListener('click',()=>sync(true));t.onChange(r=>{if(r>d.revision){pending=true;sync()}});multplx.on('resume',()=>{if(pending)sync()})})</script>"}}`
@@ -38,7 +38,7 @@ Choose intended surfaces.
 Settings > Widgets > Show in lists Home (`widget`, default if declared), Thread sidebar (`sidebar`), Chat and Composer.
 Thread sidebar replaces Tasks and Git on the right.
 The left thread list has no widgets.
-Chat sits above messages.
+Chat sits above messages (up to 168 pt).
 Open in lists Inspector (right overlay), Full workspace (`workspace`) and New window (`window`).
 On Home, Enlarge uses `expanded` (fallback `widget`).
 Settings preview runs live `expanded` (via Manage if shown).
@@ -119,9 +119,10 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
 Avoid polling and idle animation.
 Pause on suspend, resume once and clean up on destroy.
 Update changed elements and virtualize long lists.
-Fit key content and controls to the actual viewport.
+Fit the actual viewport height. Allow scrolling.
 Avoid repeated host titles, redundant status and debug labels.
-Check text, button and artwork contrast in light and dark themes.
+Aim for 4.5:1 text contrast in light and dark themes, even on buttons.
+Check artwork visibility.
 Use Montserrat, visible focus, keyboard access, reduced motion and clear loading, empty and error states.
 
 ## Verify and report
