@@ -427,7 +427,7 @@ Multplx skips skill commands and messages with attachments.
 Claude Code can skip suggestions in new sessions or when its own settings disable them.
 Cursor does not support prompt suggestions in Multplx.
 
-In the composer, press Tab to insert the suggestion as an editable draft without sending it.
+Press Tab or click the **Tab** button in the composer to insert the suggestion as an editable draft without sending it.
 Press Escape, start typing or paste text to dismiss it.
 
 Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
