@@ -1222,12 +1222,9 @@ struct AgentWorkspaceTests {
         #expect(selection.workspaceTab == .timeline)
         try await press("agent-threads-close")
         try await press("agent-threads-open")
-        // A reopened scroll area can omit its lazy rows from navigation order.
-        // Include accessible controls hit in the visible part of the list.
         try await view.wait(for: "retain grouping") {
-            view.widgetElements(scanVisibleContent: true).contains {
-                $0.id == group && $0.role == .button && $0.isEnabled
-            }
+            let row = element(group)
+            return row?.role == .button && row?.isEnabled == true
         }
         #expect(await fixture.peer.writes.isEmpty)
     }

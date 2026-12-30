@@ -458,10 +458,7 @@ struct ChatReferenceTests {
         // Require actual overlap without depending on font metrics to
         // put the link center on a particular side of the reply's edge.
         try await view.wait(for: "provider discovery above recent replies") {
-            // The picker scroll view can omit its header from the navigation
-            // tree. Hit-test the visible content for the same empty result.
-            guard let frame = link()?.frame,
-                  view.widgetElements(scanVisibleContent: true).contains(where: { $0.id == "composer-chats-empty" })
+            guard let frame = link()?.frame, view.widgetElements().contains(where: { $0.id == "composer-chats-empty" })
             else { return false }
             let bounds = view.window.convertFromScreen(frame)
             return view.views(ChatMessageHitArea.Area.self).contains {

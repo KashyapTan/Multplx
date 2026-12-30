@@ -15,7 +15,7 @@ extension View {
     }
 
     func astraWindowControls() -> some View {
-        astraButtonStyle(.automatic).focusEffectDisabled()
+        astraButtonStyle(.automatic)
     }
 
     func astraControlHover(inverted: Bool = false) -> some View {

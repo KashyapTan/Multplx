@@ -4,9 +4,20 @@ import Testing
 
 @MainActor @Suite(.serialized)
 struct AstraInputFeedbackTests {
+    private struct NativeFocusProbe: View {
+        @Environment(\.isFocusEffectEnabled) private var enabled
+        let report: (Bool) -> Void
+
+        var body: some View {
+            Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                .onChange(of: enabled, initial: true) { _, value in report(value) }
+        }
+    }
+
     private struct Subject: View {
         @FocusState private var focused: Bool
         let toolbar: Bool
+        let nativeEffect: (Bool) -> Void
         let press: () -> Void
         var body: some View {
             Group {
@@ -15,6 +26,7 @@ struct AstraInputFeedbackTests {
                 } else {
                     Button(action: press) {
                         Text("Test").frame(width: 36, height: 32).contentShape(Rectangle())
+                            .background { NativeFocusProbe(report: nativeEffect) }
                     }.astraButtonStyle(.plain)
                 }
             }
@@ -27,9 +39,10 @@ struct AstraInputFeedbackTests {
     @Test(arguments: [false, true], [false, true])
     func focusFollowsKeyboardWithoutStealingTheClick(_ dark: Bool, _ toolbar: Bool) async throws {
         var presses = 0
+        var nativeEffect: Bool?
         let input = AstraInputMode()
         let view = HostedView(
-            Subject(toolbar: toolbar) { presses += 1 }
+            Subject(toolbar: toolbar, nativeEffect: { nativeEffect = $0 }) { presses += 1 }
                 .frame(width: 60, height: 48)
                 .foregroundStyle(dark ? Color.white : Color.black)
                 .background(dark ? Color.black : Color.white)
@@ -63,6 +76,9 @@ struct AstraInputFeedbackTests {
                 return dark ? color.redComponent : 1 - color.redComponent
             }.max() ?? -1
         }
+        if !toolbar {
+            try await view.wait(for: "native focus effect suppressed") { nativeEffect == false }
+        }
         #expect(edgeInk() < 0.06)
         input.observe(tab)
         try await view.wait(for: "monochrome focus cue") { edgeInk() > 0.4 }
@@ -71,5 +87,8 @@ struct AstraInputFeedbackTests {
         try await view.wait(for: "no pointer focus box") { edgeInk() < 0.06 }
         try view.click(CGPoint(x: 30, y: 24))
         try await view.wait(for: "single action") { presses == 1 }
+        if !toolbar { #expect(nativeEffect == false) }
+        #expect(view.window.firstResponder === responder)
+        #expect(edgeInk() < 0.06)
     }
 }
