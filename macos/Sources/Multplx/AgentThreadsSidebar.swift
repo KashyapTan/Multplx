@@ -300,7 +300,7 @@ struct AgentThreadsSidebar: View {
                 }
                 .frame(height: 56).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityValue("Draft · Individual thread · Worker")
             .accessibilityIdentifier("agent-thread-" + key)
