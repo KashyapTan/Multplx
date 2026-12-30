@@ -288,11 +288,26 @@ private struct HomeProviderAction: View {
     let target: NativeTarget
     @ObservedObject var connections: ProviderConnections
 
+    // The same review overlay can resolve either a workspace hold or a
+    // provider issue. Only describe the installation action it can offer.
+    private func installationHelp(for setup: ProviderSetup) -> String? {
+        guard setup.offers(.recoverInstallation) || setup.offers(.recheckInstallation) else { return nil }
+        switch connections.info(setup.harness)?.executionHold {
+        case .workspaceChanged:
+            return "The Multplx installation changed. Review it before sending a message."
+        case .workspaceUnverified:
+            return "Multplx couldn’t verify the installation. Open the review to check again."
+        default:
+            return nil
+        }
+    }
+
     var body: some View {
         let setup = connections.setup(for: connections.currentProvider)
+        let installation = installationHelp(for: setup)
         let needsReview = setup.phase == .unavailable || setup.offers(.verifyAccount) ||
             setup.offers(.approvePlan) || !setup.diagnostics.isEmpty
-        let label = needsReview ? "Review provider" : "Connect provider"
+        let label = installation != nil ? "Review installation" : (needsReview ? "Review provider" : "Connect provider")
         Button {
             guard workspace.chat.main?.target == target, workspace.sheet == nil else { return }
             if setup.phase == .ready { workspace.sheet = .modelSetup }
@@ -303,6 +318,6 @@ private struct HomeProviderAction: View {
         .buttonStyle(AstraButtonStyle())
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityIdentifier("home-provider-setup")
-        .help("Review provider setup and account access")
+        .help(Text(verbatim: installation ?? "Review provider setup and account access"))
     }
 }

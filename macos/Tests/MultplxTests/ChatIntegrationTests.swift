@@ -62,15 +62,16 @@ actor ChatPeer: NativeHostTransport {
                 let snapshot: NativeHostSnapshot
             }
             var reply = try JSONEncoder().encode(Response(id: id, snapshot: snapshot))
-            // The cache encoder intentionally drops masked labels. Live host
-            // snapshots include them, so model the wire response separately.
-            if snapshot.providers.contains(where: { $0.accountDisplay != nil }) {
+            // The cache encoder intentionally drops masked labels and recovery
+            // bindings. Model the live host response separately.
+            if snapshot.providers.contains(where: { $0.accountDisplay != nil || $0.recoveryExpected != nil }) {
                 guard var frame = try JSONSerialization.jsonObject(with: reply) as? [String: Any],
                       var body = frame["snapshot"] as? [String: Any],
                       var providers = body["providers"] as? [[String: Any]],
                       providers.count == snapshot.providers.count else { throw NativeHostError.invalidFrame }
                 for index in providers.indices {
                     providers[index]["account_display"] = snapshot.providers[index].accountDisplay
+                    providers[index]["recovery_expected"] = snapshot.providers[index].recoveryExpected
                 }
                 body["providers"] = providers
                 frame["snapshot"] = body
