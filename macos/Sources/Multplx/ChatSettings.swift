@@ -102,8 +102,10 @@ struct ChatSettings: View {
                     }
                     if let reviewed = PromptSuggestionPreference(host.snapshot) {
                         SettingsGroup("Workspace") {
+                            // Keep pending feedback when a turn ends. The save still
+                            // requires the exact target reviewed at the click.
                             PromptSuggestionSettings(host: host, reviewed: reviewed)
-                                .id(reviewed.target)
+                                .id(ChatActionScope(reviewed.target))
                                 .settingsTarget("chat.suggestions")
                         }
                     }
