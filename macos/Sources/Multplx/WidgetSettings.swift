@@ -164,7 +164,7 @@ struct WidgetSettingsRow<Icon: View, Options: View>: View {
                                     Text("Get help")
                                 }
                             }
-                            .buttonStyle(.plain)
+                            .astraButtonStyle(.plain)
                             .foregroundStyle(AstraStyle.text)
                             .help("Prepare a message about this widget. You decide whether to send it.")
                             .accessibilityIdentifier("widget-help-" + identifier)
@@ -180,7 +180,7 @@ struct WidgetSettingsRow<Icon: View, Options: View>: View {
             Spacer(minLength: 0)
             options().fixedSize()
             Toggle(isOn: $enabled) { Text(verbatim: title) }
-                .labelsHidden().toggleStyle(.switch)
+                .labelsHidden().toggleStyle(.switch).astraControlHover()
                 .disabled(!available)
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityHint(Text(verbatim: help))
@@ -200,6 +200,5 @@ struct WidgetLayoutLabel: View {
         .foregroundStyle(AstraStyle.muted)
         .frame(width: 46, height: 28)
         .contentShape(Rectangle())
-        .astraControlHover()
     }
 }

@@ -97,7 +97,7 @@ struct ComposerPromptHint: View {
                 .frame(height: ComposerMetrics.minimumEditorHeight)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).focusable(false).fixedSize().layoutPriority(1).astraControlHover()
+            .astraButtonStyle(.plain).focusable(false).fixedSize().layoutPriority(1)
             .accessibilityIdentifier("composer-insert-suggestion")
             .accessibilityLabel("Insert suggested prompt")
             .help("Insert the suggestion as an editable draft")

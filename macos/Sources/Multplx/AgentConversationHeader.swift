@@ -38,7 +38,7 @@ struct AgentConversationHeader<Options: View>: View {
                     }
                     .frame(minHeight: 32).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .help("\(title) · Conversation options")
                 .accessibilityLabel("Recipient")
                 .accessibilityValue("To \(title)")
@@ -107,7 +107,7 @@ struct AgentConversationHeader<Options: View>: View {
             }
             .padding(.horizontal, 10).frame(minHeight: 30).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(tab == destination)
+        .astraButtonStyle(.plain).astraSelection(tab == destination)
         .accessibilityIdentifier("agent-tab-" + destination.id)
         .accessibilityAddTraits(tab == destination ? .isSelected : [])
     }
@@ -124,7 +124,7 @@ struct AgentConversationHeader<Options: View>: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityIdentifier("agent-tab-" + section.id)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .focused($focusedTab, equals: section)

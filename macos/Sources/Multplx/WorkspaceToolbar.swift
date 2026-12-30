@@ -43,8 +43,8 @@ struct WorkspaceToolbarButton: View {
     let action: () -> Void
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(AstraInputMode.self) private var input: AstraInputMode?
     @FocusState private var focused: Bool
-    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
@@ -61,15 +61,14 @@ struct WorkspaceToolbarButton: View {
                 .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
                 .background {
                     RoundedRectangle(cornerRadius: WorkspaceToolbarLayout.cornerRadius)
-                        .fill(.primary.opacity(isEnabled && (hovering || focused) ? 0.10 : 0))
+                        .fill(.primary.opacity(isEnabled && focused && (input ?? .shared).keyboard ? 0.10 : 0))
                         .transaction { $0.animation = nil }
                         .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .focused($focused)
-        .onHover { if hovering != $0 { hovering = $0 } }
         .help(help ?? label)
         .accessibilityLabel(label)
         .astraRenderTrace(.icon)

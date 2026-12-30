@@ -50,7 +50,7 @@ struct AstraTypographyTests {
         #expect(widths.allSatisfy { abs($0 - first) < 0.001 })
     }
 
-    @Test func nativeTypographyKeepsMenuCommandsAndAlertShortcuts() {
+    @Test func nativeTypographyKeepsMenuCommandsAndAlertShortcuts() throws {
         _ = NSApplication.shared
         let menu = NSMenu()
         let item = menu.addItem(withTitle: "Settings", action: nil, keyEquivalent: ",")
@@ -64,6 +64,22 @@ struct AstraTypographyTests {
         let cancel = alert.addButton(withTitle: "Cancel")
         cancel.keyEquivalent = "\u{1b}"
         alert.applyAstraTypography()
+        alert.applyAstraTypography()
+        #expect(cancel.focusRingType == .none)
+        let overlays = cancel.subviews.compactMap { $0 as? AstraAlertFeedback }
+        let overlay = try #require(overlays.first)
+        #expect(overlays.count == 1 && overlay.hitTest(.zero) == nil)
+        func pointer(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: alert.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        overlay.mouseEntered(with: try pointer(.mouseEntered))
+        #expect(cancel.alphaValue < 1 && cancel.alphaValue > 0.8)
+        overlay.mouseExited(with: try pointer(.mouseExited))
+        #expect(cancel.alphaValue == 1)
+        cancel.isEnabled = false
+        overlay.mouseEntered(with: try pointer(.mouseEntered))
+        #expect(cancel.alphaValue == 1)
         #expect(cancel.font?.familyName == "Montserrat")
         #expect(cancel.keyEquivalent == "\u{1b}")
         #expect(alert.messageText == "Keep working?")

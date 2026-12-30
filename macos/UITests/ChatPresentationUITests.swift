@@ -517,21 +517,33 @@ final class ChatUITests: WorkspaceUITestCase {
             XCTAssertEqual(finder.frame.midY, settings.frame.midY, accuracy: 2)
             XCTAssertFalse(window.toolbars.buttons["workspace-setup"].exists)
             XCTAssertEqual(window.buttons.matching(identifier: "workspace-find-agent").count, 1)
+            settings.hover()
+            let resting = try XCTUnwrap(NSBitmapImageRep(data: window.screenshot().pngRepresentation))
             finder.hover()
             let shot = window.screenshot()
             captureChat(shot, name: "\(state) · \(appearance) · Search hover")
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
             let bounds = window.frame
             let scale = CGFloat(bitmap.pixelsWide) / bounds.width
-            func brightness(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+            func brightness(_ x: CGFloat, _ y: CGFloat, in image: NSBitmapImageRep? = nil) throws -> CGFloat {
                 let point = CGPoint(x: (x - bounds.minX) * scale, y: (y - bounds.minY) * scale)
-                return try XCTUnwrap(bitmap.colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
+                return try XCTUnwrap((image ?? bitmap).colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
             }
             let midY = finder.frame.midY
-            let hover = try brightness(finder.frame.minX + 5, midY)
-            let idle = try brightness(settings.frame.minX + 5, midY)
-            let contrast = dark ? hover - idle : idle - hover
-            XCTAssertGreaterThan(contrast, 0.01)
+            // Compare the same glyph at rest and under the pointer. A fitted
+            // keyboard cue is verified separately by the hosted focus tests.
+            func contrastChange(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+                let delta = try brightness(x, y, in: resting) - brightness(x, y)
+                return dark ? delta : -delta
+            }
+            let changes = try (-8...8).flatMap { x in
+                try (-8...8).map { y in try contrastChange(finder.frame.midX + CGFloat(x), midY + CGFloat(y)) }
+            }.sorted()
+            XCTAssertGreaterThan(changes[changes.count - 12], 0.018)
+            let gutter = try (-6...6).map { y in
+                abs(try contrastChange(finder.frame.minX + 5, midY + CGFloat(y)))
+            }.sorted()
+            XCTAssertLessThan(gutter[gutter.count / 2], 0.025)
             let emptyX = (inbox.frame.maxX + newSession.frame.minX) / 2
             // Compare a strip of the empty header. Keep isolated stars, reject an opaque rule.
             let samples = try (-15...15).map { y in

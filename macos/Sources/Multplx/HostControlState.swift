@@ -19,8 +19,8 @@ enum HostControlState: Equatable, Sendable {
 enum AstraControlAppearance {
     static func opacity(enabled: Bool) -> Double { enabled ? 1 : 0.45 }
 
-    static func hoverOpacity(enabled: Bool, selected: Bool, hovered: Bool, increasedContrast: Bool) -> Double {
-        guard enabled, hovered, !selected else { return 1 }
+    static func hoverOpacity(enabled: Bool, hovered: Bool, increasedContrast: Bool) -> Double {
+        guard enabled, hovered else { return 1 }
         return increasedContrast ? 0.94 : 0.82
     }
 }

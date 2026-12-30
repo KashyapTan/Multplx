@@ -106,7 +106,7 @@ struct UsageQuotaGauge: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .accessibilityLabel(row.id.displayName + " usage")
             .accessibilityValue(row.summary)
             .accessibilityHint(open ? "Hide details" : "Show details and refresh limits")

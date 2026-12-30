@@ -404,7 +404,7 @@ struct ComposerToolBrowser: View {
                 ComposerToolHistory(agent: agent)
             } else {
                 TextField("Search names, sources and descriptions", text: $tools.query)
-                    .textFieldStyle(.roundedBorder)
+                    .astraCompactField()
                     .focused($searching)
                     .accessibilityIdentifier("composer-tool-search")
                     .onSubmit { tools.accept(select) }
@@ -465,7 +465,7 @@ struct ComposerSuggestions: View {
             get: { tools.chatFilter ?? "" },
             set: { if tools.chatFilter != nil, $0.utf8.count <= 256 { tools.chatFilter = $0 } }
         ))
-        .textFieldStyle(.roundedBorder).font(.astra(.body))
+        .astraCompactField().font(.astra(.body))
         .accessibilityIdentifier("composer-chat-search")
         // The workspace can choose its graph or first sidebar control before
         // the popup has a native field. Request focus once on window attachment.
@@ -572,12 +572,12 @@ struct ComposerSuggestions: View {
                         Spacer()
                         Button("Next") { tools.page(1) }.disabled(tools.offset + rows.count >= tools.count)
                     }
-                    .buttonStyle(.link).font(.astra(.caption))
+                    .astraButtonStyle(.link).font(.astra(.caption))
                     .accessibilityIdentifier("composer-tool-pages")
                 }
                 if inline && tools.chatFilter == nil && tools.needsDiscovery {
                     Button("Discover provider tools…", action: tools.show)
-                        .buttonStyle(.link)
+                        .astraButtonStyle(.link)
                         .accessibilityIdentifier("composer-tool-discover")
                 }
                 if showChats {
@@ -621,7 +621,7 @@ struct ComposerSuggestions: View {
                         Button("Older") { tools.chatPage(older: true) }
                     }
                 }
-                .buttonStyle(.link)
+                .astraButtonStyle(.link)
             }
             if let issue = tools.chatWarning {
                 Text(issue).foregroundStyle(.orange).accessibilityIdentifier("composer-chats-error")
@@ -663,7 +663,7 @@ struct ComposerSuggestions: View {
                 .background(highlighted ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .disabled(!row.enabled)
             .accessibilityLabel("\(row.name), \(row.skill ? "Skill" : "Tool"), \(row.source), \(status)")
             .accessibilityHint(row.summary)

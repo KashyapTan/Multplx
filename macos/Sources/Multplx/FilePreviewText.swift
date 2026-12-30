@@ -10,10 +10,12 @@ struct FilePreviewText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollablePlainDocumentContentTextView()
+        scroll.focusRingType = .none
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = false
         scroll.installAstraScrollers()
         guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.focusRingType = .none
         view.drawsBackground = false
         view.isEditable = false
         view.isSelectable = selectable

@@ -27,7 +27,7 @@ struct FilePreviewLinkActions: View {
                         .background(AstraStyle.text, in: RoundedRectangle(cornerRadius: 8))
                         .opacity(active ? 1 : 0)
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .focusable(enabled)
                 .focused($focused, equals: action.url)
                 .onKeyPress(keys: [.space, .return], phases: .down) { key in

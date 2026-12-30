@@ -41,7 +41,7 @@ struct StayAwakeModes: View {
                 .background(selected ? AstraStyle.text : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .disabled(!canSwitch)
         .accessibilityLabel(option ? "Closed lid" : "Open lid")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -93,7 +93,7 @@ struct StayAwakeBadge: View {
                 .background(Color(red: 0.85, green: 0.15, blue: 0.19), in: Circle())
                 .frame(width: 22, height: 24).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .help("Review the sleep setting for this Mac")
         .accessibilityLabel("Stay Awake needs attention. Review the sleep setting")
         .accessibilityIdentifier("awake.recovery")
@@ -166,7 +166,7 @@ struct StayAwakeTimerBar: View {
                     AstraIcon("stop", size: 16)
                         .frame(width: 22, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .accessibilityLabel("Stop the idle timer")
                 .accessibilityIdentifier("awake.stop")
                 .help("Stop the idle timer")

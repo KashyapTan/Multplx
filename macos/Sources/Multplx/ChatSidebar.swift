@@ -99,7 +99,7 @@ struct ChatSidebar: View {
             .font(.astra(size: 13))
             .padding(12)
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 
     private func agentRow(_ row: ChatSidebarRow) -> some View {

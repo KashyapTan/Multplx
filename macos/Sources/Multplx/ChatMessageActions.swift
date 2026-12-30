@@ -15,7 +15,7 @@ struct ConversationMessageActions: View {
                 failureActions
             case .uncertain:
                 Button("Check delivery") { controller.checkDelivery(message, for: agent) }
-                    .buttonStyle(.borderless)
+                    .astraButtonStyle(.borderless)
                     .accessibilityIdentifier("chat-delivery-check")
             case .queued, .accepted:
                 Button {
@@ -25,7 +25,7 @@ struct ConversationMessageActions: View {
                         .frame(width: 24, height: 22)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .astraSelection(false)
                 .help("Check delivery")
                 .accessibilityLabel("Check delivery")
@@ -56,7 +56,7 @@ struct ConversationMessageActions: View {
                 .help("Discard this failed submission and its attachments")
                 .accessibilityIdentifier("chat-delivery-remove")
         }
-        .buttonStyle(.borderless)
+        .astraButtonStyle(.borderless)
     }
 }
 

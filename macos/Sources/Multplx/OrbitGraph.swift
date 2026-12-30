@@ -238,7 +238,6 @@ struct OrbitFinder: View {
     @State private var showPrevious = false
     @FocusState private var focused: Bool
     @State private var selectedID: String?
-    @State private var hoveredID: String?
 
     var body: some View {
         let matches = everything ? [] : OrbitFilters.matches(model, query: query)
@@ -304,7 +303,7 @@ struct OrbitFinder: View {
                                         .frame(maxWidth: .infinity, alignment: .leading).frame(minHeight: 32)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .astraButtonStyle(.plain)
                                 .accessibilityIdentifier("orbit-previous-agents")
                                 .accessibilityValue(showPrevious ? "Expanded" : "Collapsed")
                                 if showPrevious {
@@ -373,7 +372,7 @@ struct OrbitFinder: View {
         HStack(spacing: 8) {
             AstraIcon("search").foregroundStyle(AstraStyle.muted)
             TextField(everything ? "Search all sessions" : "Search by agent or task", text: $query)
-                .textFieldStyle(.plain)
+                .textFieldStyle(.plain).astraKeyboardFocus()
                 .focused($focused)
                 .accessibilityIdentifier("orbit-agent-search")
                 // AppKit can resign the field when a segment is activated.
@@ -442,19 +441,14 @@ struct OrbitFinder: View {
             .frame(maxWidth: .infinity).frame(height: 40)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityIdentifier("orbit-open-\(node.id)")
         .accessibilityLabel(Text(verbatim: node.title))
         .accessibilityValue(Text(verbatim: status))
         .accessibilityHint(node.graphHidden ? "Hidden from graph" : "")
         .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])
         .background {
-            RoundedRectangle(cornerRadius: 8).fill(selectedID == node.id ? AstraStyle.selection :
-                (hoveredID == node.id ? AstraStyle.hover : Color.clear))
-        }
-        .onHover { inside in
-            if inside { hoveredID = node.id }
-            else if hoveredID == node.id { hoveredID = nil }
+            RoundedRectangle(cornerRadius: 8).fill(selectedID == node.id ? AstraStyle.selection : Color.clear)
         }
         .id(node.id)
     }

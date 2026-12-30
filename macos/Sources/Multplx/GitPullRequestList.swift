@@ -61,7 +61,7 @@ struct PullRequestButton<Content: View>: View {
         Button(action: action) {
             content().contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .astraSelection(selected)
         .focusable(enabled)
         .onKeyPress(keys: [.space, .return], phases: .down) { key in
@@ -132,7 +132,7 @@ struct GitPullRequestList: View {
             .frame(height: surface == .thread ? (size.height < 200 ? 40 : 59) : nil)
             if canSearch && searching {
                 TextField("Find pull requests", text: $query)
-                    .textFieldStyle(.plain)
+                    .textFieldStyle(.plain).astraKeyboardFocus()
                     .focused($typing)
                     .onExitCommand { searching = false; query = "" }
                     .padding(5).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 6))

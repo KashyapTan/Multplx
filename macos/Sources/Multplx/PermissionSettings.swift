@@ -167,7 +167,6 @@ struct PermissionSettings: View {
                     AstraIcon("chevron-down", size: 14).foregroundStyle(AstraStyle.muted)
                 }
                 .font(.astra(size: 13, weight: .medium)).padding(.horizontal, 10).frame(minHeight: 32)
-                .astraControlHover()
                 .background(AstraStyle.card, in: shape)
                 .overlay(shape.strokeBorder(AstraStyle.line).allowsHitTesting(false))
             }

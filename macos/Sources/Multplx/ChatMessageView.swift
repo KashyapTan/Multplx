@@ -236,7 +236,7 @@ struct ChatMessageView<Actions: View>: View {
                         .frame(width: compact ? 22 : 26, height: compact ? 22 : 26)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .accessibilityIdentifier("chat-message-expand")
                 .accessibilityLabel(expanded ? "Collapse prompt" : "Expand prompt")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
@@ -401,6 +401,7 @@ struct ChatMessageView<Actions: View>: View {
                     .contextMenu { Button(title) { toggle() } }
             } else {
                 target
+                    .astraControlHover()
                     .focusable(enabled)
                     .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
                     .accessibilityElement(children: .contain)
@@ -523,7 +524,7 @@ struct ChatMessageDetails<Actions: View>: View {
                 actions()
             }
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 }
 

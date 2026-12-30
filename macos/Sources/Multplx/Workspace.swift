@@ -586,6 +586,7 @@ struct MultplxApp: App {
         WindowGroup("Multplx", id: "workspace", for: WorkspaceWindow.self) { _ in
             WorkspaceView(workspace: workspace, registerWindow: statusMenu.register,
                           restoreStatusItem: statusMenu.restoreStatusItem)
+                .astraWindowControls()
                 .font(.astra(.body))
                 #if MULTPLX_UI_TESTS
                 .defaultAppStorage(workspace.widgetDefaults)
@@ -654,6 +655,7 @@ struct MultplxApp: App {
         }
         WindowGroup("Widget", id: WidgetWindow.sceneID, for: WidgetDestination.self) { $destination in
             WidgetWindow(workspace: workspace, destination: destination, registerFallback: statusMenu.registerFallback)
+                .astraWindowControls()
                 #if MULTPLX_UI_TESTS
                 .defaultAppStorage(workspace.widgetDefaults)
                 #endif
@@ -937,7 +939,7 @@ struct OrbitHeader: View {
                     .contentShape(Rectangle())
                     .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .help("Recenter the graph and reset pan, zoom and tilt (⌥⌘0)")
             .disabled(!ready)
             .accessibilityIdentifier("workspace-recenter")
@@ -964,7 +966,7 @@ struct OrbitHeader: View {
                         .frame(width: WorkspaceToolbarLayout.actionWidth, height: WorkspaceToolbarLayout.actionHeight)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .astraSelection(false)
                 .accessibilityIdentifier("workspace-new-thread")
             }

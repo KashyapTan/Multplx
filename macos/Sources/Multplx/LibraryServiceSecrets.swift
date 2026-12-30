@@ -99,7 +99,7 @@ private struct ServiceEntry: View {
                             SecureField(key, text: Binding(
                                 get: { values[key] ?? "" },
                                 set: { values[key] = $0 }
-                            ), prompt: Text("Enter value")).labelsHidden().privacySensitive()
+                            ), prompt: Text("Enter value")).labelsHidden().privacySensitive().astraCompactField()
                             .accessibilityLabel(Text(verbatim: key))
                             .accessibilityIdentifier("library-credential-" + key)
                             Button("Choose file…") { chooseFile(for: key) }

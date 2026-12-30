@@ -114,7 +114,7 @@ struct SecretPermissionsSheet: View {
             }
             .padding(10).frame(maxWidth: .infinity).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .accessibilityHint("Review this exact agent and recipient")
     }
 

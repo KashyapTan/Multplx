@@ -205,7 +205,7 @@ struct ModelsPane: View {
             .frame(maxWidth: .infinity, minHeight: SettingsLayout.rowHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .help(role.detail + " · " + summary)
         .accessibilityLabel("Edit " + role.title.lowercased()).accessibilityValue(summary)
         .accessibilityHint(role.detail)
@@ -244,7 +244,7 @@ struct ModelsPane: View {
                     }
                     .frame(minHeight: 40).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(isOpen)
+                .astraButtonStyle(.plain).astraSelection(isOpen)
                 .help((isOpen ? "Hide " : "Show ") + provider.settingsName + " account details")
                 .accessibilityLabel(provider.settingsName + " account details").accessibilityValue(spoken)
                 .accessibilityIdentifier("models-details-\(provider.rawValue)")

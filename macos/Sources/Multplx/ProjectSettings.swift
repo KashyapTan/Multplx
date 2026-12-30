@@ -65,7 +65,7 @@ struct ProjectSettings: View {
         HStack(spacing: 10) {
             HStack(spacing: 9) {
                 AstraIcon("search", size: 14).foregroundStyle(AstraStyle.muted)
-                TextField("Search projects…", text: $model.search).textFieldStyle(.plain)
+                TextField("Search projects…", text: $model.search).textFieldStyle(.plain).astraKeyboardFocus()
                     .focused($searching)
                     .accessibilityIdentifier("projects-search")
                     .help("Find a project by alias, folder path or group")
@@ -76,7 +76,7 @@ struct ProjectSettings: View {
                     }
                 } else if active && !searching && !model.showingDetails {
                     Button("/") { searching = true }
-                        .buttonStyle(.plain).keyboardShortcut("/", modifiers: [])
+                        .astraButtonStyle(.plain).keyboardShortcut("/", modifiers: [])
                         .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
                         .frame(width: 18, height: 18)
                         .overlay(RoundedRectangle(cornerRadius: 4).stroke(AstraStyle.line))
@@ -125,7 +125,7 @@ struct ProjectSettings: View {
                 AstraLabel("New group", icon: "folder-plus").frame(maxWidth: .infinity, alignment: .leading)
                     .padding(7).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).astraSelection(false)
+            .astraButtonStyle(.plain).astraSelection(false)
             .disabled(model.availableTarget == nil || model.busy)
             .settingsTarget("projects.newGroup")
         }
@@ -147,7 +147,7 @@ struct ProjectSettings: View {
             }
             .padding(7).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(selected)
+        .astraButtonStyle(.plain).astraSelection(selected)
         .accessibilityAddTraits(selected ? .isSelected : []).help(name)
     }
 
@@ -173,7 +173,7 @@ struct ProjectSettings: View {
                     }
                     .frame(minHeight: 28).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(false)
+                .astraButtonStyle(.plain).astraSelection(false)
                 .accessibilityIdentifier(section.group == nil ? "projects-ungrouped" : "projects-group-\(section.name)")
                 .accessibilityLabel(Text(verbatim: section.name))
                 .accessibilityValue("\(section.projects.count) projects, \(collapsed ? "Collapsed" : "Expanded")")
@@ -225,7 +225,7 @@ struct ProjectSettings: View {
             .padding(.horizontal, 16).frame(minHeight: SettingsLayout.rowHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .accessibilityLabel(Text(verbatim: "Manage \(name)"))
         .accessibilityValue(Text(verbatim: [current ? "Default for new work" : nil, path].compactMap { $0 }.joined(separator: ", ")))
         .help(name)

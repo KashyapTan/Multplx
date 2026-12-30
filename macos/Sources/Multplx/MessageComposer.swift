@@ -230,7 +230,7 @@ struct MessageComposer: View {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
-                .buttonStyle(.plain).font(.astra(.caption))
+                .astraButtonStyle(.plain).font(.astra(.caption))
                 .accessibilityIdentifier(editorID + "-active-skill")
             }
             if recipient?.provider == "claude" {
@@ -644,7 +644,7 @@ struct MessageComposer: View {
                         .frame(height: ComposerMetrics.controlSize)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .astraSelection(false)
                 .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .disabled(!ready)
@@ -912,7 +912,7 @@ private struct DraftChip<Label: View>: View {
                     .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .trailing)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .focusable(enabled)
             .onKeyPress(keys: [.space, .return], phases: .down) { key in
@@ -1233,7 +1233,7 @@ private struct AttachmentChip: View {
                     previews?.open(FilePreviewRequest(attachment: attachment))
                 }
             } label: { label() }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .disabled(previews == nil)
             .help(Text(verbatim: action))
@@ -1345,6 +1345,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
+        scroll.focusRingType = .none
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.installAstraScrollers()
@@ -1353,6 +1354,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         let initialHeight = expands ? ComposerMetrics.minimumEditorHeight : height ?? ComposerMetrics.minimumEditorHeight
         let initialWidth = scroll.contentView.bounds.width
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
+        editor.focusRingType = .none
         editor.isRichText = false
         // Preserve literal quotes and command-line flags in prompts.
         editor.isAutomaticQuoteSubstitutionEnabled = false

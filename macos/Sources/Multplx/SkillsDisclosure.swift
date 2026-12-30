@@ -39,7 +39,7 @@ struct ExtensionDisclosure: View {
             }
             .frame(minHeight: 32).padding(.horizontal, 6).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false).focusable()
+        .astraButtonStyle(.plain).astraSelection(false).focusable()
         .help(expanded ? "Hide details for \(name)" : "Show details for \(name)")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint(expanded ? "Hide details" : "Show details")
@@ -71,13 +71,13 @@ struct ExtensionDetailText: View {
     var body: some View {
         if full {
             content
-            Button("Show less") { full = false }.buttonStyle(.link)
+            Button("Show less") { full = false }.astraButtonStyle(.link)
         } else {
             ViewThatFits(in: .vertical) {
                 content
                 VStack(alignment: .leading, spacing: 6) {
                     content.lineLimit(3)
-                    Button { full = true } label: { Text("Show full \(subject)").underline() }.buttonStyle(.link)
+                    Button { full = true } label: { Text("Show full \(subject)").underline() }.astraButtonStyle(.link)
                 }
             }.frame(maxHeight: 72, alignment: .topLeading)
         }

@@ -130,7 +130,7 @@ struct SkillsSettingsPane: View {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     AstraIcon("search").foregroundStyle(AstraStyle.muted)
-                    TextField("Search skills…", text: $model.search).font(SettingsLayout.rowFont).textFieldStyle(.plain)
+                    TextField("Search skills…", text: $model.search).font(SettingsLayout.rowFont).textFieldStyle(.plain).astraKeyboardFocus()
                         .focused($searchFocused).accessibilityIdentifier("skills-search")
                     if !model.search.isEmpty {
                         AstraIconButton("Clear skill search", icon: "circle-x") {
@@ -139,7 +139,7 @@ struct SkillsSettingsPane: View {
                         }
                     } else if !searchFocused {
                         Button("/") { searchFocused = true }
-                            .buttonStyle(.plain).font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                            .astraButtonStyle(.plain).font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
                             .frame(width: 18, height: 18)
                             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AstraStyle.line).allowsHitTesting(false))
                             .accessibilityLabel("Focus skill search").accessibilityIdentifier("skills-focus-search")
@@ -265,7 +265,7 @@ struct SkillSettingsRow: View {
                 }
                 .frame(minHeight: SettingsLayout.rowHeight).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).astraSelection(false).focusable()
+            .astraButtonStyle(.plain).astraSelection(false).focusable()
             .onKeyPress(.return) { inspect(); return .handled }
             .accessibilityIdentifier("skills-row-" + skill.controlID)
             .accessibilityLabel(rowLabel).help("View \(title) · \(skill.sourceLabel)")
@@ -277,7 +277,7 @@ struct SkillSettingsRow: View {
                 .help(skill.source == "library" ? "Manage access in Tool library" :
                         skill.available ? "Offer \(title) on eligible assignments at next launch" : "View details to check availability")
             AstraIcon("chevron-right", size: 14).foregroundStyle(AstraStyle.muted)
-                .accessibilityHidden(true).onTapGesture(perform: inspect)
+                .accessibilityHidden(true).onTapGesture(perform: inspect).astraControlHover()
         }
     }
 }
@@ -299,7 +299,7 @@ private struct SkillSwitchStyle: ToggleStyle {
                 .frame(height: 30)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .opacity(enabled ? 1 : 0.45)
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)

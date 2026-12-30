@@ -137,7 +137,7 @@ struct AgentWorkspace: View {
                 Button { gallery = true } label: {
                     OrbitAvatar(index: index, size: 38).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .accessibilityLabel("Inspect \(OrbitCatalog.name(index: index))")
                 .help("Inspect \(OrbitCatalog.name(index: index))")
                 .astraPopover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }

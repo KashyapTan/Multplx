@@ -128,7 +128,7 @@ import SwiftUI
                                 Text(verbatim: row.question.text)
                             }
                         }
-                        .toggleStyle(.checkbox).disabled(review.submitting)
+                        .toggleStyle(.checkbox).astraControlHover().disabled(review.submitting)
                         .help(selected ? "Remove this question from review" : "Select this question for review")
                         .accessibilityLabel(Text(verbatim: "\(title), \(row.question.text)"))
                         .accessibilityIdentifier("widget-question-select")

@@ -180,7 +180,7 @@ struct OrbitHomeChat: View {
                         Text(!writable ? "Read-only · Review conversation" :
                                 failedResume == main.target ? "Check resume status · Review conversation" : main.homeReviewLabel)
                     }
-                    .font(.astra(.caption)).buttonStyle(.plain).foregroundStyle(.orange)
+                    .font(.astra(.caption)).astraButtonStyle(.plain).foregroundStyle(.orange)
                     .accessibilityIdentifier("chat-review-session")
                 }
             } else if let problem = controller.problem {
@@ -237,7 +237,7 @@ struct OrbitHomeChat: View {
             (item.state == .failed || item.state == .uncertain) && !messages.contains { $0.id == item.id }
         }) {
             Button("Review earlier delivery issues") { workspace.showPrimaryChat() }
-                .buttonStyle(.borderless)
+                .astraButtonStyle(.borderless)
                 .accessibilityIdentifier("chat-delivery-history")
         }
         if messages.isEmpty {

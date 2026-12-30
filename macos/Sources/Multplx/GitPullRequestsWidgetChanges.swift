@@ -78,7 +78,7 @@ import SwiftUI
                     overview(result)
                     Divider()
                     if let file {
-                        Button("All files") { self.file = nil }.buttonStyle(.link)
+                        Button("All files") { self.file = nil }.astraButtonStyle(.link)
                             .help("Return to the changed files")
                             .accessibilityLabel("Show all changed files")
                         if let row = result.data.files.first(where: { $0.id == file }) {
@@ -167,7 +167,7 @@ import SwiftUI
                             AstraIcon("chevron-right", size: 12).foregroundStyle(.secondary)
                         }
                         .padding(8).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
-                    }.buttonStyle(.plain).disabled(busy || issue != nil)
+                    }.astraButtonStyle(.plain).disabled(busy || issue != nil)
                     .help("View changes to \(name)")
                     .accessibilityLabel("View changes to \(name)")
                     .accessibilityValue(Text(verbatim: "\(plus) additions, \(minus) deletions"))

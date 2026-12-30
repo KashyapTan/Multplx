@@ -102,11 +102,13 @@ import SwiftUI
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollablePlainDocumentContentTextView()
+        scroll.focusRingType = .none
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.installAstraScrollers()
         guard let editor = scroll.documentView as? NSTextView else { return scroll }
+        editor.focusRingType = .none
         editor.drawsBackground = false
         editor.isRichText = false
         editor.importsGraphics = false

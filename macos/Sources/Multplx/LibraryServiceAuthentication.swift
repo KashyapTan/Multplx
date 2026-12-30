@@ -84,7 +84,7 @@ struct LibraryServiceAuthentication: View {
                 TextField("Public client ID", text: Binding(get: { clientID }, set: { value in
                     clientID = value
                     protection.hasClientID = !value.isEmpty
-                })).textFieldStyle(.roundedBorder)
+                })).astraCompactField()
                 AstraInfoButton("Local callback URL") {
                     Text(verbatim: "http://127.0.0.1:<port>/callback").textSelection(.enabled)
                 }

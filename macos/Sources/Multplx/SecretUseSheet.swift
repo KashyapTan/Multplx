@@ -56,7 +56,7 @@ struct SecretUseRow: View {
             }
             .font(.astra(.body)).padding(12).contentShape(Rectangle()).astraCard()
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .background(SecretReviewAnchor(view: anchor).allowsHitTesting(false).accessibilityHidden(true))
         .accessibilityIdentifier("secret-use-request-" + ticket.id)
     }
@@ -203,7 +203,7 @@ struct SecretUseSheet: View {
                 Text("HTTPS GET").tag(false)
                 Text("Local program").tag(true)
             }
-            .labelsHidden().pickerStyle(.segmented)
+            .labelsHidden().pickerStyle(.segmented).astraControlHover()
             .accessibilityIdentifier("secret-use-kind")
         }
         if local && ticket.localAllowed {

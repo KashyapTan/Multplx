@@ -147,7 +147,7 @@ struct ChatReferenceEntry: View {
             .background(highlighted ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityLabel(Text(verbatim: "\(chat.title), Chat, \(chat.context)" + (selected ? ", Attached" : "")))
         .accessibilityHint("Attach this chat for on-demand reading, including later messages.")
         .accessibilityAddTraits(highlighted ? .isSelected : [])

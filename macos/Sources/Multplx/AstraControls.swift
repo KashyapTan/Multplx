@@ -4,28 +4,47 @@ import SwiftUI
 extension View {
     func astraSelection(_ selected: Bool) -> some View {
         background(selected ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 10))
-            .astraControlHover(selected: selected)
             .astraRenderTrace(.selection)
     }
 
-    func astraControlHover(selected: Bool = false) -> some View {
-        modifier(AstraControlHover(selected: selected))
+    /// Keep the original primitive's action routing, keyboard shortcuts,
+    /// role and pressed appearance. Apply feedback to each button, even
+    /// when a style is set once on a group of controls.
+    func astraButtonStyle(_ style: some PrimitiveButtonStyle) -> some View {
+        buttonStyle(AstraPrimitiveStyle(base: style))
+    }
+
+    func astraWindowControls() -> some View {
+        astraButtonStyle(.automatic).focusEffectDisabled()
+    }
+
+    func astraControlHover(inverted: Bool = false) -> some View {
+        modifier(AstraControlHover(inverted: inverted))
     }
 }
 
-/// Compact labels often draw all the way to their edges. Keep the entire
-/// hit target, but reserve the filled background for persistent selection.
+private struct AstraPrimitiveStyle<Base: PrimitiveButtonStyle>: PrimitiveButtonStyle {
+    let base: Base
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(base).astraControlHover()
+    }
+}
+
+/// Keep pointer feedback local to the control. The selection surface is
+/// outside the button style, so hovering never changes the selected row.
 private struct AstraControlHover: ViewModifier {
-    let selected: Bool
+    let inverted: Bool
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovered = false
 
     func body(content: Content) -> some View {
         content
-            .opacity(AstraControlAppearance.hoverOpacity(enabled: enabled, selected: selected,
-                                                        hovered: hovered, increasedContrast: contrast == .increased))
+            .opacity(AstraControlAppearance.hoverOpacity(enabled: enabled, hovered: hovered,
+                                                        increasedContrast: contrast == .increased))
             .onHover { if hovered != $0 { hovered = $0 } }
+            .astraKeyboardFocus(inverted: inverted)
     }
 }
 
@@ -92,7 +111,7 @@ struct AstraIconButton: View {
                 .frame(width: max(size, targetWidth ?? target), height: target)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .astraSelection(selected)
         .astraRenderTrace(.icon)
         .focusable(enabled)
@@ -183,7 +202,7 @@ struct AstraDisclosure<Content: View>: View {
                 .frame(minHeight: 26)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .focusable(enabled)
             .accessibilityLabel(Text(verbatim: title))

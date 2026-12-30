@@ -467,7 +467,7 @@ final class OrbitSurface: NSView {
     }
 
     // Cover even the rotated diagonal of 8r by 4r artwork, plus a
-    // question badge or enlarged hovered worker. Hit areas stay unchanged.
+    // question badge or enlarged selected worker. Hit areas stay unchanged.
     static func spriteBounds(_ point: OrbitScene.Projection, center: Bool) -> CGRect {
         point.center.square(point.radius * (center ? 4.5 : 2.1) + 8)
     }
@@ -576,7 +576,7 @@ final class OrbitSurface: NSView {
         context.clip(to: bounds.intersection(dirtyRect))
         context.interpolationQuality = .high
         context.setShouldAntialias(true)
-        let focus = inspectedIndex
+        let focus = suspended ? nil : selected.flatMap { scene.indices[$0] }
         OrbitPainter.links(context, scene: scene, points: points, focus: focus, dark: dark,
                            increasedContrast: increasedContrast)
         let lighting = !lightStarts.isEmpty && active
@@ -585,10 +585,16 @@ final class OrbitSurface: NSView {
             let id = scene.bodies[i].id
             let index = indices[id] ?? -1
             let lightTime = lighting ? lightStarts[id].map { clock.time - $0 } : nil
+            if i == hover {
+                context.saveGState()
+                context.setAlpha(AstraControlAppearance.hoverOpacity(
+                    enabled: !suspended, hovered: true, increasedContrast: increasedContrast))
+            }
             OrbitPainter.sprite(context, point: points[i], index: index, camera: camera,
                                 highlighted: i == focus, question: badges.contains(i), refinement: detail,
                                 turn: index == 0 ? turnFrame : nil, dark: dark, staticTurn: staticTurn,
                                 lightTime: lightTime)
+            if i == hover { context.restoreGState() }
         }
         if !suspended, let angle = Self.upcomingAngle(camera, from: lastDrawnYaw, count: points.count - 1) {
             prepareMiniatures(angle, scene: scene, transform: context.ctm, start: start)
@@ -611,7 +617,7 @@ final class OrbitSurface: NSView {
                 self?.needsDisplay = true
             }
         }
-        if let i = focus, let node = model.byID[scene.bodies[i].id] {
+        if let i = inspectedIndex, let node = model.byID[scene.bodies[i].id] {
             let parent = scene.bodies[i].parent.flatMap { model.byID[scene.bodies[$0].id]?.title }
             OrbitPainter.peek(points[i], in: bounds.size, title: node.title, detail: node.statusLabel, parent: parent)
         }

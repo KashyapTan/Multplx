@@ -89,7 +89,7 @@ private struct WidgetReloadButton: View {
             .background(.regularMaterial, in: Capsule())
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .disabled(session.storage.saves > 0)
         .accessibilityLabel(notice.rawValue + ". Reload saved copy")
         .accessibilityIdentifier("widget-reload-" + session.placement + "-" + session.item.id)

@@ -112,7 +112,7 @@ struct MediaViewport<Navigation: View>: View {
                                 .monospacedDigit().frame(width: 60, height: 28)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .astraButtonStyle(.plain)
                         .help("Show actual size (100%)")
                         .accessibilityLabel("Actual size")
                         .accessibilityValue(Text(verbatim: layout.percent))

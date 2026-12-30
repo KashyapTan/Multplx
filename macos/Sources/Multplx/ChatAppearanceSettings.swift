@@ -48,12 +48,13 @@ struct ChatAppearanceSettings: View {
     private var sizeControl: some View {
         HStack(spacing: 12) {
             Button("\(size) pt") { textSize = ChatLayout.defaultTextSize }
-                .buttonStyle(.plain).monospacedDigit().foregroundStyle(AstraStyle.muted)
+                .astraButtonStyle(.plain).monospacedDigit().foregroundStyle(AstraStyle.muted)
                 .help("Reset chat text size").accessibilityLabel("Reset chat text size")
                 .accessibilityValue("\(size) points").accessibilityIdentifier("chat-font-size")
             Slider(value: Binding(get: { Double(size) }, set: { textSize = Int($0.rounded()) }),
                    in: Double(ChatLayout.textSizes.lowerBound)...Double(ChatLayout.textSizes.upperBound), step: 1)
                 .frame(width: 130).tint(AstraStyle.muted)
+                .astraControlHover()
                 .accessibilityLabel("Chat text size").accessibilityValue("\(size) points")
                 .accessibilityIdentifier("chat-text-size-slider")
         }
@@ -66,6 +67,7 @@ struct ChatAppearanceSettings: View {
                 ColorPicker(title, selection: Binding(get: { color.color }, set: {
                     if let rgb = ChatRGB($0) { selection.wrappedValue = rgb.value }
                 }), supportsOpacity: false)
+                    .astraControlHover()
                     .labelsHidden().accessibilityLabel(title).accessibilityValue(color.hex)
                     .accessibilityIdentifier("appearance-" + id)
             }

@@ -174,7 +174,7 @@ struct AgentThreadsSidebar: View {
         HStack(spacing: 6) {
             AstraIcon("search", size: 13).foregroundStyle(AstraStyle.muted)
             TextField("Search threads", text: $navigation.query)
-                .textFieldStyle(.plain).focused($focusedSearch)
+                .textFieldStyle(.plain).astraKeyboardFocus().focused($focusedSearch)
                 .accessibilityIdentifier("agent-threads-query")
                 // Wait for AppKit to attach the new field. Only a fresh
                 // Cmd-F should request focus again while it stays mounted.
@@ -221,7 +221,7 @@ struct AgentThreadsSidebar: View {
                     .background(active ? AstraStyle.line : .clear, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .accessibilityIdentifier("agent-threads-" + mode.rawValue.lowercased())
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
@@ -331,7 +331,7 @@ struct AgentThreadsSidebar: View {
             .padding(.leading, 9).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).padding(.top, 10)
+        .astraButtonStyle(.plain).padding(.top, 10)
         .accessibilityLabel(status.rawValue)
         .accessibilityIdentifier("agent-threads-group-" + String(describing: status))
         .accessibilityValue("\(count), " + (closed ? "Collapsed" : "Expanded"))
@@ -371,7 +371,7 @@ struct AgentThreadsSidebar: View {
             }
             .padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .focusable()
         .onKeyPress(.return) {
             select(row.agent.target)
