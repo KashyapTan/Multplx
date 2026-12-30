@@ -1956,8 +1956,13 @@ extension WidgetExtensionClientTests {
         }
     }
 
-    @Test func closedWriterConflictNeverLabelsTheFreshEditorOrRepeatsTheSave() async throws {
-        let (peer, _, registry, item) = try await documentPeers()
+    @Test(arguments: [true, false])
+    func closedWriterConflictNeverLabelsTheFreshEditorOrRepeatsTheSave(_ uncertainFirst: Bool) async throws {
+        let (peer, host, registry, other) = try await documentPeers()
+        await peer.stageOther()
+        await host.refresh()
+        try await eventually { registry.catalogLoaded && registry.items.count == 2 }
+        let item = try #require(registry.items.last)
         let home = try await registry.mount(item, on: "widget")
         let stale = try await registry.mount(item, on: "window")
         defer { home.disposed() }
@@ -1968,9 +1973,26 @@ extension WidgetExtensionClientTests {
         let rejected = Task { try await stale.request(save(0)) }
         try await eventually { await peer.held != nil }
         stale.disposed()
+        if uncertainFirst { registry.unconfirmedSave(in: home.binding) }
         await peer.resume()
         await #expect(throws: NativeHostError.stale) { try await rejected.value }
+        let visible = uncertainFirst ? "confirm a widget save" : "saved copy changed"
+        #expect(registry.error?.contains(visible) == true)
+
+        #expect(await registry.perform(other.onBoard(false), on: other))
+        #expect(registry.error?.contains(visible) == true)
+        if !uncertainFirst { registry.unconfirmedSave(in: home.binding) }
+        #expect(registry.error?.contains("confirm a widget save") == true)
+        let uncertain = try #require(registry.displayedSaveID)
+        await registry.refresh(dismissingSave: uncertain)
         #expect(registry.error?.contains("saved copy changed") == true)
+        let conflict = try #require(registry.displayedSaveID)
+        await registry.refresh()
+        #expect(registry.displayedSaveID == conflict)
+        await registry.refresh(dismissingSave: uncertain)
+        #expect(registry.displayedSaveID == conflict)
+        await registry.refresh(dismissingSave: conflict)
+        #expect(registry.error == nil)
         #expect(home.current && home.storage.notice == nil)
         #expect(await peer.documentRevision == 1)
         #expect(await peer.calls.filter { $0 == "call" }.count == 2)

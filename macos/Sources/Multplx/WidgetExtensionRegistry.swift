@@ -7,15 +7,16 @@ import Observation
     let data = WidgetExtensionData()
     private(set) var items: [WidgetExtensionItem] = []
     private var notice: String?
-    private var saveWarningID: UUID?
-    var displayedSaveID: UUID? { notice == nil ? saveWarningID : nil }
+    private enum SaveWarning: String, CaseIterable { // One per kind, in display order.
+        case unconfirmed = "Couldn’t confirm a widget save. Check your changes before trying again."
+        case rejected = "A closed widget couldn’t save its edits because the saved copy changed."
+    }
+    private var saveWarnings: [SaveWarning: UUID] = [:]
+    private var saveWarning: SaveWarning? { SaveWarning.allCases.first { saveWarnings[$0] != nil } }
+    var displayedSaveID: UUID? { notice == nil ? saveWarning.flatMap { saveWarnings[$0] } : nil }
     private var stoppedGenerations: [String: UInt64] = [:]
     var error: String? {
-        if let notice { return notice }
-        if saveWarningID != nil {
-            return "Couldn’t confirm a widget save. Check your changes before trying again."
-        }
-        // Interrupted candidates keep Refresh available across unrelated edits.
+        if let message = notice ?? saveWarning?.rawValue { return message }
         if attempted.values.contains(where: \.interrupted) {
             return "Couldn’t verify the widget update. Refresh to check its status."
         }
@@ -114,7 +115,7 @@ import Observation
             changes = [:]
             items = []
             notice = nil
-            saveWarningID = nil
+            saveWarnings = [:]
             startupError = nil
             verified = scope != nil && revision == 0 && failure == nil
             binding = scope
@@ -140,7 +141,7 @@ import Observation
     }
 
     func refresh(dismissingSave id: UUID? = nil) async {
-        if let id, id == displayedSaveID { saveWarningID = nil }
+        if let id, id == displayedSaveID, let saveWarning { saveWarnings[saveWarning] = nil }
         if id == nil { notice = nil }
         attempted = validating.map { [$0.id: ($0.revision, false)] } ?? [:]
         retry = UUID()
@@ -385,13 +386,12 @@ import Observation
 
     func saveConflictAfterClose(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        notice = "A closed widget couldn’t save its edits because the saved copy changed."
+        saveWarnings[.rejected] = UUID()
     }
 
     func unconfirmedSave(in scope: WidgetExtensionScope) {
         guard binding == scope else { return }
-        // Only a Refresh of this exact displayed warning may dismiss it.
-        saveWarningID = UUID()
+        saveWarnings[.unconfirmed] = UUID()
     }
 
     func dismissReview(for session: WidgetExtensionSession) {
