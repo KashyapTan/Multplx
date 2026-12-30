@@ -926,11 +926,10 @@ struct OrbitInboxTests {
         let view = HostedView(OrbitInbox(workspace: workspace, maximumHeight: 496)
             .environment(\.accessibilityEnabled, true), width: 700, height: 496)
         defer { view.close() }
-        func reply() -> NSView? {
-            if let field = view.views(NSTextField.self).first(where: { $0.isEditable && $0.stringValue == draft }) {
-                return field
+        func reply() -> ComposerPasteEditor? {
+            view.views(ComposerPasteEditor.self).first {
+                $0.isEditable && $0.accessibilityIdentifier() == "chat-answer-field"
             }
-            return view.views(NSTextView.self).first { $0.isEditable && $0.string == draft }
         }
         let question = "orbit-inbox-row-question-q"
         let permission = "orbit-inbox-row-permission-p"
@@ -944,25 +943,23 @@ struct OrbitInboxTests {
         try #require(view.window.makeFirstResponder(search))
         try #require(search.currentEditor() != nil)
         let field = try #require(reply())
-        // A SwiftUI text field's visibleRect may cover the entire scroll clip.
-        // Hit-test its own center, then give that target the gesture directly
-        // because the hidden window never becomes key.
+        try #require(field.string == draft)
         let bounds = view.host.convert(field.bounds, from: field)
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let hit = try #require(view.host.hitTest(view.host.convert(center, to: view.host.superview)))
         try #require(hit === field || hit.isDescendant(of: field))
-        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-            try #require(NSEvent.mouseEvent(with: type, location: view.host.convert(center, to: nil),
-                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        }
-        try view.window.sendClick(down: mouse(.leftMouseDown), drag: nil, up: mouse(.leftMouseUp)) { event in
-            if event.type == .leftMouseDown { hit.mouseDown(with: event) }
-            else { hit.mouseUp(with: event) }
-        }
+        // NSWindow transfers focus to a standalone text view before mouseDown.
+        // Exercise that dispatch without making the hosted window key.
+        view.window.simulatesKeyWindow = true
+        try view.click(center)
         try await view.wait(for: "click transfers focus directly from Search to the same reply") {
-            guard let editor = view.window.firstResponder as? NSTextView else { return false }
-            return editor.string == draft && feed.detail == Peer.question && reply() === field
+            view.window.firstResponder === field && field.string == draft
+                && feed.detail == Peer.question && reply() === field
+        }
+        let edited = draft + "!"
+        field.insertText("!", replacementRange: NSRange(location: draft.utf16.count, length: 0))
+        try await view.wait(for: "editing the focused reply updates the saved draft") {
+            field.string == edited && workspace.chat.replyDraft(for: Peer.ask) == edited
         }
         try #require(view.window.makeFirstResponder(search))
         let editor = try #require(search.currentEditor() as? NSTextView)
@@ -978,10 +975,10 @@ struct OrbitInboxTests {
         #expect(search.currentEditor() === editor)
         editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         try await view.pressInboxButton(question)
-        try await view.wait(for: "original draft survives filtering") {
-            feed.detail == Peer.question && reply() != nil
+        try await view.wait(for: "edited draft survives filtering") {
+            feed.detail == Peer.question && reply()?.string == edited
         }
-        #expect(workspace.chat.replyDraft(for: Peer.ask) == draft)
+        #expect(workspace.chat.replyDraft(for: Peer.ask) == edited)
         #expect(await peer.writes.isEmpty)
     }
 

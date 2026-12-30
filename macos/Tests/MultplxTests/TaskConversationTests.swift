@@ -182,7 +182,9 @@ extension NativeSessionTests {
                 defer { view.close() }
                 try await view.wait(for: "Earlier reply available") {
                     view.inboxButton("chat-answer") != nil
-                        && view.views(NSTextField.self).contains { $0.isEditable && $0.stringValue == "West" }
+                        && view.views(ComposerPasteEditor.self).contains {
+                            $0.isEditable && $0.accessibilityIdentifier() == "chat-answer-field" && $0.string == "West"
+                        }
                 }
                 try await view.pressInboxButton("chat-choice-1")
                 try await view.wait(for: "Choice saved to Chat") { chat.replyDraft(for: question) == "East" }
@@ -196,7 +198,9 @@ extension NativeSessionTests {
             defer { reopened.close() }
             try await reopened.wait(for: "Saved choice available after reopening") {
                 reopened.inboxButton("chat-answer") != nil
-                    && reopened.views(NSTextField.self).contains { $0.isEditable && $0.stringValue == "East" }
+                    && reopened.views(ComposerPasteEditor.self).contains {
+                        $0.isEditable && $0.accessibilityIdentifier() == "chat-answer-field" && $0.string == "East"
+                    }
             }
             try await reopened.pressInboxButton("chat-answer")
             try await reopened.wait(for: "Unconfirmed answer requires a delivery check") {
