@@ -68,7 +68,7 @@ Register once before load.
 - `multplx.initialize(async ({preview,theme,surface}) => { /* restore */ })`
 - `multplx.on('ready', ({preview}) => { if (preview) return; /* repaint status and controls */ })`
 
-Read `preview` from callbacks, never at script load.
+Read `preview`, `theme` and `surface` in callbacks only.
 Until `ready` or if `preview`, only read storage.
 Render promptly or throw on incompatible data.
 In `initialize`, use `if (!preview) multplx.on('destroy', multplx.data.subscribe(name, update))`.

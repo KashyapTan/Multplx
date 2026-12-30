@@ -126,9 +126,11 @@ Tell the user where to open the widget, how to use it and which checks you perfo
 ## Startup and cleanup
 
 Register one `multplx.initialize(async ({preview,theme,surface}) => { ... })` before load.
-Read `preview` from the callback context on each mount.
-Before that context arrives, `multplx.preview` defaults to `true` even for live views.
-Avoid caching it at script load or using it to label a loading view as read-only.
+Read `preview`, `theme` and `surface` from the context passed to `initialize` or `ready` on each mount.
+Never capture these values at script load.
+Before the context arrives, `multplx.surface` and `multplx.theme` are `undefined` and `multplx.preview` defaults to `true` even for live views.
+Choose the layout in the initializer and refresh it on `change`.
+Avoid labeling a loading view as read-only.
 
 Await state restoration and the first render in the initializer.
 Render promptly and throw if the stored state is incompatible.
