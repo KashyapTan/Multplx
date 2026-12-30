@@ -117,12 +117,12 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
   Only the user can send drafts.
 
 Avoid polling and idle animation.
-Pause on suspend, resume once and clean up on destroy.
-Update changed elements and virtualize long lists.
-Fit the actual viewport height. Allow scrolling.
-Avoid repeated host titles, redundant status and debug labels.
-Aim for 4.5:1 text contrast in light and dark themes, even on buttons.
-Check artwork visibility.
+Pause on suspend, resume once, clean up on destroy.
+Virtualize long lists. Update changed elements.
+Keep key actions visible (e.g. Home 288×184, Composer 350×210).
+Reflow by height. Allow scrolling.
+Omit redundant titles, status and debug text.
+Check art and 4.5:1 text contrast in both themes, even on buttons.
 Use Montserrat, visible focus, keyboard access, reduced motion and clear loading, empty and error states.
 
 ## Verify and report

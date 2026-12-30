@@ -164,7 +164,9 @@ Use `multplx.on(event, listener)` to receive context on `mount`, `ready`, `chang
 Call the returned function to unsubscribe.
 The SDK exposes `surface`, `preview` and `theme` after mounting and sets `data-theme` on the document root.
 Use responsive CSS, accessible labels and visible focus states.
-Check compact views at their actual width and height so primary content and controls stay in reach.
+Try compact viewports such as 288 × 184 CSS pixels on Home or 350 × 210 in Composer.
+Sizes vary, so reserve room for primary actions before sizing artwork or secondary text.
+Check the actual view because automatic startup validation cannot verify that controls fit.
 In short, wide views, reflow content as the height changes and let users scroll to anything that overflows.
 Avoid repeating the host title or showing redundant status and debug labels.
 Aim for a contrast ratio of 4.5:1 between text and its background in both app themes, including button labels.
