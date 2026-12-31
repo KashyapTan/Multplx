@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run every substituted check on a trusted, disposable Mac. Never accept an existing report."""
+"""Run affected checks on a trusted, disposable Mac. Use --full for the entire suite. Never accept an existing report."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -14,17 +14,18 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+from native_impact import impact
 from verification import MAC_LANES, REPO, STAGES, git, receipt, sign, update_body
 
 
-def publish(number, head, report):
+def publish(number, head, report, base=None):
     # Use the personal GitHub host explicitly, even with GH_HOST set globally.
     path = f"repos/{REPO}/pulls/{number}"
     gh = ["gh", "api", "--hostname", "github.com"]
     pr = json.loads(subprocess.check_output(gh + [path]))
     login = json.loads(subprocess.check_output(gh + ["user"]))["login"]
     if (pr["state"] != "open" or pr["head"]["sha"] != head or pr["head"]["repo"]["full_name"] != REPO
-            or pr["user"]["login"] != login):
+            or pr["user"]["login"] != login or (base and pr["base"]["sha"] != base)):
         raise SystemExit("PR author, repository or current commit does not match. Evidence was not posted.")
     body = update_body(pr["body"] or "", report)
     subprocess.run(gh + [path, "-X", "PATCH", "--input", "-", "--silent"],
@@ -48,12 +49,14 @@ def checkout(folder, head):
         raise ValueError("Verification checkout differs from requested commit")
 
 
-def verify_lane(root, head, name, jobs):
+def verify_lane(root, head, name, jobs, base=None):
     folder = root / name
     checkout(folder, head)
     start = time.monotonic()
     cmd = ["./ci/preflight", "full", "--disposable-mac", "--scratch-install", "--native-only",
            "--native-lane", name, "--jobs", str(jobs)]
+    if base:
+        cmd.extend(["--native-base", base])
     print(f"[{name}] Starting at {head[:10]}", flush=True)
     with subprocess.Popen(cmd, cwd=folder, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         for line in proc.stdout:
@@ -63,7 +66,8 @@ def verify_lane(root, head, name, jobs):
     return round(time.monotonic() - start)
 
 
-def parallel_checks(root, head, cores):
+def parallel_checks(root, head, cores, base=None):
+    lanes = impact(base)[0] if base else MAC_LANES
     names = [stage for group in MAC_LANES.values() for stage in group]
     if sorted(names) != sorted(STAGES):
         raise ValueError("Native stage missing or duplicated")
@@ -76,7 +80,8 @@ def parallel_checks(root, head, cores):
         workers = 3 if cores >= 10 else 2 if cores >= 6 else 1
         jobs = max(1, min(4, cores // (workers + 1)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            runs = {name: pool.submit(verify_lane, root, head, name, jobs) for name in MAC_LANES}
+            extra = (base,) if base else ()
+            runs = {name: pool.submit(verify_lane, root, head, name, jobs, *extra) for name in lanes}
             return {name: future.result() for name, future in runs.items()}
 
 
@@ -85,7 +90,37 @@ def main():
     parser.add_argument("--signing-key", type=Path, help="Optionally sign with an enrolled key")
     parser.add_argument("--pr", type=int, help="Update this GitHub.com PR after all checks pass")
     parser.add_argument("--disposable-mac", action="store_true", required=True)
+    parser.add_argument("--full", action="store_true", help="All native stages, including combined coverage")
+    parser.add_argument("--base", default="origin/main", help="Local base when working without --pr")
+    parser.add_argument("--plan", action="store_true", help="Print the affected tests without running")
     args = parser.parse_args()
+    if args.signing_key and not args.full:
+        parser.error("Only full verification can issue a signed receipt")
+    head = git("rev-parse", "HEAD")
+    base = None
+    lanes, methods = MAC_LANES, []
+    if not args.full:
+        ref = args.base
+        if args.pr:
+            pr = json.loads(subprocess.check_output(["gh", "api", "--hostname", "github.com",
+                            f"repos/{REPO}/pulls/{args.pr}"]))
+            if pr["head"]["sha"] != head or pr["base"]["repo"]["full_name"] != REPO:
+                parser.error("PR and local revision differ")
+            ref = pr["base"]["sha"]
+        base = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+        lanes, methods = impact(base)
+    checks = [s for stages in lanes.values() for s in stages]
+    print(json.dumps(dict(base=base, head=head, groups=lanes, ui=methods), indent=2), flush=True)
+    if args.plan:
+        return
+    if git("status", "--porcelain"):
+        parser.error("Commit changes before collecting evidence")
+    if not checks:
+        report = f"### Native Mac verification\n\nNo native changes in `{base}` → `{head}`. Linux checks apply."
+        print(report)
+        if args.pr:
+            publish(args.pr, head, report, base)
+        return
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("Use an isolated Apple Silicon Mac with a GUI session")
     started = time.monotonic()
@@ -100,9 +135,6 @@ def main():
     key = args.signing_key.resolve(strict=True) if args.signing_key else None
     if key and key.is_relative_to(Path.cwd()):
         parser.error("Keep the verification key outside the repository")
-    if git("status", "--porcelain"):
-        parser.error("Commit changes before collecting evidence")
-    head = git("rev-parse", "HEAD")
     tree = git("rev-parse", "HEAD^{tree}")
     tools = dict(macos=platform.mac_ver()[0], arch=platform.machine(),
                  swift=subprocess.check_output(["swift", "--version"], text=True).splitlines()[0],
@@ -111,23 +143,28 @@ def main():
     common = Path(git("rev-parse", "--git-common-dir")).resolve()
     cache_key = hashlib.sha256(str(common).encode()).hexdigest()[:16]
     root = Path.home() / "Library/Caches/Multplx/verification" / cache_key
-    timings = parallel_checks(root, head, os.cpu_count() or 2)
+    timings = parallel_checks(root, head, os.cpu_count() or 2, base)
     if git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
         parser.error("Source changed while testing")
     elapsed = round(time.monotonic() - started)
-    report = (f"### Native Mac verification\n\nPassed {len(STAGES)} stages in {elapsed // 60}m {elapsed % 60}s "
+    scope = "full" if args.full else "affected"
+    report = (f"### Native Mac verification\n\nPassed {len(checks)} {scope} stages in {elapsed // 60}m {elapsed % 60}s "
               f"on macOS {tools['macos']} ({tools['arch']}) with {tools['xcode'].splitlines()[0]}.\n\n"
               f"Commit `{head}` · tree `{tree}`\n\n"
-              f"Checks: {', '.join(STAGES)}.")
+              f"Checks: {', '.join(checks)}.")
     report += "\n\nElapsed by group (overlapping): " + ", ".join(
         f"{name} {seconds // 60}m {seconds % 60}s" for name, seconds in timings.items())
+    if base:
+        report += f"\n\nBase `{base}`. Focused checks only. Full coverage thresholds were not measured."
+        if methods:
+            report += "\n\nXCTest methods passed\n" + "".join(f"\n- `{m}`" for m in methods)
     if key:
         report += "\n\n```text\n" + sign(receipt(tree, head, tools), str(key)) + "\n```"
     else:
         report += "\n\nLocal result, unsigned."
     print(report)
     if args.pr:
-        publish(args.pr, head, report)
+        publish(args.pr, head, report, base)
 
 
 if __name__ == "__main__":

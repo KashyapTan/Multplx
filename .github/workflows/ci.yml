@@ -365,7 +365,8 @@ jobs:
 
   rust-coverage:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
+    # This repeats workspace and private host tests under LLVM instrumentation.
+    if: github.event_name == 'workflow_dispatch'
     name: Rust line coverage
     runs-on: ubuntu-latest
     # The instrumented host matrix still had cases running at 30 minutes.

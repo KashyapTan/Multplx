@@ -158,7 +158,8 @@ host_harness = "crates/multplx-host/tests/host_e2e.sh"
 host_script = File.read(host_harness).gsub(/\\\n\s*/, "")
 coverage = File.read("ci/rust-coverage")
 measurement = jobs.fetch("rust-coverage")
-abort "Missing Rust coverage gate" unless measurement.dig("env", "RUSTUP_TOOLCHAIN") == "1.99.1" &&
+abort "Missing Rust coverage gate" unless measurement["if"] == "github.event_name == 'workflow_dispatch'" &&
+  measurement.dig("env", "RUSTUP_TOOLCHAIN") == "1.99.1" &&
   measurement.dig("env", "CARGO_PROFILE_DEV_DEBUG") == "0" &&
   measurement.fetch("steps").any? { |step|
     !step["if"] && step["id"] == "coverage" && step["run"] == "bash ci/rust-coverage" &&
@@ -236,10 +237,10 @@ def green?(tests, needs, event)
   manual = event == "workflow_dispatch"
   hosts = manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]
   return false unless JSON.parse(plan.fetch("hosts")) == hosts
-  skipped = manual ? [] : %w[homebrew-pr mac-app mac-app-tail swift-coverage]
+  skipped = manual ? [] : %w[homebrew-pr mac-app mac-app-tail swift-coverage rust-coverage]
   return false if event != "pull_request" && (plan["rust"] != "true" || plan["portable"] != "true")
   return false if plan["rust"] == "false" && plan["portable"] == "true"
-  skipped += %w[rust rust-release rust-advisories rust-coverage host-e2e] if plan["rust"] == "false"
+  skipped += %w[rust rust-release rust-advisories host-e2e] if plan["rust"] == "false"
   skipped += %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate] if plan["portable"] == "false"
   skipped = tests - ["plan"] if reuse
   needs.all? { |key, job| job["result"] == (skipped.include?(key) ? "skipped" : "success") }
@@ -251,11 +252,11 @@ else
    ["pull_request", false, true, true], ["pull_request", false, false, true]].each do |event, reuse, omit_rust, omit_portable|
     manual = event == "workflow_dispatch"
     results = tests.to_h { |name| [name, { "result" => "success" }] }
-    %w[rust rust-release rust-advisories rust-coverage host-e2e].each { |name| results[name]["result"] = "skipped" } if omit_rust
+    %w[rust rust-release rust-advisories host-e2e].each { |name| results[name]["result"] = "skipped" } if omit_rust
     %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate].each { |name| results[name]["result"] = "skipped" } if omit_portable
     results["plan"]["outputs"] = { "rust" => (!omit_rust).to_s, "portable" => (!omit_portable).to_s, "reuse" => reuse.to_s, "swift" => "true",
       "hosts" => (manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]).to_json }
-    %w[homebrew-pr mac-app mac-app-tail swift-coverage].each { |name| results[name]["result"] = "skipped" } unless manual
+    %w[homebrew-pr mac-app mac-app-tail swift-coverage rust-coverage].each { |name| results[name]["result"] = "skipped" } unless manual
     tests.each { |name| results[name]["result"] = "skipped" if reuse && name != "plan" }
     abort "Valid plan rejected" unless green?(tests, results, event)
     tests.each do |name|
