@@ -33,8 +33,10 @@ for (const path of [
   lab + '/user',
 ])
   fs.mkdirSync(path, { recursive: true });
-for (const name of ['bin', 'share', '.agents', 'AGENTS.md'])
+for (const name of ['bin', 'share'])
   fs.cpSync(source + '/' + name, pkg + '/' + name, { recursive: true });
+for (const name of ['.agents', 'AGENTS.md'])
+  fs.cpSync(source + '/cli/Runtime/' + name, pkg + '/' + name, { recursive: true });
 for (const path of [binary, launcher]) fs.copyFileSync(mx, path);
 for (const path of [pkg + '/.multplx-config', lab + '/bin/.multplx-config'])
   fs.writeFileSync(path, cfg + '\n');

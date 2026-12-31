@@ -613,6 +613,18 @@ fn changed_families(
         || path.starts_with(".github/")
     {
         FAMILIES.to_vec()
+    } else if path.starts_with("cli/Runtime/") {
+        // Launch and package checks share the contract suite. Include provider
+        // consumers of the moved file, even when no test was edited.
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or(path);
+        let mut families = tests_referencing(root, name);
+        families.extend(["pure-contract-unit", "session-bootstrap", "daemon"]);
+        families.sort_unstable();
+        families.dedup();
+        families
     } else if path.contains("mx-supervisor-target-lib") {
         vec!["watcher-wake-lock", "live-harness-optin", "afk"]
     } else if path.contains("mx-probe-lib") {
@@ -2395,6 +2407,28 @@ mod tests {
         assert_eq!(
             family("tests/mx-launcher-connection.test.sh"),
             "backend-dispatch"
+        );
+    }
+
+    #[test]
+    fn cli_runtime_edits_select_distribution_and_provider_consumers() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join("tests")).unwrap();
+        fs::write(
+            temp.path().join("tests/mx-launcher-connection.test.sh"),
+            "hooks.json",
+        )
+        .unwrap();
+        let (families, _) =
+            changed_families(temp.path(), "cli/Runtime/.cursor/hooks.json").unwrap();
+        assert_eq!(
+            families,
+            [
+                "backend-dispatch",
+                "daemon",
+                "pure-contract-unit",
+                "session-bootstrap"
+            ]
         );
     }
 

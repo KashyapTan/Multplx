@@ -229,9 +229,9 @@ test_create_workflow_golden_output() {
   local interview="$ROOT/tests/fixtures/create-workflow-interview.fixture"
   [ -s "$interview" ] || fail "golden interview fixture is absent"
   wf_definition_json "$golden" >/dev/null || fail "create-workflow golden definition is invalid"
-  assert_file_contains "$ROOT/.agents/skills/create-workflow/SKILL.md" \
+  assert_file_contains "$ROOT/cli/Runtime/.agents/skills/create-workflow/SKILL.md" \
     "bin/mx-workflow.sh validate" "skill no longer validates its draft"
-  assert_file_contains "$ROOT/.agents/skills/create-workflow/SKILL.md" \
+  assert_file_contains "$ROOT/cli/Runtime/.agents/skills/create-workflow/SKILL.md" \
     "Never generate a per-workflow script" "skill can generate enforcement scripts"
   pass "golden interview output remains valid against the schema"
 }

@@ -59,7 +59,8 @@ def select(files, available, methods):
     if not files:
         raise ValueError("No changes against the selected base")
     # Pure guides and Linux-only behavior checks do not need a desktop.
-    native = {p for p in files if p.startswith(("macos/", "crates/", "Cargo.", "rust-toolchain",
+    cli_assets = {p for p in files if p.startswith("cli/Runtime/") or p == "bin/mx-release-package.sh"}
+    native = cli_assets | {p for p in files if p.startswith(("macos/", "crates/", "Cargo.", "rust-toolchain",
               "packaging/", "ci/mac", "ci/native", "ci/preflight", "ci/verification", ".github/workflows/"))}
     unknown = {p for p in files - native if not p.startswith(("docs/", "tests/", "ci/", ".github/", "bin/"))
                and not p.endswith(".md")}
@@ -97,6 +98,8 @@ def select(files, available, methods):
         groups["host"] = ["mac-distribution"]
     if shared or any(p.startswith("crates/") for p in native):
         groups["cli"] = ["rust-selected"]
+    if cli_assets:
+        groups.setdefault("cli", []).extend(["platform-package", "contracts"])
     return groups, sorted(ui)
 
 

@@ -274,13 +274,14 @@ fn command_output(program: &str, args: &[&OsStr]) -> Result<String, String> {
 }
 
 fn validate_root(root: &Path) -> Result<(), String> {
-    if !root.join("AGENTS.md").is_file() {
+    let runtime = multplx_core::paths::cli_runtime(root);
+    if !runtime.join("AGENTS.md").is_file() {
         return Err(format!(
             "code root is missing AGENTS.md: {}",
-            root.display()
+            runtime.display()
         ));
     }
-    if !root.join("bin").is_dir() || !root.join(".agents/skills").is_dir() {
+    if !root.join("bin").is_dir() || !runtime.join(".agents/skills").is_dir() {
         return Err(format!(
             "code root is missing Multplx adapters or skills: {}",
             root.display()

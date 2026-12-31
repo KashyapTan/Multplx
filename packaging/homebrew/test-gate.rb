@@ -60,7 +60,7 @@ abort "Missing Rust release checks" unless release.size == 13 &&
   release[5, 5].none? { |step| step["if"] } &&
   release[5]["run"] == "cargo build --release --workspace --locked" &&
   release[6]["run"] == "packaging/verify-platform.sh" &&
-  release[7]["run"].include?("cmp .pi/extensions/mx-native-chat.ts -") &&
+  release[7]["run"].include?("cmp cli/Runtime/.pi/extensions/mx-native-chat.ts -") &&
   release[8]["run"] == "target/release/mx test-run --family pure-contract-unit --jobs auto" &&
   release[9]["id"] == "relink" && release[9]["run"].lines.map(&:strip).reject { |line| line.start_with?("#") } == [
     "set -euo pipefail",

@@ -72,14 +72,15 @@ fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, i32> {
 }
 
 fn validate_root(root: &Path) -> Result<(), i32> {
-    if !root.join("AGENTS.md").is_file() {
+    let runtime = multplx_core::paths::cli_runtime(root);
+    if !runtime.join("AGENTS.md").is_file() {
         error(format_args!(
             "code root is missing AGENTS.md: {}",
-            root.display()
+            runtime.display()
         ));
         return Err(2);
     }
-    if !root.join("bin").is_dir() || !root.join(".agents/skills").is_dir() {
+    if !root.join("bin").is_dir() || !runtime.join(".agents/skills").is_dir() {
         error(format_args!(
             "code root is missing Multplx scripts or skills: {}",
             root.display()
@@ -1134,7 +1135,9 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
             error("validated launcher paths must be absolute");
             return 2;
         }
-        if !root.join("AGENTS.md").is_file()
+        if !multplx_core::paths::cli_runtime(&root)
+            .join("AGENTS.md")
+            .is_file()
             || !executable(&root.join("bin/mx-lock.sh"))
             || !home.join("state").is_dir()
         {
@@ -1298,10 +1301,11 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     } else {
         Vec::new()
     };
+    let runtime = multplx_core::paths::cli_runtime(&root);
     let error_path = home.join("state").join(codex_managed::START_ERROR);
     let managed = if let Some(resume) = managed {
         let _ = fs::remove_file(&error_path);
-        match codex_managed::Launch::new(&root, resume) {
+        match codex_managed::Launch::new(&runtime, resume) {
             Ok(launch) => Some(launch),
             Err(message) => {
                 let _ = atomic_replace(&error_path, message.as_bytes(), 0o600);
@@ -1318,7 +1322,7 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         ),
         "claude" | "pi" => error(format_args!(
             "{harness} may require native project/extension trust at runtime {} and worker home {}; review it in the provider UI. An endpoint alone does not prove assignment execution; retain foreground readiness checks until native hooks run.",
-            root.display(),
+            runtime.display(),
             home.display()
         )),
         _ => {}
@@ -1359,7 +1363,7 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     // The launcher adds only Multplx routing variables and never serializes
     // credential values into its state or command-line arguments.
     command
-        .current_dir(&root)
+        .current_dir(&runtime)
         .env("MX_ROOT_OVERRIDE", &root)
         .env("MX_HOME", &home);
     if let Some(binary) = codex_runtime {
@@ -1375,7 +1379,7 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     command.args(primary_args);
     command.args(&codex_bundle);
     let skills = match multplx_core::skills::Catalog::primary(&root, &home)
-        .and_then(|catalog| catalog.project(harness, &root, None))
+        .and_then(|catalog| catalog.project(harness, &runtime, None))
     {
         Ok(skills) => skills,
         Err(message) => {

@@ -5392,6 +5392,7 @@ fn run_spawn(args: &[OsString]) -> i32 {
             "CODEX_THREAD_ID",
             "CODEX_SESSION_ID",
         ];
+        let runtime = multplx_core::paths::cli_runtime(&source_root);
         let launch = match request.harness.as_str() {
             "codex" => format!(
                 "{harness_word} {codex_mcp}{codex_native_hooks}{model}{codex_effort}--dangerously-bypass-approvals-and-sandbox {brief_command}"
@@ -5412,21 +5413,15 @@ fn run_spawn(args: &[OsString]) -> i32 {
                     format!(
                         "-e {} -e {} ",
                         launch_path_word(
-                            &request
-                                .home
-                                .join(".pi/extensions/mx-primary-turnend-guard.ts")
+                            &runtime.join(".pi/extensions/mx-primary-turnend-guard.ts")
                         )?,
-                        launch_path_word(
-                            &request.home.join(".pi/extensions/mx-primary-pi-watch.ts")
-                        )?
+                        launch_path_word(&runtime.join(".pi/extensions/mx-primary-pi-watch.ts"))?
                     )
                 } else {
                     format!("-e {} ", launch_path_word(&pi_worker_extension)?)
                 },
-                launch_path_word(
-                    &source_root.join(".pi/extensions/mx-native-delegation-observe.ts")
-                )?,
-                launch_path_word(&source_root.join(".pi/extensions/mx-remote-merge-guard.ts"))?
+                launch_path_word(&runtime.join(".pi/extensions/mx-native-delegation-observe.ts"))?,
+                launch_path_word(&runtime.join(".pi/extensions/mx-remote-merge-guard.ts"))?
             ),
             "cursor" => {
                 let cursor_model = if request.model == "default" {

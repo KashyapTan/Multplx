@@ -286,6 +286,33 @@ test_managed_clone_and_linked_worktree_refusal() {
   pass "managed mode separates clean runtime/home and linked task roots refuse"
 }
 
+test_source_contract_isolated_from_contributor_guidance() {
+  local root="$TMP_ROOT/source-runtime" case_dir="$TMP_ROOT/source-case" harness record
+  make_runtime "$root"
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$TMP_ROOT/legacy-skills" || fail "could not isolate developer checkout"
+  printf '# contributor guidance only\n' >"$root/AGENTS.md"
+  install_fixture "$case_dir" "$root" || fail "source runtime did not install"
+  make_fake_harnesses "$case_dir/fakebin"
+  for harness in codex claude cursor pi; do
+    record="$case_dir/$harness"
+    PATH="$case_dir/fakebin:/usr/bin:/bin" MX_FAKE_HARNESS_RECORD="$record" \
+      "$case_dir/bin/multplx" "$harness" >/dev/null || fail "source $harness launch failed"
+    [ "$(cat "$record/cwd")" = "$root/cli/Runtime" ] || fail "$harness saw contributor guidance"
+    [ "$(cat "$record/root")" = "$root" ] && [ "$(cat "$record/home")" = "$root" ] \
+      || fail "$harness changed the source or state owner"
+    cmp -s "$(cat "$record/cwd")/AGENTS.md" "$ROOT/cli/Runtime/AGENTS.md" || fail "wrong CLI instructions"
+    [ -x "$(cat "$record/cwd")/bin/mx-lock.sh" ] || fail 'source hook cannot locate the CLI scripts'
+  done
+  mv "$root/cli/Runtime/AGENTS.md" "$root/cli/Runtime/missing"
+  if PATH="$case_dir/fakebin:/usr/bin:/bin" MX_FAKE_HARNESS_RECORD="$case_dir/broken" \
+      "$case_dir/bin/multplx" claude >/dev/null 2>&1; then
+    fail "launcher fell back to contributor guidance"
+  fi
+  pass "source harnesses load only runtime assets and retain the same state owner"
+}
+
 test_harness_cwd_arguments_environment_and_backend() {
   local root="$TMP_ROOT/harness-root" case_dir="$TMP_ROOT/harness-case" fakebin record caller status
   make_runtime "$root"
@@ -632,6 +659,7 @@ test_atomic_interruption_recovery
 test_verified_artifact_upgrade_and_broken_download_recovery
 test_plan13_adapters_are_exec_only
 test_managed_clone_and_linked_worktree_refusal
+test_source_contract_isolated_from_contributor_guidance
 test_harness_cwd_arguments_environment_and_backend
 test_workspace_default_and_explicit_shell_grammar
 test_live_lock_refusal_and_stale_permission

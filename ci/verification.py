@@ -151,7 +151,7 @@ def plan():
         attested = (canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main"
                     and valid_mac(pr.get("body") or "", keys, tree, head))
         summary.append("Verified signed native test result." if attested else
-                       "Native Mac tests unverified. Use local preflight or manually run CI for the full Mac suite.")
+                       "No signed full-suite receipt. The Native Mac verification check tracks the local report separately.")
         out["label"] = ("Verified PR " + proof(event["number"], tree, base, head, keys)
                         if parents[0] == base else "PR checks on changed base")
     elif event_name == "push" and canonical:

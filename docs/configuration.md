@@ -9,7 +9,11 @@ The files and environment variables used by the orchestrator and its sub-agents.
 
 ## Orchestrator behavior
 
-The shared orchestrator behavior contract lives in the [operating contract](../AGENTS.md).
+Read the [CLI operating contract](../cli/Runtime/AGENTS.md) for the responsibilities shared by CLI agents.
+Provider hooks, rules and internal skills in a source installation live under `cli/Runtime/`.
+The launcher starts the provider there while keeping the checkout root and operational home unchanged.
+In a release package the same files live directly under `runtime/`.
+Paths such as `.codex/hooks.json` in the CLI guides are relative to that provider directory.
 
 ## Operational home layout and state
 
@@ -29,8 +33,8 @@ Wake, watcher, and away-mode state mechanics remain with the Rust supervision ru
 The digest shows compact facts for the 24 most recently updated task records, bounded status tails and excerpts of long local context and backlog listings.
 It provides exact source paths and commands for retrieving an individual task record, backlog body or status history.
 `docs/sessionstart-nudge.md` owns the native session-open adapter mechanics that nudge the digest command.
-The dormant contract retains ownership and reconciliation requirements without a mandatory startup interview.
-[Sub-agent recovery](../.agents/skills/subagent-recovery/SKILL.md) and [persistent operations](../.agents/skills/persistent-subagents/SKILL.md) point to the relevant CLI owners.
+The operating contract defines ownership and reconciliation at startup.
+[Sub-agent recovery](../cli/Runtime/.agents/skills/subagent-recovery/SKILL.md) and [persistent operations](../cli/Runtime/.agents/skills/persistent-subagents/SKILL.md) point to the relevant CLI owners.
 
 ## Global launcher paths and activation
 
@@ -275,11 +279,13 @@ The full cmux home label also includes a short hash of the resolved `MX_ROOT` pa
 ## Harness support
 
 claude, codex, cursor, and pi are empirically verified; new harnesses get verified through a monitored trial task before joining the set.
-The trusted project-level [`.codex/config.toml`](../.codex/config.toml) selects `sandbox_mode = "danger-full-access"` for Codex primary sessions because session locking, host-capacity checks, runtime backend control, and sub-agent launch require host operations that the default command sandbox denies.
-The project setting does not change `approval_policy`; Codex approval prompts remain under the human's user-level or command-line policy.
-The verified adapter knowledge - busy signatures, interrupt and exit commands, skill-invocation syntax, and per-harness quirks - lives in [`.agents/skills/harness-adapters/SKILL.md`](../.agents/skills/harness-adapters/SKILL.md).
+The trusted [CLI runtime configuration](../cli/Runtime/.codex/config.toml) selects `sandbox_mode = "danger-full-access"` for Codex primary sessions because session locking, host-capacity checks, runtime backend control, and sub-agent launch require host operations that the default command sandbox denies.
+That setting applies inside the operational launch directory.
+The contributor checkout has no tracked root Codex configuration or operational hooks.
+Codex approval prompts remain under the user’s own policy.
+The verified adapter knowledge - busy signatures, interrupt and exit commands, skill-invocation syntax, and per-harness quirks - lives in [the harness adapters skill](../cli/Runtime/.agents/skills/harness-adapters/SKILL.md).
 Launch mechanics and verified command templates are owned by the Rust lifecycle command; [`bin/mx-spawn.sh`](../bin/mx-spawn.sh) is its transport-only compatibility entrypoint.
-Primary-session turn-end guard integrations for verified harnesses are tracked as repo-level hook files and documented in [`docs/turnend-guard.md`](turnend-guard.md).
+Primary-session turn-end guard integrations for verified harnesses are tracked in `cli/Runtime/` and documented in [`docs/turnend-guard.md`](turnend-guard.md).
 Primary-session watcher wake protocols are rendered at session start by [`bin/mx-supervision-instructions.sh`](../bin/mx-supervision-instructions.sh) from [`docs/supervision-protocols/`](supervision-protocols/).
 Claude's Stop `asyncRewake` hook owns tokenless re-arm cycles, Cursor's interactive stop hook parks on the watcher, Codex's Stop hook starts an exact-thread queue bridge when `MX_CODEX_IDLE_CLI=1` is active and its CLI exposes `codex queue`, and Pi uses its two tracked primary extensions.
 Managed `multplx codex` and managed Codex worker launches set the flag automatically without a user setting.
@@ -530,7 +536,7 @@ On that signature only, `mx-system-sync.sh` retries the fetch with a bounded wai
 It never removes a live lock, leaves any other failure shape untouched, and prints every wait, retry, and removal to stderr plus a one-line `recovered:` summary to stdout on success so that this session-start relay still surfaces the recovery.
 The locked session-start bootstrap step also runs the guarded local persistent-sub-agent sync for recorded live homes, then propagates declared inherited local material into each validated live home.
 It emits `AGENT_SYNC:` only when a home was skipped for an actionable sync reason, inheritance failed, or a divergent shared maintainer-preference copy was quarantined.
-When a running home advances and its loaded instruction surface (`AGENTS.md`, `bin/`, or `.agents/skills/`) changed, bootstrap sends the re-read nudge itself through the stable `mx-<id>` selector and reports the exact completed send as `BOOTSTRAP_INFO:`.
+When a running home advances and its loaded instruction surface (including `cli/Runtime/` in a source checkout, scripts and installed instructions) changed, bootstrap sends the re-read nudge itself through the stable `mx-<id>` selector and reports the exact completed send as `BOOTSTRAP_INFO:`.
 If that send fails, bootstrap keeps an idempotent retry marker and emits `NUDGE_AGENTS:` with the failure reason.
 The same bootstrap run emits `AGENT_LIVENESS:` only when a registered persistent sub-agent is skipped or its relaunch fails; already-live and successfully relaunched persistent sub-agents are handled silently.
 For a mid-session inherited local-material edit where tracked-file sync is not needed, run `bin/mx-config-push.sh`.
@@ -660,7 +666,7 @@ Relaunch supersedes old pending rereads because the new execution reads configur
 A delivered pointer is transport evidence, not proof of model acknowledgement.
 The guarded local tracked-file fast-forward is separate and does not fetch or modify private task state.
 Use `bin/mx-config-push.sh --help` for mid-session convergence and the existing update command for origin refresh.
-The optional [persistent operations reference](../.agents/skills/persistent-subagents/SKILL.md) provides command discovery.
+The optional [persistent operations reference](../cli/Runtime/.agents/skills/persistent-subagents/SKILL.md) provides command discovery.
 
 ## Standing agent layout compatibility
 

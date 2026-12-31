@@ -88,14 +88,19 @@ pub fn read_home_allocation(data: &Path, id: &str) -> Result<Option<HomeAllocati
 /// Only replace a legacy copy when its bytes match the current runtime; retain
 /// unknown local instructions rather than overwriting user-owned material.
 pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), String> {
-    let contract = resolved(&root.join("AGENTS.md"));
+    let runtime = multplx_core::paths::cli_runtime(root);
+    let contract = resolved(&runtime.join("AGENTS.md"));
     if !contract.is_file() {
         return Err("runtime contract unavailable".into());
     }
     let agents = home.join("AGENTS.md");
     match fs::symlink_metadata(&agents) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            if fs::read_link(&agents).map_err(|e| e.to_string())? != contract {
+            let target = fs::read_link(&agents).map_err(|e| e.to_string())?;
+            // Before the split, source installs linked the checkout's own AGENTS.md.
+            if runtime != root && target == resolved(root).join("AGENTS.md") {
+                replace_instruction_alias(&agents, &contract)?;
+            } else if target != contract {
                 return Err(
                     "AGENTS.md points outside the installed contract; retained for reconciliation"
                         .into(),
@@ -126,9 +131,18 @@ pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), Stri
         }
         _ => return Err("unsafe .claude directory; retained for reconciliation".into()),
     }
+    let skill_root = runtime.join(".agents");
+    let alias = home.join(".agents");
+    // The old, exactly-owned link may now dangle. Never retarget unrelated links.
+    if runtime != root && fs::read_link(&alias).is_ok_and(|p| p == resolved(root).join(".agents")) {
+        if !skill_root.join("skills").is_dir() {
+            return Err("runtime skills unavailable".into());
+        }
+        replace_instruction_alias(&alias, &resolved(&skill_root))?;
+    }
     let skills = home.join(".agents/skills");
     if skills.is_dir() {
-        if resolved(&skills) != resolved(&root.join(".agents/skills")) {
+        if resolved(&skills) != resolved(&skill_root.join("skills")) {
             return Err("private skills differ from runtime; retained for reconciliation".into());
         }
         instruction_alias(
@@ -1575,8 +1589,13 @@ fn seed(args: &[OsString], context: &Context) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
             // Runtime assets remain at their installation owner; homes contain
             // private coordination/configuration state, never a runtime clone.
-            for name in ["bin", "share", ".agents"] {
-                let source = context.root.join(name);
+            let runtime = multplx_core::paths::cli_runtime(&context.root);
+            for source in [
+                context.root.join("bin"),
+                context.root.join("share"),
+                runtime.join(".agents"),
+            ] {
+                let name = source.file_name().expect("runtime asset name");
                 if source.exists() && fs::symlink_metadata(home.join(name)).is_err() {
                     std::os::unix::fs::symlink(resolved(&source), home.join(name))
                         .map_err(|e| e.to_string())?;
@@ -1863,6 +1882,43 @@ mod tests {
         fs::create_dir_all(context.data.join("durable")).unwrap();
         fs::write(context.root.join("AGENTS.md"), "fixture runtime").unwrap();
         fs::write(context.data.join("durable/brief.md"), "# Charter\nNone. This is a project-less domain\n# Project references\nNone. This is a project-less domain\n# Routing scope\nMeasurement domain\n").unwrap();
+    }
+
+    #[test]
+    fn source_upgrade_redirects_only_owned_instruction_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = resolved(tmp.path());
+        let home = root.join("home");
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(runtime.join(".agents/skills")).unwrap();
+        fs::write(root.join("AGENTS.md"), "developer").unwrap();
+        fs::write(runtime.join("AGENTS.md"), "operating").unwrap();
+        for name in ["AGENTS.md", ".agents"] {
+            std::os::unix::fs::symlink(root.join(name), home.join(name)).unwrap();
+        }
+        for _ in 0..2 {
+            refresh_runtime_instructions(&home, &root).unwrap();
+            assert_eq!(
+                fs::read_to_string(home.join("CLAUDE.md")).unwrap(),
+                "operating"
+            );
+            assert_eq!(
+                resolved(&home.join(".claude/skills")),
+                runtime.join(".agents/skills")
+            );
+        }
+        fs::remove_file(home.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("custom.md"), home.join("AGENTS.md")).unwrap();
+        assert!(refresh_runtime_instructions(&home, &root).is_err());
+        assert_eq!(
+            fs::read_link(home.join("AGENTS.md")).unwrap(),
+            root.join("custom.md")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "developer"
+        );
     }
 
     #[test]

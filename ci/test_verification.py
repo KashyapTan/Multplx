@@ -13,6 +13,38 @@ import native_impact as native
 
 
 class Evidence(unittest.TestCase):
+    def test_mac_report_workflow_checks_current_head_and_base_on_edits(self):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/native-mac-verification.yml"
+        workflow = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path]))
+        # Psych uses YAML 1.1 and may interpret the bare 'on' key as true.
+        triggers = workflow.get("on", workflow.get("true"))
+        self.assertTrue({"opened", "reopened", "synchronize", "edited", "ready_for_review"}
+                        <= set(triggers["pull_request"]["types"]))
+        self.assertEqual(workflow["permissions"], {})
+        step, = workflow["jobs"]["evidence"]["steps"]
+        self.assertNotIn("${{", step["run"])
+        head, base = "a" * 40, "b" * 40
+        heading = "### Native Mac verification\n\n"
+        focused = heading + f"Passed 3 affected stages in 1m 0s.\n\nCommit `{head}` · tree `{'c' * 40}`\n\nBase `{base}`."
+        full = heading + f"Passed 17 full stages in 5m 0s.\n\nCommit `{head}` · tree `{'c' * 40}`"
+        skipped = heading + f"No native changes in `{base}` → `{head}`. Linux checks apply."
+        with tempfile.TemporaryDirectory() as folder:
+            event = Path(folder) / "event.json"
+            for report, ok in [
+                ("", False), (heading + "Pending", False), (focused, True), (full, True), (skipped, True),
+                (focused.replace(head, "d" * 40), False), (full.replace(head, "d" * 40), False),
+                (focused.replace(base, "e" * 40), False), (skipped.replace(base, "e" * 40), False),
+                (focused + "\n" + skipped, False), (full.replace("Passed", "Failed"), False),
+                (heading + "Pending\n## Other\n" + full.removeprefix(heading), False),
+            ]:
+                with self.subTest(report=report):
+                    body = v.update_body("## Summary\n\n`$(false)`", report).replace("\n", "\r\n")
+                    event.write_text(json.dumps(dict(pull_request=dict(body=body, head=dict(sha=head), base=dict(sha=base)))))
+                    result = subprocess.run([os.sys.executable, "-c", step["run"]], capture_output=True,
+                                            env=dict(os.environ, GITHUB_EVENT_PATH=str(event)))
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+
     def test_native_impact_covers_unedited_consumers(self):
         available = {native.SMOKE, "testSessionPullRequestsFixture", "testGitHubCLIAccountsFixture",
                      "testInlineDiagramsFixture", "testChatAppearanceChangesLayout", "testConsecutiveRepliesFixture"}
@@ -22,6 +54,11 @@ class Evidence(unittest.TestCase):
         self.assertIn("swift-tests", groups["app"])
         self.assertEqual(set(ui), available)
         self.assertEqual(native.select(["docs/help.md"], available, set()), ({}, []))
+        for asset in ("cli/Runtime/AGENTS.md", "cli/Runtime/.codex/hooks.json", "bin/mx-release-package.sh"):
+            self.assertEqual(native.select([asset], available, set()),
+                             ({"cli": ["platform-package", "contracts"]}, []))
+        groups, _ = native.select(["cli/Runtime/AGENTS.md", "crates/multplx-cli/src/launcher.rs"], available, set())
+        self.assertEqual(groups["cli"], ["rust-selected", "platform-package", "contracts"])
         self.assertIn("swift-tests", native.select(["new-shared-input"], available, set())[0]["app"])
         with self.assertRaises(ValueError):
             native.select(["macos/Sources/Multplx/ChatMarkdown.swift"], set(), set())

@@ -220,13 +220,15 @@ fetch_once() {
 }
 
 # Which watched instruction paths changed between HEAD and BASE (comma list).
-# These are the files a running agent actually reads or runs: its instructions
-# (AGENTS.md, which CLAUDE.md symlinks), its agent-loaded skills
-# (.agents/skills/), and its tooling (bin/). Public skills/ is installer-facing
-# and intentionally not part of this watched instruction surface.
+# Keep the watch list in sync with lifecycle/fast_forward.rs. In a source
+# checkout, edits to contributor guidance alone do not affect running agents.
 changed_instr() {
   local dir=$1 base=$2 p out=""
-  for p in AGENTS.md bin .agents/skills; do
+  local paths=(AGENTS.md CLAUDE.md bin .agents/skills .claude/skills cli/Runtime)
+  if [ -d "$dir/cli/Runtime" ] && [ ! -f "$dir/.multplx-release" ]; then
+    paths=(cli/Runtime bin)
+  fi
+  for p in "${paths[@]}"; do
     if ! git -C "$dir" diff --quiet HEAD "$base" -- "$p" 2>/dev/null; then
       out="$out${out:+, }$p"
     fi

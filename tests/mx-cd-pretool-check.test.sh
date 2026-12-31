@@ -351,7 +351,7 @@ EOF
 
 test_claude_wiring() {
   local settings n
-  settings="$ROOT/.claude/settings.json"
+  settings="$ROOT/cli/Runtime/.claude/settings.json"
   [ -f "$settings" ] || fail "tracked .claude/settings.json is missing"
   n=$(jq -r '[.hooks.PreToolUse[0].hooks[].command | select(contains("mx-cd-pretool-check.sh"))] | length' "$settings")
   [ "$n" = 1 ] || fail "claude PreToolUse must invoke mx-cd-pretool-check.sh exactly once"
@@ -364,7 +364,7 @@ test_claude_wiring() {
 
 test_codex_wiring() {
   local settings command
-  settings="$ROOT/.codex/hooks.json"
+  settings="$ROOT/cli/Runtime/.codex/hooks.json"
   [ -f "$settings" ] || fail "tracked .codex/hooks.json is missing"
   command=$(jq -r '[.hooks.PreToolUse[0].hooks[].command | select(contains("mx-cd-pretool-check.sh"))][0] // empty' "$settings")
   [ -n "$command" ] || fail "codex PreToolUse must invoke mx-cd-pretool-check.sh"
@@ -377,7 +377,7 @@ test_codex_wiring() {
 
 test_pi_wiring() {
   local ext content
-  ext="$ROOT/.pi/extensions/mx-primary-turnend-guard.ts"
+  ext="$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts"
   [ -f "$ext" ] || fail "tracked pi primary extension is missing"
   content=$(cat "$ext")
   assert_contains "$content" 'runCdCheck(command)' "pi extension must run the cd check in tool_call"

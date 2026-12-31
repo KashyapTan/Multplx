@@ -622,7 +622,7 @@ test_hook_runs_fast() {
 
 test_settings_hook_uses_claude_project_dir() {
   local settings command
-  settings="$ROOT/.claude/settings.json"
+  settings="$ROOT/cli/Runtime/.claude/settings.json"
   [ -f "$settings" ] || fail "tracked .claude/settings.json is missing"
   command=$(jq -r '.hooks.Stop[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "Stop hook command is missing from .claude/settings.json"
@@ -638,7 +638,7 @@ test_settings_hook_uses_claude_project_dir() {
 
 test_codex_hook_invokes_shared_guard() {
   local settings command
-  settings="$ROOT/.codex/hooks.json"
+  settings="$ROOT/cli/Runtime/.codex/hooks.json"
   [ -f "$settings" ] || fail "tracked .codex/hooks.json is missing"
   command=$(jq -r '.hooks.Stop[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "Stop hook command is missing from .codex/hooks.json"
@@ -651,7 +651,7 @@ test_codex_hook_invokes_shared_guard() {
 
 test_codex_hook_uses_process_pwd_when_payload_cwd_is_outside_root() {
   local settings command dir expected_root outside payload out status
-  settings="$ROOT/.codex/hooks.json"
+  settings="$ROOT/cli/Runtime/.codex/hooks.json"
   [ -f "$settings" ] || fail "tracked .codex/hooks.json is missing"
   command=$(jq -r '.hooks.Stop[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "Stop hook command is missing from .codex/hooks.json"
@@ -676,7 +676,7 @@ EOF
 
 test_codex_hook_ignores_nested_git_root_guard() {
   local settings command dir nested subdir expected_root payload out status
-  settings="$ROOT/.codex/hooks.json"
+  settings="$ROOT/cli/Runtime/.codex/hooks.json"
   [ -f "$settings" ] || fail "tracked .codex/hooks.json is missing"
   command=$(jq -r '.hooks.Stop[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "Stop hook command is missing from .codex/hooks.json"
@@ -714,7 +714,7 @@ EOF
 
 test_pi_extension_forces_followup() {
   local ext content
-  ext="$ROOT/.pi/extensions/mx-primary-turnend-guard.ts"
+  ext="$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts"
   [ -f "$ext" ] || fail "tracked pi primary extension is missing"
   content=$(cat "$ext")
   assert_contains "$content" 'agent_settled' "pi extension must run after one logical agent run settles"
@@ -743,8 +743,8 @@ test_pi_extension_injects_once_per_logical_agent_run() {
   ext="$repo/.pi/extensions/mx-primary-turnend-guard.ts"
   log="$TMP_ROOT/pi-logical-run-guard.log"
   mkdir -p "$repo/.pi/extensions/lib" "$repo/bin" "$home/state"
-  cp "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts" "$ext"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts" "$ext"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
   cp "$ROOT/bin/mx-operational-input.sh" "$repo/bin/mx-operational-input.sh"
   cp "$ROOT/bin/mx-rust-runtime.sh" "$repo/bin/mx-rust-runtime.sh"
   cat > "$repo/bin/mx-turnend-guard.sh" <<'SH'
@@ -810,8 +810,8 @@ test_pi_extension_retries_after_followup_delivery_failure() {
   home="$TMP_ROOT/pi-delivery-failure-home"
   ext="$repo/.pi/extensions/mx-primary-turnend-guard.ts"
   mkdir -p "$repo/.pi/extensions/lib" "$repo/bin" "$home/state"
-  cp "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts" "$ext"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts" "$ext"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
   cp "$ROOT/bin/mx-operational-input.sh" "$repo/bin/mx-operational-input.sh"
   cp "$ROOT/bin/mx-rust-runtime.sh" "$repo/bin/mx-rust-runtime.sh"
   cat > "$repo/bin/mx-turnend-guard.sh" <<'SH'

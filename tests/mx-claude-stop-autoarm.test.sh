@@ -154,7 +154,7 @@ epoch_outcome() {
 
 test_settings_registers_autoarm_with_multi_hour_timeout() {
   local settings
-  settings="$ROOT/.claude/settings.json"
+  settings="$ROOT/cli/Runtime/.claude/settings.json"
   jq -e '
     [.hooks.Stop[].hooks[] | select(.command | contains("mx-claude-stop-autoarm.sh"))]
       | length == 1

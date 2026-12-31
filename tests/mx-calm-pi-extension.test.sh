@@ -6,13 +6,13 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(mx_test_tmproot mx-calm-pi-extension)
-EXT="$ROOT/.pi/extensions/mx-calm.ts"
-ASSISTANT_LAYOUT="$ROOT/.pi/extensions/lib/mx-calm-assistant-layout.ts"
-OPERATIONAL_USER_LAYOUT="$ROOT/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
-VISIBILITY="$ROOT/.pi/extensions/lib/mx-calm-visibility.ts"
-WATCH_EXT="$ROOT/.pi/extensions/mx-primary-pi-watch.ts"
+EXT="$ROOT/cli/Runtime/.pi/extensions/mx-calm.ts"
+ASSISTANT_LAYOUT="$ROOT/cli/Runtime/.pi/extensions/lib/mx-calm-assistant-layout.ts"
+OPERATIONAL_USER_LAYOUT="$ROOT/cli/Runtime/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
+VISIBILITY="$ROOT/cli/Runtime/.pi/extensions/lib/mx-calm-visibility.ts"
+WATCH_EXT="$ROOT/cli/Runtime/.pi/extensions/mx-primary-pi-watch.ts"
 OPERATIONAL_INPUT="$ROOT/bin/mx-operational-input.sh"
-PI_OPERATIONAL_INPUT="$ROOT/.pi/extensions/lib/mx-operational-input.ts"
+PI_OPERATIONAL_INPUT="$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts"
 PI_PACKAGE_DIR=${MX_PI_PACKAGE_DIR:-"$(npm root -g 2>/dev/null)/@earendil-works/pi-coding-agent"}
 if [ -z "${MX_PI_PACKAGE_DIR:-}" ] && command -v node >/dev/null 2>&1 && command -v pi >/dev/null 2>&1; then
   resolved_package=$(node - "$(command -v pi)" <<'JS'
@@ -292,7 +292,7 @@ test_rendering_and_session_lifecycle() {
   cp "$ASSISTANT_LAYOUT" "$fixture/lib/mx-calm-assistant-layout.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$fixture/lib/mx-calm-operational-user-layout.ts"
   cp "$VISIBILITY" "$fixture/lib/mx-calm-visibility.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$fixture/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$fixture/lib/mx-operational-input.ts"
   cp "$WATCH_EXT" "$fixture/mx-primary-pi-watch.ts"
   link_pi_fixture_packages "$fixture/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/package.json"
@@ -1578,9 +1578,9 @@ test_interactive_terminal_e2e() {
   cp "$ASSISTANT_LAYOUT" "$project/.pi/extensions/lib/mx-calm-assistant-layout.ts"
   cp "$OPERATIONAL_USER_LAYOUT" "$project/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
   cp "$VISIBILITY" "$project/.pi/extensions/lib/mx-calm-visibility.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$project/.pi/extensions/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$project/.pi/extensions/lib/mx-operational-input.ts"
   cp "$WATCH_EXT" "$project/.pi/extensions/mx-primary-pi-watch.ts"
-  cp "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts" "$project/.pi/extensions/mx-primary-turnend-guard.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts" "$project/.pi/extensions/mx-primary-turnend-guard.ts"
   cp \
     "$ROOT/bin/mx-sessionstart-nudge.sh" \
     "$ROOT/bin/mx-primary-scope-lib.sh" \

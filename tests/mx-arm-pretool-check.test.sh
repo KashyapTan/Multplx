@@ -434,7 +434,7 @@ test_allow_is_silent_both_modes() {
 
 test_claude_settings_pretool_hook_wired() {
   local settings command
-  settings="$ROOT/.claude/settings.json"
+  settings="$ROOT/cli/Runtime/.claude/settings.json"
   [ -f "$settings" ] || fail "tracked claude primary settings are missing"
   command=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "PreToolUse hook command is missing from claude primary settings"
@@ -451,7 +451,7 @@ test_claude_settings_pretool_hook_wired() {
 
 test_codex_hooks_pretool_wired() {
   local settings command
-  settings="$ROOT/.codex/hooks.json"
+  settings="$ROOT/cli/Runtime/.codex/hooks.json"
   [ -f "$settings" ] || fail "tracked codex primary hooks are missing"
   command=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$settings")
   [ -n "$command" ] || fail "PreToolUse hook command is missing from codex primary hooks"
@@ -466,7 +466,7 @@ test_codex_hooks_pretool_wired() {
 
 test_cursor_hooks_pretool_wired() {
   local settings command
-  settings="$ROOT/.cursor/hooks.json"
+  settings="$ROOT/cli/Runtime/.cursor/hooks.json"
   [ -f "$settings" ] || fail "tracked Cursor primary hooks are missing"
   command=$(jq -r '.hooks.preToolUse[0].command // empty' "$settings")
   [ "$command" = './bin/mx-cursor-hook.sh pre-tool' ] \
@@ -478,7 +478,7 @@ test_cursor_hooks_pretool_wired() {
 
 test_pi_extension_carries_pretool_check() {
   local ext content
-  ext="$ROOT/.pi/extensions/mx-primary-turnend-guard.ts"
+  ext="$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts"
   [ -f "$ext" ] || fail "tracked pi primary extension is missing"
   content=$(cat "$ext")
   assert_contains "$content" 'tool_call' "pi extension must hook tool_call for the pretool seatbelt"

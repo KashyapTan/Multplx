@@ -8,7 +8,7 @@ set -u
 
 export MX_RUST_BIN=${MX_RUST_BIN:-$ROOT/target/release/mx}
 CHECK="$ROOT/bin/mx-subagent-pretool-check.sh"
-SETTINGS="$ROOT/.claude/settings.json"
+SETTINGS="$ROOT/cli/Runtime/.claude/settings.json"
 TMP_ROOT=$(mx_test_tmproot mx-subagent-pretool-check)
 
 test_every_tool_shape_is_allowed() {
@@ -117,7 +117,7 @@ test_remote_merge_matrix_and_local_git_freedom() {
 }
 
 test_native_observers_are_non_authoritative_and_nonblocking() {
-  local pi="$ROOT/.pi/extensions/mx-native-delegation-observe.ts"
+  local pi="$ROOT/cli/Runtime/.pi/extensions/mx-native-delegation-observe.ts"
   jq -e '
     .hooks.SubagentStart[0].hooks[0]
       | .async == true and (.command | contains("mx-native-observe.sh"))

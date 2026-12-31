@@ -198,16 +198,25 @@ pub fn fast_forward(
     if !ok(dir, &["merge-base", "--is-ancestor", "HEAD", &base]) {
         return skipped(label, format!("diverged from {base}"));
     }
-    let instructions: Vec<&'static str> = [
-        "AGENTS.md",
-        "CLAUDE.md",
-        "bin",
-        ".agents/skills",
-        ".claude/skills",
-    ]
-    .into_iter()
-    .filter(|path| !ok(dir, &["diff", "--quiet", "HEAD", &base, "--", path]))
-    .collect();
+    // Compare the instruction surface the agent actually loaded. Flat homes
+    // also watch the new directory so the first update across the move nudges.
+    let watched: &[&str] = if multplx_core::paths::cli_runtime(dir) == dir {
+        &[
+            "AGENTS.md",
+            "CLAUDE.md",
+            "bin",
+            ".agents/skills",
+            ".claude/skills",
+            "cli/Runtime",
+        ]
+    } else {
+        &["cli/Runtime", "bin"]
+    };
+    let instructions: Vec<_> = watched
+        .iter()
+        .copied()
+        .filter(|path| !ok(dir, &["diff", "--quiet", "HEAD", &base, "--", path]))
+        .collect();
     let before = text(dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let output = match git(dir, &["merge", "--ff-only", &base]) {
         Ok(output) if output.status.success() => output,
@@ -525,6 +534,27 @@ mod tests {
             ],
         );
         run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn source_updates_only_signal_runtime_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        run_git(repo, &["init", "-b", "main", "--quiet"]);
+        fs::create_dir_all(repo.join("cli/Runtime")).unwrap();
+        let contract = repo.join("cli/Runtime/AGENTS.md");
+        fs::write(&contract, "operating").unwrap();
+        let base = commit(repo, "base");
+        fs::write(repo.join("AGENTS.md"), "developing").unwrap();
+        let guide = commit(repo, "guide");
+        fs::write(&contract, "updated").unwrap();
+        let runtime = commit(repo, "runtime");
+        run_git(repo, &["reset", "--hard", &base, "--quiet"]);
+        let first = fast_forward(repo, "repo", &Base::Commit(guide), false, false);
+        assert_eq!(first.status, Status::Updated);
+        assert!(first.instructions.is_empty());
+        let second = fast_forward(repo, "repo", &Base::Commit(runtime), false, false);
+        assert_eq!(second.instructions, vec!["cli/Runtime"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(mx_test_tmproot mx-pi-watch-extension)
-EXT="$ROOT/.pi/extensions/mx-primary-pi-watch.ts"
+EXT="$ROOT/cli/Runtime/.pi/extensions/mx-primary-pi-watch.ts"
 # Node 24 warns when these test-only dynamic imports load tracked ESM plugins
 # without an explicit package boundary. The warning is
 # unrelated to plugin output, which the assertions intentionally require empty.
@@ -20,8 +20,8 @@ install_pi_watch_extension_fixture() {
     "$repo/node_modules/@earendil-works/pi-tui" \
     "$repo/node_modules/typebox"
   cp "$EXT" "$repo/.pi/extensions/mx-primary-pi-watch.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-calm-visibility.ts" "$repo/.pi/extensions/lib/mx-calm-visibility.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-calm-visibility.ts" "$repo/.pi/extensions/lib/mx-calm-visibility.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
   mkdir -p "$repo/bin"
   cp "$ROOT/bin/mx-operational-input.sh" "$repo/bin/mx-operational-input.sh"
   cp "$ROOT/bin/mx-rust-runtime.sh" "$repo/bin/mx-rust-runtime.sh"

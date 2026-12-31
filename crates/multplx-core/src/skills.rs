@@ -398,7 +398,12 @@ impl Catalog {
         }
         globals.push((PathBuf::from("/etc/codex/skills"), "codex", &["codex"]));
         let mut catalog = Self::scan(runtime, home, projects, globals, origin.clone())?;
-        catalog.respect_native(runtime, projects, origin.as_deref(), assignment);
+        catalog.respect_native(
+            &crate::paths::cli_runtime(runtime),
+            projects,
+            origin.as_deref(),
+            assignment,
+        );
         Ok(catalog)
     }
 
@@ -465,7 +470,7 @@ impl Catalog {
         if private {
             scan.root(&runtime.join(".agents/skills"), "builtin", None, &[]);
         } else {
-            scan.local(runtime, "builtin");
+            scan.local(&crate::paths::cli_runtime(runtime), "builtin");
         }
         scan.root(&home.join("config/skills"), "custom", None, &[]);
         if !private && runtime != home {
