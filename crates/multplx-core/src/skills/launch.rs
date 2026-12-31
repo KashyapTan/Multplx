@@ -66,7 +66,6 @@ impl Skill {
 #[derive(Clone, Copy)]
 pub(super) enum RuleScope<'a> {
     Universal,
-    Builtins,
     Checkout(&'a Path),
     Assignment(&'a Path),
 }
@@ -76,7 +75,6 @@ impl RuleScope<'_> {
         let project = skill.project.as_deref();
         match self {
             Self::Universal => true,
-            Self::Builtins => skill.source == "builtin",
             Self::Checkout(checkout) => project == Some(checkout),
             Self::Assignment(checkout) => project.is_none_or(|owner| owner == checkout),
         }
@@ -106,10 +104,16 @@ impl Catalog {
         let assets = crate::paths::cli_runtime(runtime);
         let providers = [("Codex", ".codex"), ("Claude", ".claude"), ("Pi", ".pi")];
         if assets != runtime {
-            // The checkout may still own local opt-outs from before the
-            // migration. Do not apply them to user or project skills.
+            // The old operational root restricted every skill, including
+            // user and project skills. Read only restrictions here, without
+            // discovering contributor skills or executing checkout hooks.
             for (provider, folder) in providers {
-                self.apply_native(provider, &runtime.join(folder), RuleScope::Builtins, origin);
+                self.apply_native(
+                    provider,
+                    &runtime.join(folder),
+                    RuleScope::Universal,
+                    origin,
+                );
             }
         }
         for checkout in

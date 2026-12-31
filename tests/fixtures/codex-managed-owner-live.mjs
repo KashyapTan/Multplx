@@ -36,7 +36,9 @@ for (const path of [
   fs.mkdirSync(path, { recursive: true });
 for (const name of ['bin', 'share'])
   fs.cpSync(source + '/' + name, pkg + '/' + name, { recursive: true });
-for (const name of ['.agents', 'AGENTS.md'])
+const runtimeAssets = ['.agents', 'AGENTS.md'];
+if (sourceUpgrade) runtimeAssets.push('.codex');
+for (const name of runtimeAssets)
   fs.cpSync(source + '/cli/Runtime/' + name, pkg + '/' + name, { recursive: true });
 for (const path of [binary, launcher]) fs.copyFileSync(mx, path);
 for (const path of [pkg + '/.multplx-config', lab + '/bin/.multplx-config'])
@@ -368,7 +370,7 @@ async function verifySourceUpgrade() {
   const thread = await launch('before-move', pkg);
   const runtime = pkg + '/cli/Runtime';
   fs.mkdirSync(runtime, { recursive: true });
-  for (const name of ['AGENTS.md', '.agents']) fs.renameSync(pkg + '/' + name, runtime + '/' + name);
+  for (const name of runtimeAssets) fs.renameSync(pkg + '/' + name, runtime + '/' + name);
   for (const name of ['bin', 'share']) fs.symlinkSync('../../' + name, runtime + '/' + name);
   fs.writeFileSync(pkg + '/AGENTS.md', 'fixture-contributor-guide\n');
   await launch('after-move', runtime, thread);
