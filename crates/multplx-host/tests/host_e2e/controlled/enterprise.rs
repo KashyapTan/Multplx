@@ -68,8 +68,10 @@ fn ownership(s: &Value, id: &str, previous: &Value) {
 
 fn replied(s: &Value, id: &str, text: &str) -> bool {
     let a = agent(s, id);
+    // Wait for verified exit before checking assignment completion.
     a["state"] == "idle"
         && a["queue"] == json!([])
+        && a["target"]["turn_id"].is_null()
         && a["messages"]
             .as_array()
             .unwrap()

@@ -53,6 +53,7 @@ mod side_chat;
 mod skills;
 mod steering;
 mod suggestions;
+mod titles;
 mod transport;
 mod trust;
 mod updates;
@@ -76,7 +77,9 @@ struct State {
     peers: BTreeMap<String, peers::Note>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brew_handoff: Option<crate::upgrade::homebrew::BrewHandoff>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // Older images omitted both the original default and explicit opt-outs.
+    // Preserve that choice on upgrade and always persist both values now.
+    #[serde(default)]
     prompt_suggestions_enabled: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     workspace_approval: BTreeMap<String, String>,
@@ -145,6 +148,9 @@ struct AssignedEffort {
 #[derive(Clone, Serialize, Deserialize)]
 struct Chat {
     agent: Agent,
+    /// User-facing only. The saved provider and peer label never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<titles::Title>,
     // Direct composer message ID -> selections. A provider acknowledgement
     // activates the grant, independently of projected transcript clipping.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -234,7 +240,7 @@ impl State {
         Self {
             peers: Default::default(),
             brew_handoff: None,
-            prompt_suggestions_enabled: false,
+            prompt_suggestions_enabled: true,
             workspace_approval: BTreeMap::new(),
             application: application::Configuration::new_workspace(),
             native: Default::default(),
@@ -333,6 +339,7 @@ impl State {
         };
         Chat {
             agent,
+            title: None,
             pending_handoff: None,
             handoff: None,
             created_pulls: Default::default(),
@@ -556,7 +563,9 @@ impl Chat {
                 ));
             }
         };
+        let fresh = matches!(command, Command::Send { .. }) && self.can_name_new_chat();
         let effect = self.queue.apply(&format!("command:{id}"), operation)?;
+        self.update_title_source(id, command, fresh);
         if matches!(effect, Some(QueueEffect::Interrupt { .. }))
             && let Command::Send {
                 target,
@@ -839,6 +848,14 @@ impl Host {
             service: ServiceMode::Foreground,
             read_only: false,
             observed_at_ms: now(),
+            empty_worker_threads: agents
+                .iter()
+                .filter(|a| {
+                    include_history
+                        && state.empty_worker_thread(&state.chats[&a.target.conversation_id])
+                })
+                .map(|a| a.target.conversation_id.clone())
+                .collect(),
             agents,
             side_chats,
             side_questions,
@@ -1142,13 +1159,21 @@ impl Host {
             return Ok(Reply::Settings { id, value });
         }
         if let Command::SearchChatReferences {
+            draft,
             query,
             before,
             limit,
             ..
         } = &req.command
         {
-            return self.search_chat_references(id, target, &query.0, before.as_deref(), *limit);
+            return self.search_chat_references(
+                id,
+                target,
+                &query.0,
+                before.as_deref(),
+                *limit,
+                *draft,
+            );
         }
         if let Command::ReadWorkspaceSessions { before, .. } = &req.command {
             return self.read_sessions(id, target, before);
@@ -1156,6 +1181,7 @@ impl Host {
         if matches!(
             req.command,
             Command::CreateWorkspaceSession { .. }
+                | Command::PreviewWorkerThread { .. }
                 | Command::CreateWorkerThread { .. }
                 | Command::SelectWorkspaceSession { .. }
         ) {

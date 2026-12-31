@@ -125,7 +125,7 @@ private struct CalendarWidgetContent: View {
             Button(model.prompting ? "Waiting for access…" : "Request Calendar access…") {
                 Task { await model.requestAccess() }
             }
-            .buttonStyle(.bordered).disabled(model.prompting)
+            .astraButtonStyle(.bordered).disabled(model.prompting)
         case .denied:
             Text("Calendar access is off. To read events, allow Full Access for Multplx.")
             settings
@@ -142,9 +142,9 @@ private struct CalendarWidgetContent: View {
 
     @ViewBuilder private var choices: some View {
         HStack {
-            Button("Done") { model.refresh(.schedule) }.buttonStyle(.bordered)
+            Button("Done") { model.refresh(.schedule) }.astraButtonStyle(.bordered)
             if !selected.isEmpty {
-                Button("Clear selection") { if scope.current { preference = Data() } }.buttonStyle(.link)
+                Button("Clear selection") { if scope.current { preference = Data() } }.astraButtonStyle(.link)
             }
         }
         Text("Choose calendars").font(.astra(.headline))
@@ -164,7 +164,7 @@ private struct CalendarWidgetContent: View {
                         Text(choice.source).font(.astra(.caption)).foregroundStyle(.secondary)
                     }
                 }
-                .toggleStyle(.checkbox)
+                .toggleStyle(.checkbox).astraControlHover()
             }
         } else { loading }
     }
@@ -182,7 +182,7 @@ private struct CalendarWidgetContent: View {
         if let agenda = model.agenda {
             if agenda.matchedCount == 0 {
                 if !selected.isEmpty { Text("Selected calendars unavailable.") }
-                Button("Choose calendars…") { model.refresh(.calendars) }.buttonStyle(.bordered)
+                Button("Choose calendars…") { model.refresh(.calendars) }.astraButtonStyle(.bordered)
             } else if agenda.matchedCount < selected.count {
                 Text("Some selected calendars are unavailable.").font(.astra(.caption))
             }
@@ -192,7 +192,7 @@ private struct CalendarWidgetContent: View {
     @ViewBuilder private var loading: some View {
         if model.failed {
             Text("Couldn’t read Calendar.")
-            Button("Retry") { model.refresh() }.buttonStyle(.link)
+            Button("Retry") { model.refresh() }.astraButtonStyle(.link)
         } else {
             Text("Reading Calendar…").foregroundStyle(.secondary)
         }

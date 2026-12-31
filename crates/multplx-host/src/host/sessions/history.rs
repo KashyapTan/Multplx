@@ -50,20 +50,28 @@ impl Snapshot {
 }
 
 impl Chat {
-    pub(in crate::host) fn session_preview(&self) -> &str {
+    pub(in crate::host) fn opening_message(&self) -> Option<(&str, &str)> {
         self.agent
             .messages
             .iter()
             .find(|m| m.role == "user")
-            .map(|m| m.text.as_str())
-            .or_else(|| self.queue.first_direct_message())
-            .unwrap_or_default()
+            .map(|m| (m.id.as_str(), m.text.as_str()))
+            .or_else(|| {
+                self.queue
+                    .first_direct_message()
+                    .map(|m| (m.id.as_str(), m.text.as_str()))
+            })
     }
 
-    /// The first direct message is a title for the user only. Keep the
-    /// stable Thread N label in peer lists, shared handles and provider input.
+    pub(in crate::host) fn session_preview(&self) -> &str {
+        self.opening_message().map_or("", |(_, text)| text)
+    }
+
+    /// Keep stable Thread N labels in peer lists, shared handles and provider input.
     pub(in crate::host) fn display_name(&self) -> std::borrow::Cow<'_, str> {
-        if self.agent.target.is_worker_thread() && events::search::public(self.session_preview()) {
+        if self.agent.target.is_worker_thread()
+            && (self.saved_title().is_some() || events::search::public(self.session_preview()))
+        {
             let title = self.session_title();
             if !title.is_empty() {
                 return title.into();
@@ -73,6 +81,10 @@ impl Chat {
     }
 
     pub(in crate::host) fn session_title(&self) -> String {
+        if let Some(title) = self.saved_title() {
+            return title.to_owned();
+        }
+        // Pre-existing histories retain their original title.
         self.session_preview()
             .trim()
             .chars()

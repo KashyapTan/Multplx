@@ -126,6 +126,7 @@ struct AstraButtonStyle: ButtonStyle {
             }
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line).allowsHitTesting(false))
             .opacity(opacity)
+            .astraControlHover(inverted: primary)
             .astraRenderTrace(primary ? .primary : .secondary, opacity: opacity)
             .transaction { $0.animation = nil }
             .contentShape(Rectangle())

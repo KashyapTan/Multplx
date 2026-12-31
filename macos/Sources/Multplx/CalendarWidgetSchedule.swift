@@ -87,7 +87,7 @@ struct CalendarWidgetDay: View {
     }
 
     private var todayButton: some View {
-        Button("Today") { move(0) }.buttonStyle(.link).help("Return to today")
+        Button("Today") { move(0) }.astraButtonStyle(.link).help("Return to today")
     }
 
     private var actions: some View {

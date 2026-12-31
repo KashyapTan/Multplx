@@ -67,6 +67,12 @@ private final class IsolatedHost {
     }
 }
 
+private struct Send: Encodable {
+    let target: NativeTarget
+    let mode = "queue"
+    let text: String
+}
+
 @Test func packagedRuntimeServesPrivateSnapshotsWithoutShell() async throws {
     let environment = ProcessInfo.processInfo.environment
     let executable: URL
@@ -95,11 +101,6 @@ private final class IsolatedHost {
 
     // Text resembling a provider command is literal queued user data, even
     // before sign-in. It must survive owner replacement exactly once.
-    struct Send: Encodable {
-        let target: NativeTarget
-        let mode = "queue"
-        let text: String
-    }
     struct Hold: Encodable {
         let target: NativeTarget
         let itemID: String
@@ -150,6 +151,21 @@ private final class IsolatedHost {
         let receipt = try runtime.request("create_worker_thread", intent)
         try #require(receipt.type == "receipt")
     }
+    // A legacy host can retain unused threads. Only their first queued
+    // messages should make them visible in Tasks and on the graph.
+    let unused = try #require(runtime.request("snapshot", NativeEmpty()).snapshot)
+    let blanks = unused.agents.filter(\.isIndividual)
+    try #require(blanks.count == 2)
+    let before = try PortfolioSnapshot(native: unused, home: home)
+    #expect(before.tasks.isEmpty)
+    let hidden = GraphModel(before)
+    for agent in blanks {
+        #expect(unused.isEmptyThread(agent))
+        #expect(agent.messages.isEmpty && agent.queue.isEmpty && agent.target.sessionID == nil)
+        #expect(hidden.byID[PortfolioTask.key(for: agent.target)] == nil)
+        let message = Send(target: agent.target, text: agent.id)
+        try #require(runtime.request("send", message).type == "receipt")
+    }
     struct Batch: Encodable {
         let target: NativeTarget
         let items = [["id": "leaf", "name": "Leaf", "role": "researcher",
@@ -168,12 +184,14 @@ private final class IsolatedHost {
     let graph = GraphModel(portfolio)
     let direct = snapshot.agents.filter(\.isIndividual)
     try #require(direct.count == 2)
+    #expect(Set(direct.map(\.id)) == Set(blanks.map(\.id)))
     #expect(portfolio.tasks.count == 3 && store.hasLiveProjection)
     let child = try #require(snapshot.agents.first { $0.target.taskID == "leaf" })
     #expect(graph.byID[PortfolioTask.key(for: child.target)]?.parentID == GraphModel.rootID)
     for agent in direct {
         #expect(agent.target.homeID == snapshot.homeID && agent.parentID == nil)
-        #expect(agent.messages.isEmpty && agent.queue.isEmpty && agent.target.sessionID == nil)
+        #expect(!snapshot.isEmptyThread(agent))
+        #expect(agent.messages.isEmpty && agent.queue.map(\.text) == [agent.id] && agent.target.sessionID == nil)
         let node = try #require(graph.byID[PortfolioTask.key(for: agent.target)])
         #expect(!node.isRoot && node.parentID == nil && node.chatRecipient != nil)
         #expect(AgentSettings(agent: agent, snapshot: snapshot).workerAccess != nil)

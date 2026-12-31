@@ -98,11 +98,13 @@ struct DiagnosticLaunchSettings: View {
                     Text("Use http or https with a host and port. Omit credentials and paths.")
                         .foregroundStyle(AstraStyle.muted)
                     TextField("Proxy", text: input($endpoint), prompt: Text("https://host:port"))
+                        .astraCompactField()
                         .accessibilityLabel("Shared proxy endpoint")
                     if inherited.bypass {
                         Text("The launch environment specifies the bypass list.").foregroundStyle(AstraStyle.muted)
                     } else {
                         TextField("Bypass", text: input($bypass), prompt: Text("Comma-separated hosts, domains or IP addresses"))
+                            .astraCompactField()
                             .accessibilityLabel("Proxy bypass list")
                     }
                 }

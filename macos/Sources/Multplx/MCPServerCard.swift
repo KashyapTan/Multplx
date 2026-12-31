@@ -34,7 +34,7 @@ struct MCPServerCard: View {
                     AstraIcon("chevron-right", size: 12).foregroundStyle(AstraStyle.muted)
                 }.frame(minHeight: SettingsLayout.rowHeight).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).astraSelection(false)
+            .astraButtonStyle(.plain).astraSelection(false)
             .help("\(row.name) · \(row.source) · \(status)")
             .accessibilityLabel("\(row.name). \(row.source). \(status)")
             .accessibilityHint("Show configuration")
@@ -97,7 +97,7 @@ struct MCPServerCard: View {
                         }
                         if let openLibrary, let id = server.libraryID {
                             Button("Manage access…") { openLibrary(id, entry.assignment.projectID) }
-                                .buttonStyle(.link).disabled(busy)
+                                .astraButtonStyle(.link).disabled(busy)
                                 .accessibilityLabel("Manage access · \(entry.label)")
                         }
                     }
@@ -196,7 +196,7 @@ private struct MCPToolList: View {
             .fixedSize(horizontal: false, vertical: true)
             .font(.astra(.callout))
         if limit < visible.count {
-            Button("Show more tools") { limit += 50 }.buttonStyle(.link)
+            Button("Show more tools") { limit += 50 }.astraButtonStyle(.link)
         }
     }
 }

@@ -154,20 +154,65 @@ impl State {
             };
             results.push(json!({"agent_index":index,"evidence_id":proof.id,"status":status}));
         }
-        if rows.is_empty() && results.is_empty() {
-            return Ok(());
+        if !rows.is_empty() || !results.is_empty() {
+            view["recent_outcomes"] = json!({
+                "exceptions_and_permissions_newest_first":rows,
+                "latest_evidence_newest_first":results,
+                "truncated":truncated
+            });
+            // Never displace existing inspection data or fail a previously valid call.
+            if view.to_string().len() > crate::tools::MAX_INSPECT_BYTES
+                && let Some(object) = view.as_object_mut()
+            {
+                object.remove("recent_outcomes");
+                return Ok(());
+            }
         }
-        let detail = json!({
-            "exceptions_and_permissions_newest_first":rows,
-            "latest_evidence_newest_first":results,
-            "truncated":truncated
-        });
-        // Never displace existing inspection data or fail a previously valid call.
-        view["recent_outcomes"] = detail;
-        if view.to_string().len() > crate::tools::MAX_INSPECT_BYTES
-            && let Some(object) = view.as_object_mut()
-        {
-            object.remove("recent_outcomes");
+        // A settled reply that the user could explicitly accept is still
+        // missing a report. Restrict this hint to routed work for the direct
+        // parent. Never return the text or convert it to evidence.
+        let mut unreported = Vec::new();
+        let mut more = false;
+        for agent in &snapshot.agents {
+            let Some((index, current)) = subject(&agent.target) else {
+                continue;
+            };
+            if current == actor
+                || agent.state != "idle"
+                || agent.completion_blocker.is_some()
+                || agent.pending_application_approval != Some(false)
+                || !matches!(self.tree.completion(current), Ok(None))
+                || !self.history.completed_turn(current)
+            {
+                continue;
+            }
+            let Some(chat) = self.chats.get(&current.conversation_id) else {
+                continue;
+            };
+            let input = chat
+                .agent
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "user" || chat.routed.contains(&m.id));
+            if input.is_some_and(|m| chat.routed.contains(&m.id) && !m.id.starts_with("peer-in-")) {
+                if unreported.len() == LIMIT {
+                    more = true;
+                    break;
+                }
+                unreported.push(index);
+            }
+        }
+        if !unreported.is_empty() {
+            view["unreported_replies"] = json!({
+                "agent_indices":unreported, "truncated":more,
+                "guidance":"These turns ended with a private reply and no completion report. The assignments remain open. If a report is needed and you have not asked yet, use mx_send once to request verified results and status through the child's reporting tools. Never poll or infer success."
+            });
+            if view.to_string().len() > crate::tools::MAX_INSPECT_BYTES
+                && let Some(object) = view.as_object_mut()
+            {
+                object.remove("unreported_replies");
+            }
         }
         Ok(())
     }

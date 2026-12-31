@@ -8,7 +8,7 @@ struct TaskSearchField: View {
     var body: some View {
         HStack(spacing: 8) {
             AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
-            TextField(prompt, text: $text).textFieldStyle(.plain).accessibilityIdentifier(id)
+            TextField(prompt, text: $text).textFieldStyle(.plain).astraKeyboardFocus().accessibilityIdentifier(id)
             if !text.isEmpty {
                 AstraIconButton("Clear search", icon: "x", size: 12) { text = "" }
             }
@@ -71,7 +71,7 @@ struct ProjectChooser: View {
                 .disabled(adding).astraSelection(false)
             }
         }
-        .buttonStyle(.plain).font(.astra(size: 14)).foregroundStyle(AstraStyle.text)
+        .astraButtonStyle(.plain).font(.astra(size: 14)).foregroundStyle(AstraStyle.text)
         .padding(14).frame(width: 345, height: 360).background(AstraStyle.rail)
     }
 

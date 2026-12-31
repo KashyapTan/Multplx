@@ -86,7 +86,7 @@ struct TaskArtifactRow: View {
             }
             .font(.astra(size: 14)).padding(.horizontal, 6).frame(minHeight: 41).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .help(file.displayTitle)
     }
 }

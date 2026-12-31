@@ -120,7 +120,7 @@ import SwiftUI
         let scope = LibraryContext(host)
         func matchesRecipient() -> Bool {
             ExtensionSettings.liveTarget(host) == current && LibraryContext(host) == scope &&
-                host.snapshot?.agents.contains {
+                host.snapshot?.composerRecipients.contains {
                     $0.target == agent.target && $0.provider == agent.provider && $0.role == agent.role &&
                         $0.projectID == agent.projectID && $0.preferences?.permission == agent.preferences?.permission
                 } == true
@@ -247,6 +247,10 @@ import SwiftUI
                    debounce: Bool = true) async {
         guard !Task.isCancelled, showingChats,
               search == nil || (search?.token == token && search?.query == (token?.query ?? chatFilter)) else { return }
+        // Newly verified chats can insert a row before a keyboard selection.
+        // Changing the query or paging already clears the selection.
+        let keep = chatSearch?.target == search?.target && navigated && results.indices.contains(highlight)
+            ? results[highlight].id : nil
         resetChats()
         filter()
         guard let search, let host, let agent else {
@@ -263,7 +267,7 @@ import SwiftUI
             guard request == chatRequest else { return }
             let page = try await ChatReferencePage.read(search, host: host, agent: agent)
             guard request == chatRequest, search.token == token else { return }
-            let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : nil
+            let selected = navigated && results.indices.contains(highlight) ? results[highlight].id : keep
             let phrase = search.token?.chatPhrase == true
             let matches = phrase ? page.rows.filter { $0.matches(search.query) } : page.rows
             if phrase && matches.isEmpty && page.before == nil && chatAnchors.isEmpty {
@@ -274,6 +278,7 @@ import SwiftUI
             nextChats = page.before
             filter()
             restoreSelection(selected)
+            if selected != nil { navigated = true }
         } catch {
             guard !Task.isCancelled, request == chatRequest else { return }
             if token?.chatPhrase == true { update(nil); return }
@@ -404,7 +409,7 @@ struct ComposerToolBrowser: View {
                 ComposerToolHistory(agent: agent)
             } else {
                 TextField("Search names, sources and descriptions", text: $tools.query)
-                    .textFieldStyle(.roundedBorder)
+                    .astraCompactField()
                     .focused($searching)
                     .accessibilityIdentifier("composer-tool-search")
                     .onSubmit { tools.accept(select) }
@@ -465,7 +470,7 @@ struct ComposerSuggestions: View {
             get: { tools.chatFilter ?? "" },
             set: { if tools.chatFilter != nil, $0.utf8.count <= 256 { tools.chatFilter = $0 } }
         ))
-        .textFieldStyle(.roundedBorder).font(.astra(.body))
+        .astraCompactField().font(.astra(.body))
         .accessibilityIdentifier("composer-chat-search")
         // The workspace can choose its graph or first sidebar control before
         // the popup has a native field. Request focus once on window attachment.
@@ -572,12 +577,12 @@ struct ComposerSuggestions: View {
                         Spacer()
                         Button("Next") { tools.page(1) }.disabled(tools.offset + rows.count >= tools.count)
                     }
-                    .buttonStyle(.link).font(.astra(.caption))
+                    .astraButtonStyle(.link).font(.astra(.caption))
                     .accessibilityIdentifier("composer-tool-pages")
                 }
                 if inline && tools.chatFilter == nil && tools.needsDiscovery {
                     Button("Discover provider tools…", action: tools.show)
-                        .buttonStyle(.link)
+                        .astraButtonStyle(.link)
                         .accessibilityIdentifier("composer-tool-discover")
                 }
                 if showChats {
@@ -621,7 +626,7 @@ struct ComposerSuggestions: View {
                         Button("Older") { tools.chatPage(older: true) }
                     }
                 }
-                .buttonStyle(.link)
+                .astraButtonStyle(.link)
             }
             if let issue = tools.chatWarning {
                 Text(issue).foregroundStyle(.orange).accessibilityIdentifier("composer-chats-error")
@@ -663,7 +668,7 @@ struct ComposerSuggestions: View {
                 .background(highlighted ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .disabled(!row.enabled)
             .accessibilityLabel("\(row.name), \(row.skill ? "Skill" : "Tool"), \(row.source), \(status)")
             .accessibilityHint(row.summary)

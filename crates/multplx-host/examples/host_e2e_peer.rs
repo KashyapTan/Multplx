@@ -60,6 +60,7 @@ struct Peer {
     history: Vec<Value>,
     script: Vec<Value>,
     sample: Option<suggestions::Sample>,
+    sample_text: Option<String>,
     late_sample: Option<(std::time::Instant, Value)>,
 }
 
@@ -1313,6 +1314,7 @@ fn main() {
         history: Vec::new(),
         script: Vec::new(),
         sample: None,
+        sample_text: None,
         late_sample: None,
     };
     thread::spawn(move || {

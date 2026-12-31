@@ -1,6 +1,10 @@
 use super::*;
 
 fn start(enabled: bool, direct: bool, prompt: &str) -> Adapter {
+    start_with_title(enabled, direct, prompt, false)
+}
+
+fn start_with_title(enabled: bool, direct: bool, prompt: &str, thread_title: bool) -> Adapter {
     let mut a = new(&Config {
         provider: "codex".into(),
         version: "0.174.0".into(),
@@ -9,6 +13,7 @@ fn start(enabled: bool, direct: bool, prompt: &str) -> Adapter {
         model: Some("fixture".into()),
         native_command_message: direct.then(|| "message".into()),
         prompt_suggestions: enabled,
+        thread_title,
         ..Default::default()
     })
     .unwrap();
@@ -56,11 +61,18 @@ fn delta(a: &mut Adapter) -> Vec<Output> {
 }
 
 fn answer(a: &mut Adapter) -> Vec<Output> {
-    let item = format!("final-{}", a.finals.len());
+    phased_answer(a, None, "Checking the plan.")
+}
+
+fn phased_answer(a: &mut Adapter, phase: Option<&str>, text: &str) -> Vec<Output> {
+    let mut item =
+        json!({"type":"agentMessage","id":format!("final-{}", a.finals.len()),"text":text});
+    if let Some(phase) = phase {
+        item["phase"] = json!(phase);
+    }
     a.notify(
         "item/completed",
-        &json!({"threadId":"session","turnId":"t",
-        "item":{"type":"agentMessage","id":item,"text":"Checking the plan."}}),
+        &json!({"threadId":"session","turnId":"t","item":item}),
     )
     .unwrap()
 }
@@ -85,6 +97,105 @@ fn reply() -> Value {
 }
 
 #[test]
+fn first_turn_title_and_optional_hint_share_one_low_effort_metered_request() {
+    for (hints, text, title, hint) in [
+        (
+            false,
+            r#"{"title":"Release plan","suggestion":"Check the plan."}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"Check the plan."}"#,
+            true,
+            true,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":15}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":false,"suggestion":"Check the plan."}"#,
+            false,
+            true,
+        ),
+        (true, r#"{"suggestion":"Check the plan."}"#, false, true),
+        (true, r#"{"title":"Release plan"}"#, true, false),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"release plan"}"#,
+            true,
+            false,
+        ),
+        (
+            true,
+            r#"{"title":"bad\ntext","suggestion":"Check the plan."}"#,
+            false,
+            true,
+        ),
+        (
+            true,
+            r#"{"title":"Release plan","suggestion":"{\"title\":\"Plan\"}"}"#,
+            true,
+            false,
+        ),
+        (true, r#"["Release plan","Check the plan."]"#, false, false),
+        (true, "Release plan", false, false),
+    ] {
+        let mut a = start_with_title(hints, true, "Review the release.", true);
+        receipt(&mut a, "message");
+        let out = answer(&mut a);
+        let instruction = if hints { BOTH } else { TITLE };
+        assert!(
+            matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
+            if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
+                "allowInProgressTurn":true,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":instruction}}))
+        );
+        let mut frame = reply();
+        frame["result"]["text"] = json!(text);
+        let events = a.handle(Input::Frame(frame.clone())).unwrap();
+        assert!(matches!(
+            events.first(),
+            Some(Output::Event(Event::SampleUsage {
+                input: 220,
+                output: 24,
+                ..
+            }))
+        ));
+        assert_eq!(events.len(), 1 + usize::from(title) + usize::from(hint));
+        assert_eq!(events.iter().any(|e| matches!(e, Output::Event(Event::ThreadTitle { turn,text }) if turn=="t" && text=="Release plan")), title);
+        assert_eq!(events.iter().any(|e| matches!(e, Output::Event(Event::PromptSuggestion { turn,text }) if turn=="t" && text=="Check the plan.")), hint);
+        assert!(a.handle(Input::Frame(frame)).unwrap().is_empty());
+        assert_eq!(answer(&mut a).len(), 1);
+    }
+}
+
+#[test]
+fn a_title_needs_the_direct_receipt_and_never_retries_or_publishes_after_cancellation() {
+    for direct in [false, true] {
+        let mut a = start_with_title(false, direct, "Review the release.", true);
+        receipt(&mut a, "other");
+        assert_eq!(answer(&mut a).len(), 1);
+        assert_eq!(a.next, 1);
+    }
+    let mut a = start_with_title(false, true, "Review the release.", true);
+    receipt(&mut a, "message");
+    assert_eq!(answer(&mut a).len(), 2);
+    assert!(a.retire_sample().is_some());
+    let mut frame = reply();
+    frame["result"]["text"] = json!(r#"{"title":"Release plan"}"#);
+    assert!(matches!(
+        a.handle(Input::Frame(frame)).unwrap().as_slice(),
+        [Output::Event(Event::SampleUsage { .. })]
+    ));
+    assert_eq!(answer(&mut a).len(), 1);
+}
+
+#[test]
 fn only_one_authorized_warm_sample_and_no_extra_turn() {
     let mut a = sampling();
     let out = a.handle(Input::Frame(reply())).unwrap();
@@ -95,6 +206,108 @@ fn only_one_authorized_warm_sample_and_no_extra_turn() {
     assert!(a.handle(Input::Frame(reply())).unwrap().is_empty());
     assert_eq!(answer(&mut a).len(), 1);
     assert!(a.can_steer() && a.waiting.is_empty());
+}
+
+fn host_call(a: &mut Adapter) -> Vec<Output> {
+    a.config.tools.push(json!({"name":"inspect"}));
+    a.handle(Input::Frame(
+        json!({"id":"rpc","method":"item/tool/call","params":{
+            "threadId":"session","turnId":"t","callId":"call","tool":"inspect","arguments":{}
+        }}),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn short_first_answer_needs_the_direct_receipt_but_no_delta_or_prior_turn() {
+    for phase in [Some("final_answer"), None] {
+        let mut a = start(true, true, "Check.");
+        receipt(&mut a, "message");
+        let out = phased_answer(&mut a, phase, "OK");
+        assert!(matches!(out.last(), Some(Output::Send(v)) if v["method"] == "thread/sample"));
+        assert_eq!(phased_answer(&mut a, phase, "OK").len(), 1);
+        let mut cold = start(true, true, "Check.");
+        assert_eq!(phased_answer(&mut cold, phase, "OK").len(), 1);
+        assert_eq!(cold.next, 1);
+    }
+}
+
+#[test]
+fn normal_orchestrator_progress_and_host_tools_leave_one_sample_for_the_answer() {
+    let mut a = start(true, true, "Check the status.");
+    receipt(&mut a, "message");
+    for phase in ["commentary", "partial_answer", "unknown"] {
+        assert!(matches!(
+            phased_answer(&mut a, Some(phase), "Checking.").as_slice(),
+            [Output::Event(Event::DisplayOnly { .. })]
+        ));
+    }
+    assert!(matches!(
+        host_call(&mut a).as_slice(),
+        [Output::Event(Event::Call { .. })]
+    ));
+    assert!(a.sample().is_none());
+    a.handle(Input::ToolResult {
+        id: "call".into(),
+        result: json!({"internal":"private fixture"}),
+        error: false,
+    })
+    .unwrap();
+    let out = phased_answer(&mut a, Some("final_answer"), "Done.");
+    assert!(
+        matches!(out.as_slice(), [Output::Event(Event::FinalAnswer { .. }), Output::Send(v)]
+        if *v==json!({"id":2,"method":"thread/sample","params":{
+            "threadId":"session","expectedTurnId":"t","allowInProgressTurn":true,
+            "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":PROMPT}}))
+    );
+    assert_eq!(answer(&mut a).len(), 1);
+    assert!(matches!(
+        a.handle(Input::Frame(reply())).unwrap().as_slice(),
+        [
+            Output::Event(Event::SampleUsage { .. }),
+            Output::Event(Event::PromptSuggestion { .. })
+        ]
+    ));
+}
+
+#[test]
+fn first_title_after_tools_uses_the_normal_answer_slot() {
+    let mut a = start_with_title(true, true, "Check the status.", true);
+    receipt(&mut a, "message");
+    assert!(matches!(
+        phased_answer(&mut a, Some("commentary"), "Checking.").as_slice(),
+        [Output::Event(Event::DisplayOnly { .. })]
+    ));
+    assert!(matches!(
+        host_call(&mut a).as_slice(),
+        [Output::Event(Event::Call { .. })]
+    ));
+    assert!(a.sample().is_none());
+    a.handle(Input::ToolResult {
+        id: "call".into(),
+        result: json!({"internal":"private fixture"}),
+        error: false,
+    })
+    .unwrap();
+    let out = phased_answer(&mut a, Some("final_answer"), "Done.");
+    assert!(
+        matches!(out.as_slice(), [Output::Event(Event::FinalAnswer{..}), Output::Send(v)]
+        if v["method"] == "thread/sample" && v["params"]["prompt"] == BOTH)
+    );
+    assert_eq!(answer(&mut a).len(), 1);
+}
+
+#[test]
+fn new_host_call_still_revokes_an_in_flight_request() {
+    let mut a = sampling();
+    assert!(
+        matches!(host_call(&mut a).as_slice(), [Output::Event(Event::Call { .. }), Output::Send(v)]
+        if v["method"] == "thread/sample/cancel")
+    );
+    assert!(matches!(
+        a.handle(Input::Frame(reply())).unwrap().as_slice(),
+        [Output::Event(Event::SampleUsage { .. })]
+    ));
 }
 
 #[test]
@@ -254,8 +467,29 @@ fn verified_completion_precedes_optional_read_only_tail() {
 }
 
 #[test]
+fn matching_idle_and_usage_after_completion_do_not_lose_the_response() {
+    let mut a = ended();
+    let deadline = a.suggestion.deadline;
+    for frame in [
+        json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"idle"}}}),
+        json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"t","tokenUsage":{"total":{}}}}),
+    ] {
+        assert!(a.trailing_suggestion(&frame).is_empty());
+        assert_eq!(a.suggestion.deadline, deadline);
+    }
+    assert!(matches!(
+        a.trailing_suggestion(&reply()).as_slice(),
+        [Event::SampleUsage { .. }, Event::PromptSuggestion { .. }]
+    ));
+}
+
+#[test]
 fn malformed_or_crossed_trailer_never_authorizes_output() {
     for frame in [
+        json!({"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}),
+        json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"active"}}}),
+        json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"other","tokenUsage":{}}}),
+        json!({"id":2,"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"idle"}}}),
         json!({"method":"turn/started","params":{"threadId":"another"}}),
         json!({"id":2,"method":"item/tool/call","result":reply()["result"]}),
         json!({"id":12,"result":reply()["result"]}),

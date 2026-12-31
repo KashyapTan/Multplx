@@ -18,7 +18,16 @@ import HostBridge
     let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
+    let threadCreation = WorkerThreadCreation()
     private(set) var snapshot: NativeHostSnapshot? {
+        get {
+            guard var state = published else { return nil }
+            state.threadPreviews = threadCreation.previews(in: state)
+            return state
+        }
+        set { published = newValue }
+    }
+    private var published: NativeHostSnapshot? {
         didSet {
             if oldValue?.ownerID != snapshot?.ownerID || oldValue?.workspaceSessionID != snapshot?.workspaceSessionID {
                 chatImages = ChatImageLoader()
@@ -253,7 +262,7 @@ import HostBridge
     func readySnapshot(for target: NativeTarget) async -> NativeHostSnapshot? {
         guard !Task.isCancelled, hasLiveSnapshot, let reviewed = snapshot,
               target.ownerID == reviewed.ownerID,
-              reviewed.chatAgents.contains(where: { $0.target == target }) else { return nil }
+              reviewed.hasEditor(target) else { return nil }
         let session = generation
         let activation = wake
         if !isReady {
@@ -262,7 +271,7 @@ import HostBridge
         guard !Task.isCancelled, session == generation, activation == wake,
               isReady, let current = snapshot, current.homeID == reviewed.homeID,
               current.main?.id == reviewed.main?.id,
-              current.chatAgents.contains(where: { $0.target == target }) else { return nil }
+              current.hasEditor(target) else { return nil }
         return current
     }
 
@@ -603,7 +612,7 @@ import HostBridge
         case "read_session_pull_requests": "settings"
         case "read_dependencies": "dependencies"
         case "read_decisions": "decisions"
-        case "read_workspace_sessions", "search_workspace", "search_chat_references": "settings"
+        case "read_workspace_sessions", "search_workspace", "search_chat_references", "preview_worker_thread": "settings"
         default: nil
         }
         let reading = readType != nil

@@ -168,6 +168,43 @@ import Observation
         chats[ChatDraftKey(target)]?.hasSavedInput == true
     }
 
+    // Read just the address and settings on a background thread. No prompt,
+    // file or chat reference goes into a second index.
+    func savedWorkerThreads() async -> [WorkerThreadDraft] {
+        struct Header: Decodable {
+            let key: ChatDraftKey
+            let workerThread: WorkerThreadDraft?
+        }
+        return await Task.detached(priority: .utility) { [directory] in
+            ChatDrafts.flushPendingWrites()
+            guard ChatDrafts.isPrivate(directory, type: S_IFDIR),
+                  let files = try? FileManager.default.contentsOfDirectory(at: directory,
+                                                                          includingPropertiesForKeys: nil) else { return [] }
+            return files.compactMap { file -> WorkerThreadDraft? in
+                guard file.lastPathComponent.hasPrefix("draft-"), file.pathExtension == "json",
+                      ChatDrafts.isPrivate(file, type: S_IFREG),
+                      let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+                      let archive = try? JSONDecoder().decode(Header.self, from: data),
+                      let record = archive.workerThread, record.valid,
+                      archive.key == ChatDraftKey(record.agent.target),
+                      (try? archive.key.file(in: directory).lastPathComponent) == file.lastPathComponent else { return nil }
+                return record
+            }.sorted { $0.createdAt < $1.createdAt }
+        }.value
+    }
+
+    func loadIfSaved(_ target: NativeTarget) {
+        let key = ChatDraftKey(target)
+        if chats[key] == nil, let file = try? key.file(in: directory), FileManager.default.fileExists(atPath: file.path) {
+            _ = drafts(for: target)
+        }
+    }
+
+    func releaseBlank(_ target: NativeTarget) {
+        let key = ChatDraftKey(target)
+        if let local = chats[key], !local.retainsThread, local.canLeave(key) { chats[key] = nil }
+    }
+
     /// Only consult the shelf that already owns this assignment. Creating a
     /// new empty draft here would conceal a missing or unbound recipient.
     func canLeave(_ target: NativeTarget) -> Bool {
@@ -252,7 +289,9 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let digest = SHA256.hash(data: try encoder.encode(self))
-        return directory.appending(path: digest.map { String(format: "%02x", $0) }.joined() + ".json")
+        let prefix = questionFingerprint == nil && conversation.hasPrefix("thread-draft-") &&
+            UUID(uuidString: String(conversation.dropFirst("thread-draft-".count))) != nil ? "draft-" : ""
+        return directory.appending(path: prefix + digest.map { String(format: "%02x", $0) }.joined() + ".json")
     }
 }
 
@@ -265,6 +304,7 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     var current: MessageDraft { edit ?? draft }
     private(set) var deliveries: [ChatDelivery] = []
     private(set) var latestSubmissionID: String?
+    @ObservationIgnored private var workerThread: WorkerThreadDraft?
     private(set) var operation: String?
     private(set) var queueFailure: String?
     private var queueScope: ChatActionScope?
@@ -303,6 +343,7 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
             let startup = draft.hasContent || draft.busy
             let loaded = try Self.disk.sync { try Self.archive(for: key, file: file) }
             if let archive = loaded {
+                workerThread = archive.workerThread
                 let restored = archive.draft.restore(attachments)
                 if startup {
                     // A typed startup draft and a recovered draft can coexist.
@@ -388,6 +429,38 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
         draft.hasContent || draft.unconfirmed || edit != nil || !alternates.isEmpty || !deliveries.isEmpty
     }
 
+    var retainsThread: Bool {
+        hasSavedInput || current.busy || current.changingSettings || managing || storageProblem != nil
+    }
+
+    func bindThread(_ record: WorkerThreadDraft?) {
+        guard workerThread != record else { return }
+        workerThread = record
+        if hasSavedInput { save() }
+    }
+
+    var canDiscardThread: Bool {
+        draft.hasContent && !draft.unconfirmed && !draft.busy && !draft.changingSettings &&
+            !managing && storageProblem == nil && deliveries.isEmpty && edit == nil && alternates.isEmpty
+    }
+
+    /// Consume just the reviewed local version. A concurrent save, in-flight
+    /// delivery or a held edit must never be discarded by a sidebar button.
+    func discardThread() throws {
+        guard canDiscardThread, let storage else { throw NativeHostError.stale }
+        let current = SavedMessage(draft)
+        do {
+            try Self.disk.sync { try storage.writer.discard(current, from: storage.key, file: storage.file) }
+        } catch {
+            throw WorkspaceFailure("This draft changed or couldn’t be saved. Reopen it to check.")
+        }
+        generation &+= 1
+        lastWrite = nil
+        draft.changed = nil
+        draft = MessageDraft()
+        observe(draft)
+    }
+
     fileprivate func canLeave(_ key: ChatDraftKey) -> Bool {
         guard let storage, storage.key == key, storageProblem == nil else { return false }
         if lastWrite != nil, Self.disk.sync(execute: { storage.writer.result == .failed }) { return false }
@@ -417,7 +490,8 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     private func save(immediate: Bool = true, claim: Claim? = nil) {
         guard let (key, file, writer) = storage else { return }
         let archive = Archive(key: key, draft: SavedMessage(draft), alternates: alternates.map(SavedMessage.init),
-                              heldID: heldID, edit: edit.map(SavedMessage.init), deliveries: deliveries.map(SavedDelivery.init))
+                              heldID: heldID, edit: edit.map(SavedMessage.init), deliveries: deliveries.map(SavedDelivery.init),
+                              workerThread: workerThread)
         generation &+= 1
         let ticket = generation
         if immediate {
@@ -545,13 +619,14 @@ extension ChatDrafts {
         return true
     }
 
-    func restoreFailed(_ id: String) {
+    func restoreFailed(_ id: String, original: SavedMessage? = nil) {
         guard !managing, !draft.busy, edit == nil,
               let index = deliveries.firstIndex(where: { $0.id == id && $0.state == .failed }) else { return }
         let delivery = deliveries.remove(at: index)
         if draft.hasContent || draft.unconfirmed { alternates.append(draft) }
         let buffer = MessageDraft()
-        buffer.text = delivery.text
+        buffer.text = original?.text ?? delivery.text
+        buffer.secretReferences = original?.secretReferences ?? []
         buffer.attachments = delivery.attachments
         buffer.chatReferences = delivery.chatReferences
         buffer.missingAttachment = delivery.missingAttachment

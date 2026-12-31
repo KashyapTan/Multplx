@@ -140,8 +140,10 @@ private struct PreferencesTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollablePlainDocumentContentTextView()
+        scroll.focusRingType = .none
         scroll.drawsBackground = false
         guard let editor = scroll.documentView as? NSTextView else { return scroll }
+        editor.focusRingType = .none
         editor.delegate = context.coordinator
         editor.drawsBackground = false
         editor.font = .astra(ofSize: 14)

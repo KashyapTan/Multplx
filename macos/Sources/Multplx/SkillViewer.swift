@@ -176,7 +176,7 @@ struct SkillViewer: View {
                     Picker("Skill files", selection: $references) {
                         Text("SKILL.md").tag(false)
                         Text("References · \(preview.references.count)").tag(true)
-                    }.font(SettingsLayout.secondaryFont).pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("skill-viewer-tabs")
+                    }.font(SettingsLayout.secondaryFont).pickerStyle(.segmented).astraControlHover().labelsHidden().fixedSize().accessibilityIdentifier("skill-viewer-tabs")
                 }
                 if references {
                     HStack {
@@ -311,7 +311,7 @@ private struct SkillReviewView: View {
                     .truncationMode(.middle).help(review.skill.name)
                 Text("Changes affect only the imported copy.")
                     .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
-                TextEditor(text: $model.draft).astraScrollbars().autocorrectionDisabled()
+                TextEditor(text: $model.draft).astraScrollbars().autocorrectionDisabled().astraKeyboardFocus()
                     .font(.astra(size: 13))
                     .scrollContentBackground(.hidden).padding(8).astraCard()
                     .accessibilityLabel("Skill instructions").accessibilityIdentifier("skills-instructions")

@@ -120,7 +120,7 @@ struct AgentGraphView: View {
                 Text("Active").tag(false)
                 Text("All").tag(true)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).astraControlHover()
             .labelsHidden()
             .fixedSize()
             .help("Include completed and archived work")
@@ -213,7 +213,6 @@ struct GraphNodeCard: View {
     let onRevealHistory: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var hovered = false
 
     private var foreground: Color { AstraStyle.text }
     private var background: Color {
@@ -269,7 +268,7 @@ struct GraphNodeCard: View {
                     .contentShape(shape)
                 }
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .accessibilityLabel("\(node.title), \(node.subtitle), \(node.statusLabel)")
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(node.title)
@@ -282,7 +281,7 @@ struct GraphNodeCard: View {
                         .padding(.vertical, 3)
                         .background(foreground.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .help(showingHistory ? "Hide completed work in this branch" : "Show completed work in this branch")
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 .padding([.trailing, .bottom], 10)
@@ -299,6 +298,7 @@ struct GraphNodeCard: View {
                     tint: foreground, action: onToggleBranch
                 )
                 .frame(width: 38, height: 38)
+                .astraControlHover()
                 .background {
                     RoundedRectangle(cornerRadius: 5).fill(foreground.opacity(0.07))
                         .frame(width: 22, height: 22).allowsHitTesting(false)
@@ -306,7 +306,7 @@ struct GraphNodeCard: View {
             }
         }
         .overlay {
-            shape.strokeBorder(Color.primary.opacity(selected ? 0.78 : hovered ? 0.56 : node.isRoot ? 0.31 : 0.16), lineWidth: selected ? 2 : 1)
+            shape.strokeBorder(Color.primary.opacity(selected ? 0.78 : node.isRoot ? 0.31 : 0.16), lineWidth: selected ? 2 : 1)
                 .allowsHitTesting(false)
         }
         .overlay(alignment: .top) {
@@ -316,7 +316,6 @@ struct GraphNodeCard: View {
             if placement.visibleChildren > 0 { port.offset(y: 3.5) }
         }
         .shadow(color: .black.opacity(node.isRoot ? 0.13 : 0.055), radius: 8, y: 3)
-        .onHover { if hovered != $0 { hovered = $0 } }
     }
 
     private var port: some View {
@@ -343,6 +342,7 @@ private struct GraphDisclosureButton: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSButton {
         let button = DisclosureButton(frame: .zero)
+        button.focusRingType = .none
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.setButtonType(.momentaryChange)

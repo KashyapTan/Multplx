@@ -4,7 +4,8 @@ import QuartzCore
 /// Positions are measured in world points. Project to bottom-left coordinates
 /// with frame.xy / 2 + frame.zw + p.xy * view.y / (1 - p.z / view.x),
 /// where p is the position rotated by the orientation quaternion.
-/// Options contain hover and selection indices, node count and dark appearance.
+/// View.zw carry pixel scale and increased contrast. Options contain hover
+/// and selection indices, node count and dark appearance.
 struct GraphUniforms {
     var orientation, frame, view, options: SIMD4<Float>
 }

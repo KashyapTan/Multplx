@@ -13,7 +13,7 @@ struct LibraryInvitation: View {
             }
             Spacer(minLength: 0)
             Button("Skip") { workspace.finishLibraryOffer(open: false) }
-                .buttonStyle(.plain).fixedSize().accessibilityIdentifier("library-skip")
+                .astraButtonStyle(.plain).fixedSize().accessibilityIdentifier("library-skip")
             Button("Browse") { workspace.finishLibraryOffer(open: true) }
                 .buttonStyle(AstraButtonStyle(primary: true)).fixedSize()
                 .accessibilityLabel("Browse local skills and MCP servers")
@@ -214,7 +214,7 @@ struct LibrarySettings: View {
         @Bindable var model = model
         return HStack(spacing: 8) {
             AstraIcon("search", size: 14)
-            TextField("Search tools…", text: $model.query).font(SettingsLayout.rowFont).textFieldStyle(.plain)
+            TextField("Search tools…", text: $model.query).font(SettingsLayout.rowFont).textFieldStyle(.plain).astraKeyboardFocus()
                 .focused($searchFocused).accessibilityIdentifier("library-search")
             if !model.query.isEmpty {
                 AstraIconButton("Clear search", icon: "circle-x") {
@@ -222,7 +222,7 @@ struct LibrarySettings: View {
                     searchFocused = true
                 }
             } else if active {
-                Button("/") { searchFocused = true }.buttonStyle(.plain)
+                Button("/") { searchFocused = true }.astraButtonStyle(.plain)
                     .keyboardShortcut("/", modifiers: [])
                     .accessibilityLabel("Focus tool search").foregroundStyle(AstraStyle.muted)
                     .frame(width: 17, height: 17)
@@ -280,7 +280,7 @@ struct LibrarySettings: View {
                             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
             Button("Select all on page") { model.selectPage() }
-                .buttonStyle(.plain).font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
+                .astraButtonStyle(.plain).font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
                 .disabled(!editable || model.searching || !model.selectablePage.contains { model.selected[$0.id] == nil })
                 .accessibilityIdentifier("library-select-page")
                 .settingsTarget("library.select")

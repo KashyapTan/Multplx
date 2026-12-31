@@ -1222,7 +1222,10 @@ struct AgentWorkspaceTests {
         #expect(selection.workspaceTab == .timeline)
         try await press("agent-threads-close")
         try await press("agent-threads-open")
-        try await view.wait(for: "retain grouping") { element(group)?.isEnabled == true }
+        try await view.wait(for: "retain grouping") {
+            let row = element(group)
+            return row?.role == .button && row?.isEnabled == true
+        }
         #expect(await fixture.peer.writes.isEmpty)
     }
 

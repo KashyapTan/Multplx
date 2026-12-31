@@ -147,6 +147,7 @@ tools.classify.approval_mode = "writes"
         assert!(permissions(&mut h).is_empty());
         let target = &agent(&first, "leaf")["target"];
         assert!(target["session_id"].is_string());
+        wait_for_restart(&mut h, &["main", "scope", "leaf"]);
         h.quit();
         lab.no_children();
 
@@ -184,6 +185,7 @@ tools.classify.approval_mode = "writes"
         );
         verify_trace(&lab, provider, target);
         restrictions(&mut h);
+        wait_for_restart(&mut h, &["main"]);
         h.quit();
         lab.no_children();
 

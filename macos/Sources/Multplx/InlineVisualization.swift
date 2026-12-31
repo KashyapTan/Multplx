@@ -186,7 +186,7 @@ private struct VisualizationCard: View {
                 }
                 .padding(.horizontal, 6).frame(height: 27).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .accessibilityIdentifier("inline-visualization-toggle")
             .accessibilityLabel(collapsed ? "Show visualization" : "Collapse visualization")

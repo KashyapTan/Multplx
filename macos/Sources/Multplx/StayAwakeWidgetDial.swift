@@ -114,7 +114,7 @@ struct StayAwakeDial: View {
         let font = metrics.font
         return VStack(spacing: 0) {
             TextField("00", text: value)
-                .textFieldStyle(.plain).multilineTextAlignment(.center)
+                .textFieldStyle(.plain).astraKeyboardFocus().multilineTextAlignment(.center)
                 .font(.astra(size: font, weight: .medium).monospacedDigit())
                 .frame(width: metrics.fieldWidth)
                 .help("Enter timer " + label.lowercased())

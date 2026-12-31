@@ -97,7 +97,7 @@ struct PreferenceSwitch: View {
             }
             Spacer(minLength: 6)
             Toggle(title, isOn: $isOn)
-                .toggleStyle(.switch).labelsHidden().disabled(blocked)
+                .toggleStyle(.switch).astraControlHover().labelsHidden().disabled(blocked)
                 .accessibilityIdentifier(identifier)
         }
         .padding(.vertical, 8)

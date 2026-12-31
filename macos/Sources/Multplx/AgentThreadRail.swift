@@ -222,7 +222,7 @@ private struct AgentRailTasks: View {
             .frame(maxWidth: .infinity, minHeight: compact ? 49 : 61, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .astraSelection(false)
         .disabled(stale || task.nativeTarget == nil)
         .accessibilityIdentifier("agent-rail-task-" + task.key)

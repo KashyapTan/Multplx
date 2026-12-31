@@ -137,6 +137,7 @@ struct LegacySettings: View {
                 AstraDisclosure("Find an archive") {
                     HStack {
                         TextField("Archive ID from report", text: $archiveID)
+                            .astraCompactField()
                             .onChange(of: archiveID) { _, id in if status?.digest != id { status = nil } }
                         Button("Check archive") {
                             run(.init(kind: "legacy_status", digest: archiveID), target: host.snapshot?.main?.target)

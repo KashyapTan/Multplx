@@ -422,13 +422,12 @@ impl QueueState {
 
     /// Preview only direct composer input. Avoid copying a background queue
     /// (including routed briefs and answers) for a session's history title.
-    pub(crate) fn first_direct_message(&self) -> Option<&str> {
+    pub(crate) fn first_direct_message(&self) -> Option<&Message> {
         self.active
             .iter()
             .map(|a| &a.message)
             .chain(self.pending.iter().map(|p| &p.message))
             .find(|message| self.routed(&message.id) == Some(false))
-            .map(|message| message.text.as_str())
     }
 
     pub(crate) fn pending_messages(&self) -> impl Iterator<Item = &Message> {

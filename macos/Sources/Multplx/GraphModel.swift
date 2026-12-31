@@ -28,6 +28,8 @@ struct GraphNode: Identifiable {
     var task: PortfolioTask?
     var native: PortfolioNativeChild?
     var primary: PortfolioPrimary?
+    // Editor-only nodes have no task, layout position or lifecycle actions.
+    var threadDraft: NativeAgent?
     var attention: [PortfolioAttention] = []
 
     var isRoot: Bool { id == GraphModel.rootID }
@@ -35,7 +37,7 @@ struct GraphNode: Identifiable {
         .init(id: id, parentID: parentID, isHistorical: isHistorical, usesHostParent: task?.nativeAgent != nil)
     }
 
-    var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent }
+    var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent ?? threadDraft }
     var chatRecipient: ChatRecipient? {
         if isRoot { return hostAgent?.allowsConversation == false ? nil : .orchestrator }
         if let task, task.canMessage { return .managedTask(task) }

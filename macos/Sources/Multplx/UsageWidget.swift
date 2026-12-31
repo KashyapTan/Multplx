@@ -241,7 +241,7 @@ struct UsageWidgetLayout {
                             .frame(maxWidth: .infinity, minHeight: height - 4)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .astraButtonStyle(.plain)
                     .astraSelection(period == option)
                     .accessibilityAddTraits(period == option ? .isSelected : [])
                     .accessibilityLabel(option.label)

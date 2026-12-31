@@ -435,6 +435,7 @@ impl Host {
             Run {
                 markdown: Default::default(),
                 prompt_suggestions: false,
+                thread_title: false,
                 suggestion_cancelled: true,
                 started,
                 target,

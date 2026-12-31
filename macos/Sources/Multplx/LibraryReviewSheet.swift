@@ -30,11 +30,11 @@ extension LibrarySettings {
                 } else if let first = entries.first(where: { conflicts[$0.item.id] != nil }) {
                     Button("Resolve conflict for \(first.item.name)") {
                         reader.scrollTo(first.item.id, anchor: .top)
-                    }.buttonStyle(.link)
+                    }.astraButtonStyle(.link)
                 } else if let pending = model.pendingApproval {
                     Button("Review permissions for \(pending.name)") {
                         reader.scrollTo(pending.id, anchor: .bottom)
-                    }.buttonStyle(.link)
+                    }.astraButtonStyle(.link)
                 }
                 Divider()
                 HStack {
@@ -75,7 +75,7 @@ extension LibrarySettings {
                     Toggle("Exclude on future turns for the selected agents", isOn: Binding(
                         get: { model.exclusions.contains(item.id) },
                         set: { if $0 { model.exclusions.insert(item.id) } else { model.exclusions.remove(item.id) } }
-                    )).toggleStyle(.checkbox).accessibilityIdentifier("library-exclude-" + identity.suffix)
+                    )).toggleStyle(.checkbox).astraControlHover().accessibilityIdentifier("library-exclude-" + identity.suffix)
                 }
             }
             if let audience = model.selected[item.id] {
@@ -117,7 +117,7 @@ extension LibrarySettings {
             Toggle(item.approvalLabel, isOn: Binding(
                 get: { model.approvals.contains(item.id) },
                 set: { if $0 { model.approvals.insert(item.id) } else { model.approvals.remove(item.id) } }
-            )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+            )).toggleStyle(.checkbox).astraControlHover().fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("library-environment-" + identity.suffix)
             if !item.environment.isEmpty {
                 Text("After saving, enter missing values or link a file for each one.")
@@ -128,7 +128,7 @@ extension LibrarySettings {
             Toggle("Start now and when Multplx opens", isOn: Binding(
                 get: { model.startup.contains(item.id) },
                 set: { if $0 { model.startup.insert(item.id) } else { model.startup.remove(item.id) } }
-            )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+            )).toggleStyle(.checkbox).astraControlHover().fixedSize(horizontal: false, vertical: true)
                 .help("Leave off to start only when an agent needs the server")
                 .accessibilityLabel("Start \(identity.label) now and when Multplx opens")
                 .accessibilityIdentifier("library-autostart-" + identity.suffix)

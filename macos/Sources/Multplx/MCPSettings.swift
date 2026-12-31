@@ -143,7 +143,7 @@ struct MCPSettingsPane: View {
                 HStack(spacing: 8) {
                     AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
                     TextField("Search integrations…", text: $model.search).font(SettingsLayout.rowFont)
-                        .focused($searchFocused).textFieldStyle(.plain).accessibilityIdentifier("mcp-search")
+                        .focused($searchFocused).textFieldStyle(.plain).astraKeyboardFocus().accessibilityIdentifier("mcp-search")
                     if !model.search.isEmpty {
                         AstraIconButton("Clear search", icon: "circle-x", size: 13) { model.search = "" }
                     } else if !searchFocused {
@@ -385,7 +385,7 @@ struct MCPSettingsPane: View {
             Text("This command runs with your Mac account’s access. Agents need Full Access. Provider and organization rules still apply.")
             if review.requiresApproval {
                 Toggle(review.item.approvalLabel, isOn: $model.approveEnvironment)
-                    .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                    .toggleStyle(.checkbox).astraControlHover().fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("mcp-allow-environment")
                 note("Multplx uses the named variables from its environment when available. Open Tool library after saving to supply missing values for this server.")
             }

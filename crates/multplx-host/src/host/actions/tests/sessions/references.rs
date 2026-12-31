@@ -19,6 +19,7 @@ fn page(host: &mut Host, target: &Target, query: &str, before: Option<String>) -
     let lookup = request(
         "picker",
         Command::SearchChatReferences {
+            draft: false,
             target: target.clone(),
             query: PersonalText(query.into()),
             before,
@@ -135,6 +136,38 @@ fn history() -> (TempDir, Host, Target, Target) {
     apply(&mut host, &create("another", &original));
     let dest = current(&host);
     (tmp, host, dest, child)
+}
+
+#[test]
+fn draft_lookup_can_choose_its_session_root_without_a_worker_or_any_mutation() {
+    let (_tmp, mut host, main) = fixture();
+    let mut state = host.store.state().clone();
+    state.chat(&main).unwrap().agent.messages = vec![row("first", "user", "Saved context")];
+    host.store.commit(state).unwrap();
+    let cursor = host.store.cursor();
+    assert_eq!(
+        page(&mut host, &main, "", None)["chat_references"],
+        json!([])
+    );
+    let lookup = request(
+        "draft-reference",
+        Command::SearchChatReferences {
+            draft: true,
+            target: main.clone(),
+            query: PersonalText("".into()),
+            before: None,
+            limit: 5,
+        },
+    );
+    let Reply::Settings { value, .. } = apply(&mut host, &lookup) else {
+        panic!()
+    };
+    let rows = value["chat_references"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["role"], "orchestrator");
+    assert_eq!(rows[0]["current_session"], true);
+    assert_eq!(host.store.cursor(), cursor);
+    assert_eq!(host.snapshot().agents.len(), 1);
 }
 
 #[test]

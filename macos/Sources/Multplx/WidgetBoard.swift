@@ -113,7 +113,7 @@ struct OrbitTaskTile: View {
         }
         .accessibilityLabel("Next widget page")
         .accessibilityValue("Page \(plan.page + 1) of \(plan.pageCount)")
-        .buttonStyle(.plain).padding(.top, 8).padding(.leading, 12)
+        .astraButtonStyle(.plain).padding(.top, 8).padding(.leading, 12)
         .help("Show next widgets")
     }
 

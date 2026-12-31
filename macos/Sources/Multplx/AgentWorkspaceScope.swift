@@ -14,14 +14,15 @@ struct AgentWorkspaceScope {
 
     // A later change to the session default cannot retarget an existing thread.
     var threadProjectLabel: String? {
-        guard agent.isIndividual, let project = node.task?.project, project.id == agent.projectID else { return nil }
+        guard agent.isIndividual, let project = node.task?.project ?? snapshot.projects.first(where: { $0.id == agent.projectID }),
+              project.id == agent.projectID else { return nil }
         return project.label(in: snapshot.projects)
     }
 
     private func projectedAgent(in state: NativeHostSnapshot?) -> NativeAgent? {
         guard !changed, let state, target.ownerID == state.ownerID,
               state.workspaceSessionID == nil || snapshot.primary?.nativeTarget?.conversationID == state.workspaceSessionID,
-              let current = state.agents.first(where: { $0.id == agent.id }), current.target == target else { return nil }
+              let current = state.settingsAgent(target) else { return nil }
         return current
     }
 

@@ -11,7 +11,7 @@ extension AstraTypography {
 
 extension NSAlert {
     /// Keep AppKit's buttons, accessibility roles, focus and action routing.
-    /// Only style this alert's own strings, leaving any accessory view alone.
+    /// Style only this alert's labels and buttons, leaving its accessory view alone.
     @MainActor
     func applyAstraTypography() {
         layout()
@@ -29,6 +29,7 @@ extension NSAlert {
         if let content = window.contentView { styleLabels(in: content) }
         for button in buttons {
             button.font = .astra(ofSize: button.font?.pointSize ?? NSFont.systemFontSize)
+            AstraAlertFeedback.install(on: button)
         }
     }
 }

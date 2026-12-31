@@ -23,11 +23,12 @@ extension NativeAgent {
     }
 }
 
-/// This operation only creates a conversation. The composer owns the first Send.
+/// The read-only preview and the first Send use the same root, project and request ID.
 struct WorkerThreadIntent: Encodable, Sendable, Equatable {
     let target: NativeTarget
     let expectedWorkspaceSessionID: String
-    let projectID: String?
+    var projectID: String?
+    var choice: WorkerThreadChoice?
 
     init?(_ state: NativeHostSnapshot?) {
         guard let state, let main = state.main, let session = state.workspaceSessionID,
@@ -38,11 +39,210 @@ struct WorkerThreadIntent: Encodable, Sendable, Equatable {
     }
 }
 
+struct WorkerThreadChoice: Codable, Sendable, Equatable {
+    let provider, account, model: String
+    let effort: String?
+    let options: [String: String]?
+    let permission: String
+    let pinReadOnly: Bool?
+}
+
+/// Private editor metadata. The existing shelf alone owns the actual content,
+/// attachments, references and pending deliveries, including during promotion.
+struct WorkerThreadDraft: Codable, Sendable, Equatable {
+    let session: String
+    let createdAt: Date
+    let workerDefault: String?
+    var agent: NativeAgent
+    var choice: WorkerThreadChoice?
+
+    var requestID: String { String(agent.id.dropFirst("thread-".count)) }
+
+    var valid: Bool {
+        agent.canChooseThreadProvider && agent.preferences != nil && agent.id.hasPrefix("thread-draft-") &&
+            UUID(uuidString: String(agent.id.dropFirst("thread-draft-".count))) != nil
+    }
+
+    mutating func apply(_ next: WorkerThreadChoice) throws {
+        guard let old = agent.preferences, old.revision < .max else { throw NativeHostError.stale }
+        let pinned = next.pinReadOnly == true || (choice?.pinReadOnly == true && next.permission == "read_only")
+        let limit = pinned || old.permission != next.permission ? next.permission : old.workerPermissionLimit
+        let inherited = workerDefault.flatMap(AgentPermission.init(rawValue:))
+        let ceiling = limit.flatMap(AgentPermission.init(rawValue:))
+        let effective = inherited?.expands(ceiling) == true ? limit : workerDefault
+        var preferences = NativePreferences(model: next.model, effort: next.effort, permission: next.permission,
+            permissions: old.permissions, editable: old.editable, revision: old.revision + 1,
+            providers: old.providers, workerPermission: effective,
+            workerPermissionLimit: limit, options: next.options)
+        preferences.reason = old.reason
+        agent.preferences = preferences
+        agent.provider = next.provider
+        agent.requestedModel = next.model
+        choice = WorkerThreadChoice(provider: next.provider, account: next.account, model: next.model,
+                                    effort: next.effort, options: next.options, permission: next.permission,
+                                    pinReadOnly: pinned ? true : nil)
+    }
+}
+
+extension NativeHostSnapshot {
+    var composerRecipients: [NativeAgent] { threadPreviews.isEmpty ? agents : agents + threadPreviews }
+
+    func hasEditor(_ target: NativeTarget, provider: String? = nil) -> Bool {
+        (chatAgents + threadPreviews).contains {
+            $0.target == target && (provider == nil || $0.provider == provider)
+        }
+    }
+
+    /// Require affirmative host evidence of an unused queue as well as a
+    /// clean current projection. Old clients never hide an ambiguous row.
+    func isEmptyThread(_ agent: NativeAgent) -> Bool {
+        guard !emptyWorkerThreads.isEmpty, agent.canChooseThreadProvider, emptyWorkerThreads.contains(agent.id),
+              !agent.graphHidden, agent.actualModel == nil, agent.savedImages.isEmpty,
+              agent.completedAtMs == nil, agent.followUpMessageID == nil, !agent.handoffPending,
+              !agents.contains(where: { $0.parentID == agent.id }),
+              !sideChats.contains(where: { $0.parentID == agent.id }),
+              !questions.contains(where: { $0.target.conversationID == agent.id }),
+              !modelRequests.contains(where: { $0.target.conversationID == agent.id }),
+              !evidence.contains(where: { $0.target?.conversationID == agent.id }) else { return false }
+        return true
+    }
+
+    var threadEditors: [NativeAgent] { threadPreviews + agents.filter(isEmptyThread) }
+
+    func draftNode(_ target: NativeTarget) -> GraphNode? {
+        guard target.isWorkerThread, let agent = threadPreviews.first(where: { $0.target == target })
+            ?? agents.first(where: { $0.target == target && isEmptyThread($0) }) else { return nil }
+        return GraphNode(id: PortfolioTask.key(for: target), parentID: nil, title: agent.name,
+                         subtitle: "Unsent draft", role: "Individual thread", symbol: "pencil",
+                         status: .waiting, statusLabel: "Draft", isHistorical: false, threadDraft: agent)
+    }
+}
+
 @MainActor @Observable final class WorkerThreadCreation {
     private(set) var pending = false
+    private var editors: [WorkerThreadDraft] = []
+    @ObservationIgnored private weak var shelf: ChatDraftShelf?
+    @ObservationIgnored private(set) var recovery: Task<Void, Never>?
+    @ObservationIgnored private var indexed = false
+    @ObservationIgnored private var checkedLegacy = Set<ChatDraftKey>()
+    @ObservationIgnored private var archived: [WorkerThreadDraft] = []
 
-    /// Check the initiating editor both before the write and after publication.
-    /// A late reply may add a thread, but must never replace another selection.
+    func bind(_ shelf: ChatDraftShelf) {
+        self.shelf = shelf
+    }
+
+    func previews(in state: NativeHostSnapshot) -> [NativeAgent] {
+        guard !editors.isEmpty else { return [] }
+        let ids = Set(state.agents.map(\.id))
+        return editors.compactMap { record in
+            let agent = record.agent
+            guard record.session == state.workspaceSessionID, agent.target.homeID == state.homeID,
+                  agent.target.ownerID == state.ownerID, agent.target.epoch == state.main?.target.epoch,
+                  !ids.contains(agent.id) else { return nil }
+            return agent
+        }
+    }
+
+    private func install(_ record: WorkerThreadDraft) {
+        let local = shelf?.drafts(for: record.agent.target)
+        local?.bindThread(record)
+        editors.append(record)
+    }
+
+    func forget(_ target: NativeTarget) {
+        editors.removeAll { $0.agent.target == target }
+        shelf?.releaseBlank(target)
+    }
+
+    func choose(_ choice: WorkerThreadChoice, for original: NativeAgent) throws {
+        guard let index = editors.firstIndex(where: { $0.agent == original }),
+              let local = shelf?.drafts(for: original.target), local.deliveries.isEmpty else {
+            throw NativeHostError.stale
+        }
+        try editors[index].apply(choice)
+        local.bindThread(editors[index])
+    }
+
+    private struct Preview: Decodable {
+        struct Value: Decodable {
+            let agent: NativeAgent
+            let workspace_session_id: String
+        }
+        let value: Value
+    }
+
+    private func preview(_ intent: WorkerThreadIntent, id: String, host: NativeHostStore,
+                         restoring prior: WorkerThreadDraft? = nil) async throws -> WorkerThreadDraft {
+        // Changing the session project only affects future blank editors.
+        var request = intent
+        if let prior { request.projectID = prior.agent.projectID }
+        let reply: Preview = try await host.request("preview_worker_thread", request, id: id)
+        let agent = reply.value.agent
+        let record = WorkerThreadDraft(session: intent.expectedWorkspaceSessionID, createdAt: prior?.createdAt ?? Date(),
+                                      workerDefault: agent.preferences?.workerPermission, agent: agent)
+        guard record.valid, record.requestID == id, reply.value.workspace_session_id == record.session,
+              agent.target.homeID == intent.target.homeID, agent.target.ownerID == intent.target.ownerID,
+              agent.target.epoch == intent.target.epoch, agent.projectID == request.projectID,
+              WorkerThreadIntent(host.snapshot) == intent, host.hasLiveSnapshot,
+              host.snapshot?.agents.contains(where: { $0.id == agent.id }) == false else {
+            throw NativeHostError.stale
+        }
+        return record
+    }
+
+    // Drafts remain separate from the live agent inventory. After a host
+    // restart, reissue a read-only preview before accepting any saved choice.
+    func reconcile(_ state: NativeHostSnapshot, host: NativeHostStore) {
+        guard let intent = WorkerThreadIntent(state), let shelf else { return }
+        let ids = Set(state.agents.map(\.id))
+        for agent in state.agents where state.isEmptyThread(agent) && checkedLegacy.insert(ChatDraftKey(agent.target)).inserted {
+            shelf.loadIfSaved(agent.target)
+        }
+        for record in editors where record.session == intent.expectedWorkspaceSessionID {
+            if ids.contains(record.agent.id) {
+                shelf.drafts(for: record.agent.target).bindThread(nil)
+            } else if record.agent.target.ownerID != state.ownerID || record.agent.target.epoch != intent.target.epoch {
+                if shelf.hasInput(for: record.agent.target) { archived.append(record) }
+            } else { continue }
+            editors.removeAll { $0.agent.id == record.agent.id }
+        }
+        archived.removeAll { ids.contains($0.agent.id) }
+        guard recovery == nil, !indexed || !archived.isEmpty else { return }
+        recovery = Task { [weak host, weak self] in
+            guard let self, let host else { return }
+            defer { recovery = nil }
+            if !indexed {
+                let saved = await shelf.savedWorkerThreads()
+                let known = Set((editors + archived).map(\.agent.id))
+                archived += saved.filter { !known.contains($0.agent.id) }
+                indexed = true
+            }
+            // Bound startup to a single read-only request at a time. A
+            // session switch invalidates an outstanding preview.
+            var checked = Set<String>()
+            while let current = host.snapshot, let intent = WorkerThreadIntent(current),
+                  let record = archived.first(where: {
+                      $0.session == intent.expectedWorkspaceSessionID && $0.agent.target.homeID == current.homeID &&
+                          !checked.contains($0.agent.id)
+                  }) {
+                checked.insert(record.agent.id)
+                if current.agents.contains(where: { $0.id == record.agent.id }) {
+                    archived.removeAll { $0.agent.id == record.agent.id }
+                    continue
+                }
+                guard var restored = try? await preview(intent, id: record.requestID, host: host, restoring: record),
+                      ChatDraftKey(restored.agent.target) == ChatDraftKey(record.agent.target),
+                      archived.contains(record) else { continue }
+                if let choice = record.choice {
+                    do { try restored.apply(choice) } catch { continue }
+                }
+                archived.removeAll { $0.agent.id == record.agent.id }
+                let local = shelf.drafts(for: restored.agent.target)
+                if local.retainsThread { install(restored) }
+            }
+        }
+    }
+
     func open(_ intent: WorkerThreadIntent, in workspace: Workspace,
               from selection: GraphAgentSelection?) async throws -> NativeTarget? {
         guard !pending else { return nil }
@@ -64,39 +264,73 @@ struct WorkerThreadIntent: Encodable, Sendable, Equatable {
             throw WorkspaceFailure("Check that the current draft is saved before starting a new thread.")
         }
 
-        let id = UUID().uuidString
-        let receipt: NativeReceipt
-        let unconfirmed = ChatFailure.uncertain("Thread creation unconfirmed. Check the thread list before trying again.")
-        do {
-            receipt = try await host.request("create_worker_thread", intent, id: id)
-        } catch {
-            if MutationOutcome.afterDispatch(error) == .uncertain { throw unconfirmed }
-            throw error
+        let target: NativeTarget
+        let blanks = before.threadPreviews.filter {
+            $0.projectID == intent.projectID && !chat.drafts.drafts(for: $0.target).retainsThread
         }
-        guard receipt.status == "saved" else { throw WorkspaceFailure(receipt.message) }
-        guard stillWanted() else { return nil }
-        guard let current = host.snapshot, current.ownerID == before.ownerID, current.homeID == before.homeID,
-              current.workspaceSessionID == intent.expectedWorkspaceSessionID, current.validSessionDirectory,
-              current.cursor >= receipt.cursor, receipt.cursor > before.cursor,
-              receipt.id == id, receipt.message == "thread-" + id,
-              !before.agents.contains(where: { $0.id == receipt.message }),
-              let thread = current.agents.first(where: { $0.id == receipt.message }),
-              thread.isIndividual, !thread.archived, thread.target.ownerID == current.ownerID,
-              thread.projectID == intent.projectID else { throw unconfirmed }
-        let opened: Bool
-        if let selection {
-            opened = workspace.openThread(thread.target, from: selection, in: portfolio)
+        if let blank = blanks.first(where: { $0.target == editor }) ?? blanks.first {
+            target = blank.target
+            for extra in blanks where extra.target != target { forget(extra.target) }
         } else {
-            opened = workspace.showAgent(thread.target)
+            let record = try await preview(intent, id: "draft-" + UUID().uuidString, host: host)
+            guard stillWanted() else { return nil }
+            install(record)
+            target = record.agent.target
         }
+        guard stillWanted() else { return nil }
+        let opened = selection.map { workspace.openThread(target, from: $0, in: portfolio) } ?? workspace.showAgent(target)
         guard opened else {
-            throw WorkspaceFailure("Thread created. Check your saved draft, then open the thread from the sidebar.")
+            throw WorkspaceFailure("Check that the previous draft is saved before switching.")
         }
-        return thread.target
+        return target
+    }
+
+    /// The archived delivery is already durable. Create exactly this draft's
+    /// destination once, then let the ordinary Send path own all message I/O.
+    func materialize(_ original: NativeAgent, host: NativeHostStore) async throws {
+        guard let record = editors.first(where: { $0.agent.target == original.target }) else { return }
+        guard record.agent == original, var intent = WorkerThreadIntent(host.snapshot),
+              intent.expectedWorkspaceSessionID == record.session,
+              let before = await host.readySnapshot(for: intent.target), WorkerThreadIntent(before) == intent,
+              before.threadPreviews.contains(original) else { throw NativeHostError.stale }
+        if let project = original.projectID, !before.projects.contains(where: { $0.id == project }) {
+            throw ChatFailure.unavailable("The project for this draft is unavailable. Reconnect it before sending.")
+        }
+        intent.projectID = original.projectID
+        intent.choice = record.choice
+        let receipt: NativeReceipt = try await host.request("create_worker_thread", intent, id: record.requestID)
+        guard receipt.status == "saved", receipt.id == record.requestID, receipt.message == original.id,
+              receipt.cursor > before.cursor, let current = host.snapshot, current.cursor >= receipt.cursor,
+              current.workspaceSessionID == record.session, current.ownerID == before.ownerID,
+              let agent = current.agents.first(where: { $0.target == original.target }),
+              agent.isIndividual, agent.canChooseThreadProvider, agent.projectID == original.projectID,
+              agent.provider == original.provider, agent.preferences?.model == original.preferences?.model,
+              agent.preferences?.effort == original.preferences?.effort,
+              agent.preferences?.options == original.preferences?.options,
+              agent.preferences?.permission == original.preferences?.permission,
+              agent.preferences?.workerPermissionLimit == original.preferences?.workerPermissionLimit else {
+            throw ChatFailure.unavailable("The thread changed before sending. Review its settings and try again.")
+        }
     }
 }
 
 extension Workspace {
+    struct DiscardThreadDraft {
+        let target: NativeTarget
+        let version: UUID?
+    }
+
+    func discardThreadDraft(_ request: DiscardThreadDraft) throws {
+        let target = request.target
+        guard host.isReady, host.snapshot?.draftNode(target) != nil, !chat.workspaceSelection.switching,
+              !chat.threadCreation.pending else { throw NativeHostError.stale }
+        let local = chat.drafts.drafts(for: target)
+        guard local.draft.archiveVersion == request.version else { throw NativeHostError.stale }
+        try local.discardThread()
+        chat.threadCreation.forget(target)
+        if sheet?.agent?.node.threadDraft?.target == target { showPrimaryChat() }
+    }
+
     func canStartThread(from selection: GraphAgentSelection?) -> Bool {
         guard !demo, home == host.home, setupHomeID == nil, !findingAgent, displayedSessionID != nil,
               store.hasLiveProjection, !chat.workspaceSelection.switching else { return false }

@@ -144,7 +144,7 @@ struct AgentWorkspaceTask: View {
                     .padding(.vertical, 6).padding(.horizontal, 8)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(false)
+                .astraButtonStyle(.plain).astraSelection(false)
                 .accessibilityIdentifier("agent-relative-" + relative.id)
             }
         }

@@ -16,7 +16,12 @@ extension View {
     }
 
     func astraField() -> some View {
-        textFieldStyle(.plain).padding(10).astraCard(radius: 9).astraRenderTrace(.field)
+        textFieldStyle(.plain).padding(10).astraCard(radius: 9).astraKeyboardFocus().astraRenderTrace(.field)
+    }
+
+    func astraCompactField() -> some View {
+        textFieldStyle(.plain).padding(.horizontal, 5).frame(minHeight: 22)
+            .astraCard(radius: 5).astraKeyboardFocus()
     }
 }
 
@@ -88,7 +93,7 @@ struct AstraSegment: View {
                 .padding(.horizontal, 10).frame(minHeight: 30)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .astraSelection(selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

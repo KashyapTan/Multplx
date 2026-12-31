@@ -93,7 +93,7 @@ struct UsageChart: View {
                                         in: RoundedRectangle(cornerRadius: 4))
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .astraButtonStyle(.plain)
                         .accessibilityLabel(point.label + " UTC")
                         .accessibilityValue(description(point))
                         .accessibilityAddTraits(expanded && point.index == index ? .isSelected : [])

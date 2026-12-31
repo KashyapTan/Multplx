@@ -70,7 +70,7 @@ struct WidgetMenuButton: View {
             .padding(.horizontal, 9).frame(minHeight: 31)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false).focusable()
+        .astraButtonStyle(.plain).astraSelection(false).focusable()
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityHint(Text(verbatim: hint))
         .accessibilityIdentifier(id)

@@ -279,11 +279,15 @@ An accepted follow-up brings a completed agent back to the active graph unless y
 ### Start an individual thread
 
 Choose **+** at the top right of Home or **New Thread** in the **Threads** sidebar.
-The new chat opens in the current session with an empty history and its own draft.
-It uses the session’s project when one is selected, or a private workspace otherwise.
+Both open a blank draft in the current session.
+If you already have a blank draft, you return to it.
+Type a message, add a file or insert a reference before choosing **New Thread** again to keep separate drafts.
+You can return to your saved drafts in **Threads** or choose **Discard draft** beside one to remove it from this Mac.
+An empty draft disappears from the list when you leave it.
+Each draft keeps the project selected when you opened it, or uses a private workspace if none was selected.
 Check the model and reasoning effort in the composer before sending your first message.
-Creating a thread leaves the model idle.
-After you send a message, its opening words become the thread title.
+Drafts stay off the graph and out of **Tasks** until you send a message.
+Sending the first message gives the thread a [short title](#chat-titles).
 Other agents see a label such as **Thread 1** in their directory.
 
 Select the thread on Home or in **Threads** to continue.
@@ -295,6 +299,21 @@ The orchestrator receives no automatic updates from that branch.
 
 After the first message, it can [exchange messages with other agents](#how-agents-message-each-other) in the session.
 Use [@ references](#reference-another-chat) to share a conversation with it.
+
+### Chat titles
+
+Multplx gives each new session or individual thread a two- to six-word title on your Mac when you send the first message.
+You can find the title in **Chat history** for a session, or in **Threads** and on Home for an individual thread.
+The orchestrator keeps its role label. Existing conversations and named tasks keep their names.
+
+For a short text opening, Codex can refine the title once when it answers.
+Multplx requests low effort on the conversation’s model, with no tools or new chat turn.
+It skips this request for drafts, attachments, chat references, recognized secrets and messages over 1,024 bytes.
+Claude Code, Cursor and chats without a usable reply keep the local title. Multplx never retries or switches providers for a title.
+
+Codex uses the conversation context, so even a short title can count toward plan limits or incur API charges.
+When [prompt suggestions](#prompt-suggestions) are on, the first title and suggestion share a single request.
+Turning suggestions off still allows the title request.
 
 ### Find an agent, message or decision
 
@@ -417,16 +436,18 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 ### Prompt suggestions
 
-In **Settings → Chat**, turn on **Prompt suggestions** under **Workspace** (off by default).
+Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
+Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
 After you send a text message from Home or an agent’s chat, Codex or Claude Code may suggest a follow-up in the empty composer.
 Multplx skips skill commands and messages with attachments.
 Claude Code can skip suggestions in new sessions or when its own settings disable them.
 Cursor does not support prompt suggestions in Multplx.
 
-In the composer, press Tab to insert the suggestion as an editable draft without sending it.
+In the composer, press Tab or click the Tab key beside the suggestion to insert an editable draft without sending it.
 Press Escape, start typing or paste text to dismiss it.
 
 Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
+Codex makes at most one low-effort request on the conversation’s model per eligible turn, including any [chat title](#chat-titles). Either provider may return no suggestion.
 Cached input can still incur charges, so savings are not guaranteed.
 The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
 

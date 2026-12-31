@@ -31,7 +31,7 @@ struct TasksWidget: View {
                     Picker("Tasks", selection: $history) {
                         Text("Active · \(active.count)").tag(false)
                         Text("History · \(past.count)").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().help("Show active tasks or task history")
+                    }.pickerStyle(.segmented).astraControlHover().labelsHidden().help("Show active tasks or task history")
                 }
                 let rows = expanded ? (history ? past : active) : active + past
                 if rows.isEmpty {

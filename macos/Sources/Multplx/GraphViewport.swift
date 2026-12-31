@@ -274,7 +274,7 @@ struct GraphViewport: View {
                 .help("Fit hierarchy (⌥⌘0)")
                 .accessibilityLabel("Fit hierarchy")
         }
-        .buttonStyle(.borderless)
+        .astraButtonStyle(.borderless)
         .padding(4)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }

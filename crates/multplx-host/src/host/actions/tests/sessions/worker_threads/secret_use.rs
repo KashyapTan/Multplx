@@ -14,6 +14,7 @@ fn live(host: &mut Host, actor: &Target, calls: &[&str]) -> impl Fn() -> Option<
     let run = Run {
         markdown: Default::default(),
         prompt_suggestions: false,
+        thread_title: false,
         suggestion_cancelled: false,
         started: Instant::now(),
         target: actor.clone(),
