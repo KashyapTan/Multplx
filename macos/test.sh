@@ -18,15 +18,18 @@ arguments=(test "${arguments[@]}" --disable-xctest --enable-swift-testing)
 # AppKit fixtures share the application, main run loop and keyboard focus.
 # Run cases in sequence by default. Each test keeps its own concurrent tasks.
 default_schedule=true
+monitor=${GITHUB_ACTIONS:-false}
 for option in "$@"; do
   case "$option" in
+    --xunit-output) monitor=true ;;
     --parallel|--no-parallel) default_schedule=false ;;
   esac
 done
 if [[ "$default_schedule" == true ]]; then
   arguments+=(--no-parallel)
 fi
-if [[ ${GITHUB_ACTIONS:-} == true && -n ${MX_MAC_TEST_BUNDLE:-} ]]; then
+# Keep AppKit alive until Swift Testing finishes writing all test reports.
+if [[ -n ${MX_MAC_TEST_BUNDLE:-} && $monitor == true ]]; then
   exec python3 -B "$(dirname "$0")/swift_test_monitor.py" swift "${arguments[@]}" "$@"
 fi
 exec swift "${arguments[@]}" "$@"

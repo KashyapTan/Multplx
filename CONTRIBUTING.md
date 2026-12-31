@@ -108,7 +108,7 @@ Open a draft, review the checkout and run the following from its clean root. Rep
 ```
 
 - Use a trusted, isolated Apple Silicon Mac with a graphical session, full Xcode with first launch completed, stable Rust with Clippy and rustfmt, GitHub CLI, Python 3, Ruby, jq, ripgrep and tmux.
-- Quit Multplx first. The UI tests need foreground control. The script tests a fresh clone and uses temporary directories for CLI install checks.
+- Quit Multplx first. The UI tests need foreground control. Approve the macOS prompt for Xcode UI automation if it appears. The script uses isolated checkouts and temporary directories for CLI install checks.
 - Include what changed, which callers depend on it and the relevant regression tests. Test the affected behavior even if no test file changed.
 - Keep the PR in draft if any check fails, is blocked or is incomplete. Record the blocker in the PR. Fix unintended regressions and add coverage for missing cases. Update expectations only for intended behavior changes.
 - Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.

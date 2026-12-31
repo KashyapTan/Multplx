@@ -284,6 +284,20 @@ class SwiftProgressTests(unittest.TestCase):
                 path.write_text(f'<testsuite><testcase classname="A" name="b">{issue}</testcase></testsuite>')
                 self.assertEqual(monitor.result_status(command, 0, name, Path(tmp)), int(bool(problem)))
 
+    def test_local_packaged_xunit_uses_bounded_monitor(self):
+        with TemporaryDirectory() as tmp:
+            for tool in ("swift", "python3"):
+                stub = Path(tmp) / tool
+                stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+                stub.chmod(0o755)
+            env = dict(PATH=tmp + ":/usr/bin:/bin", MX_MAC_TEST_BUNDLE="/fixture.app")
+            script = Path(__file__).with_name("test.sh")
+            monitored = subprocess.check_output([script, "--xunit-output", "report.xml"], env=env, text=True)
+            self.assertIn("swift_test_monitor.py", monitored)
+            self.assertIn("--no-parallel", monitored)
+            ordinary = subprocess.check_output([script, "--filter", "Example"], env=env, text=True)
+            self.assertNotIn("swift_test_monitor.py", ordinary)
+
     def test_monitor_enables_loop_only_for_bounded_unit_run(self):
         command = ["swift", "test", "--disable-xctest", "--enable-swift-testing"]
         key = "MULTPLX_SWIFTPM_TEST_LOOP"
