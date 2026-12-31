@@ -1,0 +1,127 @@
+"""Bind a completed PR check to its exact merge inputs. On any miss run hosted CI."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+REPO = "KashyapTan/Multplx"
+NAMESPACE = "multplx-mac-v1"
+STAGES = ("swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
+          "mac-app", "swift-tests", "ui-workspace-1", "ui-chat", "ui-workspace-2", "swift-coverage")
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def inventory():
+    return hashlib.sha256(git("ls-tree", "-r", "HEAD", "macos/UITests", "macos/Tests",
+                              "macos/check-ui-results.py", "macos/swift_coverage.py").encode()).hexdigest()
+
+
+def receipt(tree, head, tools):
+    return json.dumps(dict(version=1, repository=REPO, head=head, tree=tree, tests=inventory(),
+                           passed=list(STAGES), tools=tools, created=int(time.time())),
+                      sort_keys=True, separators=(",", ":")).encode()
+
+
+def sign(data, key):
+    signature = subprocess.check_output(["ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE], input=data)
+    return "mx-mac-v1 " + " ".join(base64.b64encode(part).decode() for part in (data, signature))
+
+
+def valid_mac(body, keys, tree, head):
+    if not keys.strip():
+        return False
+    rows = [line.split() for line in body.splitlines() if line.startswith("mx-mac-v1 ")]
+    if len(rows) != 1 or len(rows[0]) != 3 or len("".join(rows[0])) > 16384:
+        return False
+    try:
+        raw, signature = (base64.b64decode(s, validate=True) for s in rows[0][1:])
+        with tempfile.TemporaryDirectory() as directory:
+            allowed, sig = Path(directory) / "allowed", Path(directory) / "sig"
+            allowed.write_text(keys.strip() + "\n")
+            sig.write_bytes(signature)
+            subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", "multplx-mac",
+                            "-n", NAMESPACE, "-s", sig], input=raw, capture_output=True, check=True, timeout=10)
+        record = json.loads(raw)
+        expected = json.loads(receipt(tree, head, record["tools"]))
+        return (0 <= expected.pop("created") - record.pop("created") < 86400 and record == expected
+                and all(record["tools"][k] for k in ("swift", "xcode", "macos", "arch")))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        return False
+
+
+def proof(number, tree, base, head, keys):
+    # Short, bounded job name. Key rotation invalidates existing evidence too.
+    fields = [REPO, number, tree, base, head, keys.strip()]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def api(path):
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"], timeout=12))
+
+
+def reusable(event, tree, parents, keys):
+    if (len(parents) != 2 or event.get("forced") or event["before"] != parents[0]
+            or event["after"] != os.environ["GITHUB_SHA"] or git("rev-parse", "HEAD") != event["after"]):
+        return False
+    base, head = parents
+    prs = api(f"commits/{event['after']}/pulls")
+    matches = [p for p in prs if p["merged_at"] and p["merge_commit_sha"] == event["after"]
+               and p["base"]["ref"] == "main" and p["base"]["sha"] == base
+               and p["head"]["sha"] == head and p["head"]["repo"]["full_name"] == REPO]
+    if len(matches) != 1:
+        return False
+    label = "Verified PR " + proof(matches[0]["number"], tree, base, head, keys)
+    runs = api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=10")
+    for run in runs["workflow_runs"]:
+        if (run["head_sha"] != head or run["event"] != "pull_request" or run["path"] != ".github/workflows/ci.yml"
+                or run["head_repository"]["full_name"] != REPO or run["conclusion"] != "success"
+                or run["status"] != "completed" or run["updated_at"] > matches[0]["merged_at"]):
+            continue
+        jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")
+        if any(j["name"] == label and j["conclusion"] == "success" for j in jobs["jobs"]):
+            print(f"Reusing verified PR run {run['id']} for tree {tree}")
+            return True
+    return False
+
+
+def plan():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    keys = os.environ.get("MAC_SIGNERS", "")
+    tree = git("rev-parse", "HEAD^{tree}")
+    parents = git("show", "-s", "--format=%P").split()
+    out = dict(reuse=False, local=False, package=False, label="Verified main")
+    canonical = os.environ["GITHUB_REPOSITORY"] == REPO
+    if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
+        pr = event["pull_request"]
+        head, base = pr["head"]["sha"], pr["base"]["sha"]
+        if parents != [base, head] or git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]:
+            raise ValueError("Unexpected pull request merge checkout")
+        paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
+                                        text=True, errors="replace").split("\0")
+        out["package"] = any(path.startswith(("packaging/", ".github/", "ci/", "macos/Packaging/",
+                                               "macos/build", "install", "Cargo.", "rust-toolchain",
+                                               "crates/multplx-cli/src/launcher")) for path in paths)
+        if canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main":
+            out["local"] = valid_mac(pr.get("body") or "", keys, tree, head)
+        out["label"] = "Verified PR " + proof(event["number"], tree, base, head, keys)
+    elif canonical:
+        try:
+            out["reuse"] = reusable(event, tree, parents, keys)
+        except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+            print("No verifiable PR result. Running all checks.")
+    out["hosts"] = ["ubuntu-latest"] if out["local"] else ["ubuntu-latest", "macos-latest"]
+    print(out)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        for key, value in out.items():
+            print(f"{key}={value if isinstance(value, str) else json.dumps(value)}", file=output)
+
+
+if __name__ == "__main__":
+    plan()

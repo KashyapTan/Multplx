@@ -1657,7 +1657,11 @@ class WorkspaceUITestCase: XCTestCase {
     func draft(_ text: String, in app: XCUIApplication, worker: Bool = false) {
         let editor = element(worker ? "worker-composer" : "chat-composer", app)
         XCTAssertTrue(editor.existsOrWait(timeout: 8))
-        XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before editing")
+        guard editor.isHittable || editor.wait(for: \.isHittable, toEqual: true, timeout: 8),
+              ownsForeground(app) else {
+            XCTFail("The composer did not become interactive in the foreground")
+            return
+        }
         editor.click()
         XCTAssertTrue(ownsForeground(app), "The test app lost foreground access before typing")
         editor.typeKey("a", modifierFlags: .command)

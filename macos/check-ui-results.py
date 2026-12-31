@@ -39,14 +39,18 @@ def inventory(folder):
 
 
 def shards(suites):
-    # Run 51882256537: moving the first 38 of 54 cases onto the first
-    # desktop gave a 1,589s / 461s split, offsetting ~19m in the PR queue.
-    # Push builds have no parallel bottle job and can admit the other
-    # desktop earlier (first 32: 1,316s / 734s). Share new cases evenly.
-    lead = 10 if os.environ.get("GITHUB_EVENT_NAME") == "push" else 22
-    ordered = sorted(suites["workspace"])
-    split = min(len(ordered) - 1, (len(ordered) + lead) // 2)
-    parts = {"workspace-1": ordered[:split], "workspace-2": ordered[split:], "chat": suites["chat"]}
+    # Rounded XCTest seconds from run 52787808806. Use the median for new cases.
+    # The second desktop starts later while the first wave occupies Mac slots.
+    seconds = json.loads(Path(__file__).with_name("ui-seconds.json").read_text())
+    typical = sorted(seconds.values())[len(seconds) // 2]
+    costs = {name: seconds.get(name, typical) for name in suites["workspace"]}
+    parts = {"workspace-1": [], "workspace-2": [], "chat": suites["chat"]}
+    delay = 0 if not os.environ.get("GITHUB_ACTIONS") else min(600, sum(costs.values()) // 4)
+    loads = {"workspace-1": 0, "workspace-2": delay}
+    for name in sorted(costs, key=lambda item: (-costs[item], item)):
+        target = min(loads, key=loads.get)
+        parts[target].append(name)
+        loads[target] += costs[name]
     if not all(parts.values()) or Counter(name for part in parts.values() for name in part) != Counter(
             suites["workspace"] + suites["chat"]):
         raise ValueError("Expected a complete partition with no empty XCTest shards")

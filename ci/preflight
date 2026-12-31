@@ -113,7 +113,7 @@ PYTHON""")
     if not full and touched("ci/", ".github/workflows/"):
         add("naming", "bash tests/mx-naming.test.sh", ("invariants",))
     if full or touched("ci/", ".github/", "packaging/", "macos/build.sh"):
-        add("preflight-tests", "python3 -B ci/test_preflight.py\nbash ci/test-mac-build")
+        add("preflight-tests", "python3 -B ci/test_preflight.py\npython3 -B ci/test_verification.py\nbash ci/test-mac-build")
     if full or touched("macos/", "ci/", ".github/"):
         add("ui-guards", "python3 -B macos/test_ui_harness.py")
         add("coverage-guards", "python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'")
@@ -329,7 +329,10 @@ def main():
     parser.add_argument("--stage", help="run only this stage and prerequisites (names from --plan)")
     parser.add_argument("--scratch-install", action="store_true", help="full only: test CLI installation in scratch")
     parser.add_argument("--disposable-mac", action="store_true", help="full only: allow ad hoc builds, signed bundle tests and foreground XCUITest")
+    parser.add_argument("--native-only", action="store_true", help="run the complete disposable Mac evidence suite")
     args = parser.parse_args()
+    if args.native_only and (args.stage or not args.disposable_mac or args.mode != "full"):
+        parser.error("Native evidence requires full --disposable-mac without --stage")
     if not args.mode:
         args.mode, args.plan = "fast", True
     if args.mode != "full" and (args.disposable_mac or args.scratch_install):
@@ -358,6 +361,11 @@ def main():
         if getattr(args, flag):
             replay.append("--" + flag.replace("_", "-"))
     plan = select(stages(args, names, system, workflow()), args.stage)
+    if args.native_only:
+        sys.dont_write_bytecode = True
+        from verification import STAGES
+        wanted = set().union(*(select(plan, name) for name in STAGES))
+        plan = {name: task for name, task in plan.items() if name in wanted}
     if args.plan:
         print("Plan only. Requires Git, Ruby with Psych, Bash and Python 3.9+. Full requires a clean checkout.")
         print("Logs, report.json and generated artifacts: $RUNNER_TEMP (/tmp/mx-preflight.<unique>)")

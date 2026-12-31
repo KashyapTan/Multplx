@@ -93,6 +93,7 @@ build_bottle() {
   render "$tag" "$checksum" "$cellar"
   cp "$dir/$localname" "$scratch/http/$filename"
   if [[ "$source" == "$archive" ]]; then
+    candidate_tag=$tag
     cp "$dir/$localname" "$RUNNER_TEMP/bottle/$filename"
     printf 'digest=%s\ntag=%s\nchecksum=%s\ncellar=%s\n' "$digest" "$tag" "$checksum" "$cellar" >> "$GITHUB_OUTPUT"
   fi
@@ -100,8 +101,15 @@ build_bottle() {
   echo "$filename" > "$dir/filename"
 }
 
-build_bottle "$old" "$scratch/previous"
 build_bottle "$archive" "$scratch/candidate"
+if [[ $GITHUB_EVENT_NAME == push && -n $prior ]]; then
+  python3 -I packaging/homebrew/prior-bottle.py "$scratch" "$root" "$candidate_tag"
+fi
+synthetic=false
+if [[ ! -f "$scratch/previous/filename" ]]; then
+  synthetic=true
+  build_bottle "$old" "$scratch/previous"
+fi
 
 # Use the public launcher source on main and the exact checkout over loopback on PRs.
 packaging/homebrew/cask.sh > "$scratch/candidate/cask.rb"
@@ -206,7 +214,9 @@ unlink "$launcher"
 brew install --appdir="$apps" "$full" "$companion"
 verify_launcher 1
 verify_discovery
-test -f "$marker"
+if [[ $synthetic == true ]]; then test -f "$marker"; fi
+receipt="$scratch/upgrade/config/multplx/package-SHA256SUMS"
+cmp "$(brew --prefix multplx)/libexec/Multplx.app/Contents/Resources/SHA256SUMS" "$receipt"
 echo retained > "$saved"
 # First advance only the formula, as the in-app updater does.
 mkdir "$scratch/transition"
@@ -223,6 +233,7 @@ verify_pour "$scratch/candidate"
 workspace mx spawn --help > /dev/null
 workspace multplx paths
 test ! -e "$marker"
+cmp "$(brew --prefix multplx)/libexec/Multplx.app/Contents/Resources/SHA256SUMS" "$receipt"
 grep -Fx retained "$saved"
 
 # Refuse a swapped target. Cleanup must use the installed receipt rather than

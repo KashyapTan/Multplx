@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Run every substituted check on a trusted, disposable Mac. Never accept an existing report."""
+import argparse
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+from verification import STAGES, git, receipt, sign
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--signing-key", type=Path, required=True)
+    parser.add_argument("--disposable-mac", action="store_true", required=True)
+    args = parser.parse_args()
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        parser.error("Use an isolated Apple Silicon Mac with a GUI session")
+    key = args.signing_key.resolve(strict=True)
+    if key.is_relative_to(Path.cwd()):
+        parser.error("Keep the verification key outside the repository")
+    if git("status", "--porcelain"):
+        parser.error("Commit changes before collecting evidence")
+    head = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    tools = dict(macos=platform.mac_ver()[0], arch=platform.machine(),
+                 swift=subprocess.check_output(["swift", "--version"], text=True).splitlines()[0],
+                 xcode=subprocess.check_output(["xcodebuild", "-version"], text=True).strip())
+    with tempfile.TemporaryDirectory(prefix="mx-verify.", dir="/tmp") as folder:
+        clone = Path(folder) / "source"
+        subprocess.run(["git", "clone", "-qn", "--no-hardlinks", ".", clone], check=True)
+        subprocess.run(["git", "-C", clone, "checkout", "-q", "--detach", head], check=True)
+        subprocess.run(["./ci/preflight", "full", "--disposable-mac", "--native-only"], cwd=clone, check=True)
+    if git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
+        parser.error("Source changed while testing")
+    print(f"Apple Silicon macOS {tools['macos']} · {tools['swift']} · {len(STAGES)} native gates passed")
+    print(f"Verified tree `{tree}` including all UI suites, Swift coverage and host E2E.")
+    print("\n```text")
+    print(sign(receipt(tree, head, tools), str(key)))
+    print("```")
+
+
+if __name__ == "__main__":
+    main()

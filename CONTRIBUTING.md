@@ -88,6 +88,24 @@ Use `./ci/preflight full --scratch-install` to include CLI archive verification 
 Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
 No mode publishes, installs a Git hook or opts into live accounts.
 
+### Optional native verification on a trusted Mac
+
+On a dedicated disposable Apple Silicon Mac with full Xcode, a graphical login and no open Multplx app, review the code and run `./ci/mac-evidence --disposable-mac --signing-key /path/to/dedicated/key` from a clean branch based on current main.
+Keep the private key outside the checkout and use a separate signing identity with user confirmation.
+Never run untrusted contributions on that machine.
+The command runs the native gates in a fresh clone and prints a signed block for the PR body.
+An administrator can enable this by setting the repository Actions variable `MULTPLX_MAC_SIGNERS` to OpenSSH allowed-signers lines such as `multplx-mac ssh-ed25519 PUBLIC_KEY`.
+Only add public keys from trusted reviewers.
+Remove a line to revoke that machine.
+The signature identifies the reviewer who vouches for the run, without proving hardware isolation.
+The PR planner checks the signature, age (under 24 hours), source tree, head, inventory, toolchain record and complete stage list.
+Absent, invalid or stale evidence and forks use hosted Mac runners.
+Both paths retain Linux checks, Rust platform tests and package verification.
+A changed PR body takes effect at the next PR event.
+The required UI methods are balanced using recent measured XCTest seconds in `macos/ui-seconds.json`.
+Refresh those estimates from successful native run logs when durations shift.
+New methods get the median duration and the harness checks exact membership.
+
 ### Individual checks
 
 Check and test the toolbelt before pushing:
@@ -194,7 +212,9 @@ Verify the downloaded, quarantined app from Finder, offline startup, installed-s
 
 The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the full app and command-line tools together.
 CI uses the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
-On a disposable Apple silicon Mac it builds two source generations, runs `brew bottle` and tests fresh installs and an upgrade over loopback HTTP.
+On disposable Apple silicon CI, build the candidate from source and test fresh installs and upgrades over loopback HTTP.
+Push builds can reuse the published parent bottle for the matching platform after verifying its tap checksum.
+Packaging PRs and unavailable parent bottles exercise a synthetic source-built predecessor with an obsolete runtime file.
 It checks Homebrew’s download requests and installation receipts, the app signature and launch, both commands and preservation of user data.
 It also builds the companion cask from checksummed launcher source and checks collisions, upgrades, removal and Launch Services registration.
 The formula sandbox cannot write to the user’s Applications folder.
@@ -208,14 +228,14 @@ Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the t
 Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
 Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
 
-[CI](.github/workflows/ci.yml) keeps all installable files on test runners until every required check succeeds.
-Pull requests test Homebrew in parallel and upload only test diagnostics.
-On main the `homebrew` job runs last among tests, then uploads the verified bottle.
-Add new test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
-The check rejects missing, cancelled, skipped and failed lanes.
-On both platforms, the release test jobs compare the CLI selected by `--workspace --bin mx` with the verified full workspace package byte for byte.
-The Homebrew source build compiles the standalone host separately and selects the CLI without linking a second host.
-After the bottle tests, fresh macOS and Linux jobs rebuild the CLI archives at the same commit, verify the extracted binaries and smoke-test installation before uploading.
+[CI](.github/workflows/ci.yml) runs full Homebrew installation for packaging-sensitive PRs and every main release.
+For an ordinary two-parent main merge, the planner checks the merged PR identity and a successful CI run whose final job binds the exact tree, both parents, PR number and trusted signer configuration.
+Direct pushes, changed trees, unavailable proof and forks run hosted regression checks.
+The verification gate checks every job against the selected plan, including exactly which jobs can be skipped.
+Add test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
+After verification, the exact main commit builds the Homebrew candidate and verified CLI archives in parallel.
+Only verified packages are uploaded as workflow artifacts.
+Both package jobs must succeed before public release.
 Only `release-homebrew` receives repository contents write permission.
 It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.
 The tag is `brew-<full commit ID>`.

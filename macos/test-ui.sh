@@ -116,13 +116,25 @@ for key in "${!MX_@}"; do unset "$key"; done
 echo "Native UI results: $result"
 review=0
 if [[ ${MULTPLX_UI_REVIEW:-} == 1 && -z ${CI:-} ]]; then review=1; fi
-status=0
-xcodebuild test -jobs 2 ${selector[@]+"${selector[@]}"} \
+run_suite() {
+  xcodebuild test -jobs 2 ${selector[@]+"${selector[@]}"} \
   -project "$directory/MultplxUITests.xcodeproj" -scheme MultplxUITests \
   -destination "platform=macOS,arch=$(uname -m)" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
   -derivedDataPath "$scratch/DerivedData" -resultBundlePath "$result" \
   "MULTPLX_APP_PATH=$app" "MULTPLX_FIXTURE_PATH=$fixture" "MULTPLX_FIXTURE_PORT=$fixture_port" \
-  "MULTPLX_FIXTURE_TOKEN=$fixture_token" "MULTPLX_UI_REVIEW=$review" || status=$?
+  "MULTPLX_FIXTURE_TOKEN=$fixture_token" "MULTPLX_UI_REVIEW=$review" 2>&1 | tee "$scratch/xctest.log"
+}
+status=0
+run_suite || status=$?
+# Retry the runner connection once, never an assertion or a started suite.
+if (( status != 0 )) && ! grep -Eq 'Test (Case|Suite) |Testing started|error: .*swift:' "$scratch/xctest.log" &&
+   grep -Eq 'Lost connection to testmanagerd|Failed to establish communication with the test runner' "$scratch/xctest.log"; then
+  echo "XCTest transport failed before startup. Retrying once."
+  if [[ -e "$result" ]]; then mv "$result" "$scratch/startup.xcresult"; fi
+  mv "$scratch/xctest.log" "$scratch/startup.log"
+  status=0
+  run_suite || status=$?
+fi
 touch "$fixture/finish"
 wait "$fixture_pid" || status=1
 unset fixture_pid
