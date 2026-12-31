@@ -440,10 +440,11 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
 Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
-After the orchestrator finishes a turn, Home and Chat share one follow-up suggestion from Codex or Claude Code.
-Multplx skips skill commands and messages with attachments.
+After the orchestrator finishes a turn, Home and Chat share one follow-up suggestion.
+If the provider supplies no suggestion, Multplx generates one locally from the completed answer.
+Provider requests skip skill commands and messages with attachments.
 Claude Code can skip suggestions in new sessions or when its own settings disable them.
-Cursor does not provide orchestrator suggestions.
+Cursor uses local suggestions.
 Opening an individual or delegated chat with a completed reply from the last 48 hours generates a follow-up on this Mac.
 Multplx uses the on-device language model when available and simple follow-up questions otherwise.
 It keeps the result in memory for that turn and requests a new one when the next reply finishes while the chat is open.
@@ -826,6 +827,8 @@ Decline if you cannot verify what the action will do.
 Multplx rejects requests marked as destructive or potentially writing data in this mode.
 See [Approving server access](#approving-server-access) for review options and permission limits.
 
+With **Full access**, Multplx requests Cursor trust automatically for its own verified scratch folder on first use.
+Cursor can retain this trust across accounts and after disconnecting. Project folders still require review.
 If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open the Cursor Agent account details in **Models & accounts** and look for **Workspace trust**.
 Select the conversation, choose **Review folder…** and check the exact assigned worktree or Multplx working directory.
 Choose **Trust this folder** only if you trust its contents.

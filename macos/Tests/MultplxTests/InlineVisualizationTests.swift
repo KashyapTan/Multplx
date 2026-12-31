@@ -69,6 +69,41 @@ import WebKit
         try await view.wait(for: "source on preview failure") { view.displayedText(source) != nil }
     }
 
+    @Test(arguments: ["html", "svg"])
+    func returningPreviewsWarmBeforeReentry(language: String) async throws {
+        let source = language == "svg" ? "<svg viewBox='0 0 460 260'><text y='24'>Report</text></svg>"
+            : "<div style='height:260px'>Report</div>"
+        let view = HostedView(ScrollView {
+            VStack(spacing: 0) {
+                InlineVisualization(language: language, source: source)
+                Color.clear.frame(height: 2000)
+            }
+        }, width: 460, height: 400)
+        defer { view.close() }
+        func loaded() -> WKWebView? {
+            view.views(WKWebView.self).first { !$0.isLoading && $0.estimatedProgress == 1 }
+        }
+        try await view.wait(for: "visible preview") { loaded() != nil }
+        let original = try #require(loaded())
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        func move(_ y: CGFloat) {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            view.host.layoutSubtreeIfNeeded()
+        }
+        move(570)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(loaded() === original)
+        move(1600)
+        try await view.wait(for: "release distant preview") { view.views(WKWebView.self).isEmpty }
+        move(570)
+        try await view.wait(for: "preload before re-entry") { loaded() != nil }
+        let returning = try #require(loaded())
+        move(0)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(loaded() === returning)
+    }
+
     @Test func onlyVisibleVisualsMountAndOverflowIsInteractive() async throws {
         let view = HostedView(ScrollView {
             // Eager rows exercise the measured transcript tail.

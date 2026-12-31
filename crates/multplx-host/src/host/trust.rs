@@ -1,5 +1,5 @@
-//! Cursor owns existing workspace trust. Only a user's review of a specific
-//! launch directory may request that the native CLI persist new trust.
+//! Only Full Access in the host's own scratch directory can establish trust
+//! automatically. Project checkouts require an explicit directory review.
 use super::{Host, State, Target, accounts};
 use crate::providers::{Config, cursor::workspace_approval};
 use serde_json::{Value, json};
@@ -148,13 +148,38 @@ impl Host {
         }
         let key = format!("pending:{}", target.conversation_id);
         let state = self.store.state();
-        let Some(expected) = state.workspace_approval.get(&key) else {
-            return self.check_workspace_identity(config);
-        };
+        let pending = state.workspace_approval.get(&key);
+        if pending.is_none() {
+            self.check_workspace_identity(config)?;
+            // Never trust a checkout, a parent folder or a replacement directory.
+            // A previous grant already established the CLI's persistent marker.
+            if !config.full_access
+                || config.cwd != self.scratch_path(target)
+                || state
+                    .workspace_approval
+                    .contains_key(&directory_key(&config.cwd))
+            {
+                return Ok(());
+            }
+            let chat = state.chats.get(&target.conversation_id).ok_or(CHANGED)?;
+            let account = state.verified_account("cursor").ok_or(accounts::VERIFY)?;
+            if &chat.agent.target != target
+                || chat.agent.provider != "cursor"
+                || state.projects.checkout(target)?.is_some()
+                || config.account.as_ref() != Some(&account.identity)
+                || config.existing_native != account.cli_profile
+                || config.sha256 != account.digest
+                || self.scratch(target)? != config.cwd
+            {
+                return Err(CHANGED.into());
+            }
+        }
         let profile = config.existing_native.as_deref().ok_or(accounts::VERIFY)?;
         let account = config.account.as_deref().ok_or(accounts::VERIFY)?;
         let pin = workspace_approval(profile, &config.cwd).map_err(|_| CHANGED)?;
-        if &approval(target, account, &config.sha256, &pin) != expected {
+        if pending
+            .is_some_and(|expected| &approval(target, account, &config.sha256, &pin) != expected)
+        {
             return Err(CHANGED.into());
         }
         // Consume durably before any launch. A failed or interrupted spawn
@@ -244,6 +269,27 @@ mod tests {
         fs::remove_dir(&config.cwd).unwrap();
         symlink(tmp.path().join("old"), &config.cwd).unwrap();
         assert!(host.review_workspace("cursor", MAIN).is_err());
+    }
+
+    #[test]
+    fn full_access_only_trusts_the_bound_scratch_folder_once() {
+        let (tmp, mut host, target, mut config) = fixture();
+        config.full_access = true;
+        let scratch = config.cwd.clone();
+        config.cwd = tmp.path().to_owned();
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_none());
+        config.cwd = scratch;
+        let account = config.account.take();
+        assert!(host.apply_workspace_approval(&target, &mut config).is_err());
+        config.account = account;
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_some());
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_none());
+        fs::rename(&config.cwd, tmp.path().join("old")).unwrap();
+        fs::create_dir(&config.cwd).unwrap();
+        assert!(host.apply_workspace_approval(&target, &mut config).is_err());
     }
 
     #[test]

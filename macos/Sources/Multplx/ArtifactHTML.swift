@@ -17,6 +17,7 @@ struct ArtifactHTML: NSViewRepresentable {
     }
     var fit: Fit?
     var onHeight: ((CGFloat) -> Void)?
+    var onPaint: ((NSImage?) -> Void)? = nil
     let onFailure: () -> Void
 
     private static let scheme = "mx-artifact"
@@ -41,6 +42,7 @@ struct ArtifactHTML: NSViewRepresentable {
         coordinator.onFailure = onFailure
         (view as? Preview)?.ask = ask
         coordinator.onHeight = onHeight
+        coordinator.onPaint = onPaint
         let resized = fit != coordinator.fit
         coordinator.fit = fit
         guard source != coordinator.source else {
@@ -56,6 +58,7 @@ struct ArtifactHTML: NSViewRepresentable {
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         (view as? Preview)?.ask = nil
         coordinator.onHeight = nil
+        coordinator.onPaint = nil
         coordinator.navigation = nil
         coordinator.address = nil
         coordinator.source = nil
@@ -118,6 +121,7 @@ struct ArtifactHTML: NSViewRepresentable {
         var navigation: WKNavigation?
         var fit: Fit?
         var onHeight: ((CGFloat) -> Void)?
+        var onPaint: ((NSImage?) -> Void)?
 
         // Only the native client reads dimensions, in an isolated world.
         // Page scripts stay disabled. Do not interpolate any document text.
@@ -190,11 +194,14 @@ struct ArtifactHTML: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === self.navigation else { return }
             measure(webView)
-            guard source?.localizedCaseInsensitiveContains("<script") == true else { return }
+            let checkBlank = source?.localizedCaseInsensitiveContains("<script") == true
+            guard checkBlank || onPaint != nil else { return }
             let configuration = WKSnapshotConfiguration()
-            configuration.snapshotWidth = 160
+            configuration.snapshotWidth = onPaint == nil ? 160 : NSNumber(value: max(1, min(800, webView.bounds.width)))
             webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-                guard let self, navigation === self.navigation, let image,
+                guard let self, navigation === self.navigation else { return }
+                self.onPaint?(image)
+                guard checkBlank, let image,
                       let bitmap = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
                       Self.isBlank(bitmap) else { return }
                 self.onFailure()

@@ -62,8 +62,8 @@ pub(crate) fn use_cli_profile(config: &mut Config, profile: &Path) -> Result<Str
     config.cursor_home = Some(profile.to_path_buf());
     Ok(pin)
 }
-/// Only a user decision on the host's exact verified directory can request
-/// the CLI's persistent trust marker. The CLI owns pre-existing trust.
+/// Pin both reviewed and Full Access scratch grants to the exact verified
+/// directory. The CLI owns pre-existing trust.
 pub(crate) fn workspace_approval(profile: &str, cwd: &Path) -> Result<String, Error> {
     use std::os::unix::fs::MetadataExt;
     if profile.len() != 64

@@ -88,7 +88,8 @@ struct ChatQueueComposer: View {
         let main = agent?.target.taskID == "main" || agent == nil
         let side = agent?.role == "side_chat"
         let key = agent.flatMap { agent -> ThreadSuggestions.Key? in
-            guard !compact, !editing, canSend, controller.hasLiveSnapshot, let snapshot = controller.snapshot else { return nil }
+            guard main || !compact, !editing, canSend, controller.hasLiveSnapshot,
+                  let snapshot = controller.snapshot else { return nil }
             return ThreadSuggestions.Key(agent, snapshot: snapshot)
         }
         let cancel: (() -> Void)? = held.map { item in

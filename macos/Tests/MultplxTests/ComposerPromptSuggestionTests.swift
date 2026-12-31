@@ -37,11 +37,49 @@ struct ComposerPromptSuggestionTests {
             agent.promptSuggestion = nil
             agent.messages = [.init(id: "done", role: "assistant", text: "Done", status: "completed", timestampMs: 27200000)]
             let key = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now)
-            #expect((key != nil) == (role != "orchestrator"))
-            #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now.addingTimeInterval(1)) == nil)
+            #expect(key != nil)
+            let older = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now.addingTimeInterval(1))
+            #expect((older != nil) == (role == "orchestrator"))
             agent.messages.append(.init(id: "next", role: "user", text: "Again", status: "sent"))
             #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now) == nil)
         }
+    }
+
+    @Test func completedMainReplyWithoutProviderHintIsSharedByBothComposers() async throws {
+        var agent = recipient("orchestrator")
+        agent.promptSuggestion = nil
+        agent.messages = [.init(id: "reply", role: "assistant", text: "Review finished", status: "completed", timestampMs: 1)]
+        let snapshot = projection(agent)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        var predictions = 0
+        let controller = ChatController(threadSuggestions: ThreadSuggestions { _ in
+            predictions += 1
+            return "What should we review?"
+        })
+        controller.bind(host: host)
+        await host.refresh()
+        let view = HostedView(VStack {
+            PromptHome(controller: controller)
+            NativeChatConversation(controller: controller, agent: agent, writable: true, inChatModal: true)
+        }.environment(host), width: 740, height: 620)
+        defer { view.close() }
+        try await view.wait(for: "shared local follow-up") {
+            let fields = view.views(NSTextView.self).filter(\.isEditable)
+            guard fields.count == 2, let hint = controller.threadSuggestions.values.values.first else { return false }
+            return fields.allSatisfy { $0.accessibilityHelp()?.contains(hint.text) == true }
+        }
+        #expect(predictions == 1)
+        #expect(controller.threadSuggestions.values.count == 1)
+        let old = try #require(ThreadSuggestions.Key(agent, snapshot: snapshot))
+        agent.messages.append(.init(id: "next", role: "assistant", text: "Tests passed", status: "completed", timestampMs: 2))
+        let next = try #require(ThreadSuggestions.Key(agent, snapshot: projection(agent)))
+        #expect(next != old)
+        agent.promptSuggestion = suggestion
+        #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent)) == nil)
+        #expect(await peer.writes.isEmpty)
     }
 
     @Test func optionalWireValueRequiresOptInAndTheExactConversation() throws {

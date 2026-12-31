@@ -133,6 +133,17 @@ private struct VisualizationDocument: Sendable {
     }()
 }
 
+// A small bitmap bridges fast jumps while WebKit reloads. Keys belong to
+// a single card lifetime (including its content and palette via .id(input)).
+@MainActor private enum PreviewFrames {
+    static let values: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 8
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+}
+
 private struct VisualizationCard: View {
     let input: VisualizationInput
     let pasteboard: NSPasteboard
@@ -143,6 +154,8 @@ private struct VisualizationCard: View {
     @Environment(\.askInSideChat) private var ask
     @Environment(Workspace.self) private var workspace: Workspace?
     @State private var expandedPage: (id: UUID, source: PreviewSelectionOrigin.Source)?
+    @State private var frameID = NSUUID()
+    @State private var painted = false
     @State private var visible = false
     @State private var showSource = false
     @State private var failed = false
@@ -175,7 +188,20 @@ private struct VisualizationCard: View {
                                     guard height.isFinite, height > 0, width > 0 else { return }
                                     PreviewHeights.values.setObject(NSNumber(value: Double(height)), forKey: measurementKey)
                                     if measured != height { measured = height }
+                                }, onPaint: { image in
+                                    if let image, let rep = image.representations.first {
+                                        PreviewFrames.values.setObject(image, forKey: frameID,
+                                            cost: rep.pixelsWide * rep.pixelsHigh * 4)
+                                    }
+                                    painted = true
                                 }) { failed = true }
+                                .overlay {
+                                    if !painted, let image = PreviewFrames.values.object(forKey: frameID) {
+                                        Image(nsImage: image).resizable()
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                                .onDisappear { painted = false }
                         }
                     }
                 }
@@ -208,10 +234,12 @@ private struct VisualizationCard: View {
             guard let viewport = proxy.bounds(of: .scrollView) else { return 2 }
             let frame = CGRect(origin: .zero, size: proxy.size)
             if viewport.intersects(frame) { return 2 }
-            return viewport.insetBy(dx: 0, dy: -240).intersects(frame) ? 1 : 0
+            let margin = min(1200, max(320, viewport.height * 1.5))
+            return viewport.insetBy(dx: 0, dy: -margin).intersects(frame) ? 1 : 0
         } action: { proximity in
-            // Keep nearby previews warm when the scroll direction reverses.
-            if proximity != 1 { visible = proximity == 2 }
+            // On first visit load only visible cards. On the return trip start
+            // WebKit before re-entry, and release it again beyond the margin.
+            visible = proximity == 2 || (proximity == 1 && (visible || document != nil))
         }
         .task(id: rendering) {
             guard rendering, document == nil, !failed else { return }

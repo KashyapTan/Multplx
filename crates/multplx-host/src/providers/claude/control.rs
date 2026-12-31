@@ -65,6 +65,9 @@ fn routine_check(r: &Value, verified_server: bool) -> bool {
             | "decision_reason_type"
             | "decision_reason_rule_source"
             | "server_policy_ask_only" => host_rule,
+            // 2.1.358 adds this explanation to the same flagSettings rule.
+            // Never infer a grant from this field without the verified rule above.
+            "ask_only_false_cause" => host_rule && value == "other",
             _ if host_rule => false,
             "permission_suggestions" => value.is_null() || value == &json!([]),
             "blocked_path" | "decision_reason" | "agent_id" => value.is_null(),

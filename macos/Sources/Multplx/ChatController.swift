@@ -86,7 +86,11 @@ struct ChatActionScope: Hashable {
         replies[key] = text.isEmpty ? nil : text
     }
     let drafts = ChatDraftShelf()
-    let threadSuggestions = ThreadSuggestions()
+    let threadSuggestions: ThreadSuggestions
+
+    init(threadSuggestions: ThreadSuggestions = ThreadSuggestions()) {
+        self.threadSuggestions = threadSuggestions
+    }
     let inboxDecisions = InboxDecisionState()
     let modelDecisions = ModelDecisionState()
 

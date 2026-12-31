@@ -106,8 +106,8 @@ struct ComposerPromptHint: View {
     }
 }
 
-/// A subagent's provider process can be gone by the time its conversation
-/// opens. Predict locally without resuming it, replaying a turn or using tools.
+/// Share one local fallback per completed answer when the provider returns
+/// no hint. Neither opening a thread nor changing surfaces resumes a run.
 @MainActor @Observable final class ThreadSuggestions {
     struct Key: Hashable {
         let target: NativeTarget
@@ -116,12 +116,12 @@ struct ComposerPromptHint: View {
         let timestamp: UInt64
 
         init?(_ agent: NativeAgent, snapshot: NativeHostSnapshot, now: Date = Date()) {
-            guard agent.target.taskID != "main", agent.role != "side_chat",
+            guard agent.role != "side_chat",
                   agent.promptSuggestion == nil, ComposerPromptSuggestion.eligible(agent),
                   let answer = agent.messages.last(where: { $0.role == "assistant" || $0.role == "user" }),
                   answer.role == "assistant", answer.status == "completed", !answer.text.isEmpty,
                   let stamp = answer.timestampMs ?? agent.completedAtMs,
-                  (0...172800).contains(now.timeIntervalSince1970 - Double(stamp) / 1000),
+                  agent.target.taskID == "main" || (0...172800).contains(now.timeIntervalSince1970 - Double(stamp) / 1000),
                   let provider = snapshot.providers.first(where: { $0.id == agent.provider }),
                   ComposerPromptSuggestion(agent: agent, snapshot: snapshot,
                       local: .init(id: answer.id, text: "…")) != nil else { return nil }
@@ -136,6 +136,12 @@ struct ComposerPromptHint: View {
         }
     }
 
+    private let predictor: @MainActor (String) async -> String
+
+    init(predictor: @escaping @MainActor (String) async -> String = ThreadSuggestions.predict) {
+        self.predictor = predictor
+    }
+
     private(set) var values: [Key: NativePromptSuggestion] = [:]
     @ObservationIgnored private var pending: [Key: Task<String, Never>] = [:]
 
@@ -147,7 +153,7 @@ struct ComposerPromptHint: View {
 
     func load(_ key: Key, answer: String) async {
         guard values[key] == nil, pending[key] == nil else { return }
-        let task = Task { await Self.predict(String(answer.suffix(3000))) }
+        let task = Task { [predictor] in await predictor(String(answer.suffix(3000))) }
         pending[key] = task
         let result = await task.value
         guard !task.isCancelled else { return }
@@ -158,7 +164,7 @@ struct ComposerPromptHint: View {
         values[key] = NativePromptSuggestion(id: key.answer, text: result)
     }
 
-    private static func predict(_ answer: String) async -> String {
+    static func predict(_ answer: String) async -> String {
         #if canImport(FoundationModels) && !MULTPLX_UI_TESTS
         if #available(macOS 26.0, *), SystemLanguageModel.default.isAvailable {
             let model = LanguageModelSession(instructions: """
