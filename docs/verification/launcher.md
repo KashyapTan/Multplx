@@ -24,7 +24,10 @@ cargo test --locked -p multplx-cli --test codex_managed_runtime
 
 The instrumented Rust test uses an isolated Unix app-server fixture to cover startup failures, cold starts and resumes that exceed the ordinary control-call timeout, paginated loaded-thread verification, the frontend lease, exact socket queue delivery and cancellation, and denial of idle stop while a wake receipt remains outstanding. Each cold launch has one bounded response window while Codex opens the live thread. Unrelated notifications, late replies, and provider requests do not satisfy a control call.
 The real CLI probe uses a simulated model, a disposable Codex home, and a local provider with no login requirement.
-The source upgrade variant starts a thread in a temporary Git checkout, moves the operating contract, resumes the same thread, and starts a fresh one. It checks the instructions received by the simulated model at every step.
+The source upgrade variant moves the contract, skills and Codex settings in a temporary checkout.
+It resumes the original thread after the move, changes a hook and confirms that no model request leaves while native review is pending.
+After approval in the disposable profile it resumes the same thread again and starts a fresh one.
+At each step it checks that the simulated model receives the operating contract and excludes contributor guidance.
 The former Swift launcher probe covered a retired frontend.
 See the [private-host verification record](runtime-backends.md#native-mac-app) for Mac app coverage.
 

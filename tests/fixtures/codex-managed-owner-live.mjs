@@ -7,10 +7,12 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 
-const [source, codex, mx = source + '/target/release/mx'] = process.argv.slice(2);
-const sourceUpgrade = process.argv[5] === '--source-upgrade';
+const args = process.argv.slice(2);
+const sourceUpgrade = args.at(-1) === '--source-upgrade';
+if (sourceUpgrade) args.pop();
+const [source, codex, mx = source + '/target/release/mx'] = args;
 assert(
-  [source, codex, mx].every((path) => path?.startsWith('/')),
+  args.length <= 3 && [source, codex, mx].every((path) => path?.startsWith('/')),
   'Use absolute executable and repository paths.',
 );
 const lab = fs.realpathSync(fs.mkdtempSync('/tmp/mx-codex-owner-live.'));
@@ -37,9 +39,14 @@ for (const path of [
 for (const name of ['bin', 'share'])
   fs.cpSync(source + '/' + name, pkg + '/' + name, { recursive: true });
 const runtimeAssets = ['.agents', 'AGENTS.md'];
-if (sourceUpgrade) runtimeAssets.push('.codex');
 for (const name of runtimeAssets)
   fs.cpSync(source + '/cli/Runtime/' + name, pkg + '/' + name, { recursive: true });
+if (sourceUpgrade) {
+  fs.mkdirSync(pkg + '/.codex');
+  for (const file of ['config.toml', 'hooks.json'])
+    fs.copyFileSync(source + '/cli/Runtime/.codex/' + file, pkg + '/.codex/' + file);
+  runtimeAssets.push('.codex');
+}
 for (const path of [binary, launcher]) fs.copyFileSync(mx, path);
 for (const path of [pkg + '/.multplx-config', lab + '/bin/.multplx-config'])
   fs.writeFileSync(path, cfg + '\n');
@@ -374,21 +381,28 @@ async function verifySourceUpgrade() {
   for (const name of ['bin', 'share']) fs.symlinkSync('../../' + name, runtime + '/' + name);
   fs.writeFileSync(pkg + '/AGENTS.md', 'fixture-contributor-guide\n');
   await launch('after-move', runtime, thread);
+  // Moving the same inputs keeps the previous approval. Updating even one
+  // hook input must require native review before resuming that same thread.
+  fs.appendFileSync(pkg + '/bin/mx-turnend-guard.sh', '\n# fixture upgrade\n');
+  await reviewFixtureHooks(runtime, thread);
+  await launch('changed-hooks', runtime, thread);
   await launch('new-source-thread', runtime);
-  console.log('Preserved the thread and isolated its operating instructions after a source upgrade.');
+  console.log('Verified thread continuity, native hook review and instruction isolation across a source upgrade.');
 }
 
-async function verifyOwner() {
-  if (sourceUpgrade) assert.equal(run('git', ['init', '-q', pkg]).status, 0);
-  const rejected = main('--mx-app-server');
+// Exercise native review only in this fixture's isolated CODEX_HOME. No model
+// request may be sent while the changed hook bundle awaits approval.
+async function reviewFixtureHooks(cwd, ...resume) {
+  const before = requests.length;
+  const rejected = main('--mx-app-server', ...resume);
   assert.equal(rejected.status, 2, rejected.stderr);
   assert.match(rejected.stderr, /need native review/);
-  assert.equal(requests.length, 0);
+  assert.equal(requests.length, before);
   const flags = JSON.parse(fs.readFileSync(lab + '/flags.json'));
   const preflight = rpcStdio([...flags, 'app-server', '--listen', 'stdio://']);
   await preflight.call('initialize', init);
   preflight.notify('initialized');
-  const hooks = (await preflight.call('hooks/list', { cwds: [pkg] })).data[0].hooks;
+  const hooks = (await preflight.call('hooks/list', { cwds: [cwd] })).data[0].hooks;
   const trusted = Object.fromEntries(
     hooks
       .filter((h) => h.source === 'sessionFlags')
@@ -411,6 +425,12 @@ async function verifyOwner() {
     mergeStrategy: 'replace',
   });
   preflight.child.kill('SIGTERM');
+}
+
+async function verifyOwner() {
+  if (sourceUpgrade) assert.equal(run('git', ['init', '-q', pkg]).status, 0);
+  await reviewFixtureHooks(pkg);
+  assert.equal(requests.length, 0);
   if (sourceUpgrade) return verifySourceUpgrade();
   const first = start(launcher, ['chat', 'codex', '--mx-app-server']);
   await wait(() => fs.existsSync(state + '/.codex-idle-hook-ready.json'), 'managed readiness');
