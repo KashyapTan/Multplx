@@ -290,7 +290,12 @@ class SwiftProgressTests(unittest.TestCase):
                 stub = Path(tmp) / tool
                 stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
                 stub.chmod(0o755)
-            env = dict(PATH=tmp + ":/usr/bin:/bin", MX_MAC_TEST_BUNDLE="/fixture.app")
+            # This check runs on Linux too. Exercise only the wrapper's routing.
+            selector = Path(tmp) / "xcode-select"
+            selector.write_text('#!/bin/sh\n[ "$1" = -p ] && echo /fixture/Developer\n')
+            selector.chmod(0o755)
+            (Path(tmp) / "dirname").symlink_to("/usr/bin/dirname")
+            env = dict(PATH=tmp, MX_MAC_TEST_BUNDLE="/fixture.app")
             script = Path(__file__).with_name("test.sh")
             monitored = subprocess.check_output([script, "--xunit-output", "report.xml"], env=env, text=True)
             self.assertIn("swift_test_monitor.py", monitored)
