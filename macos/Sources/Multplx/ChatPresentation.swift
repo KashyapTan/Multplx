@@ -409,7 +409,7 @@ struct ChatMessageRows<Actions: View>: View {
                         .padding(.horizontal, 6).frame(minHeight: 24)
                         .contentShape(Rectangle()).astraSelection(false)
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .help("Quote this reply in the original chat’s draft")
                 .accessibilityIdentifier("side-chat-add")
             }

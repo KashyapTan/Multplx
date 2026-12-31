@@ -88,7 +88,7 @@ struct WidgetFrame<Content: View>: View {
         .padding(.vertical, metrics.vertical)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .font(.astra(size: min(16, max(11, size.width / 16)) * textScale))
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .foregroundStyle(AstraStyle.text, contrast == .increased ? AstraStyle.text : AstraStyle.muted)
         .background(panel.fill, in: shape)
         .background {
@@ -180,6 +180,7 @@ struct WidgetFrame<Content: View>: View {
             .frame(maxWidth: collapsed ? WidgetFrameMetrics.grip : .infinity, minHeight: 24, maxHeight: 24)
             .contentShape(Rectangle())
             .overlay { if !expanded { handle(nil) } }
+            .astraKeyboardFocus()
             .focusable(!expanded)
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { key in
                 guard !expanded else { return .ignored }

@@ -211,7 +211,7 @@ private struct UsageHistory: View {
                 Text(tokens.map(UsageChart.compact) ?? "—")
                     .font(.astra(size: 28, weight: .semibold)).monospacedDigit()
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .accessibilityLabel("Tokens")
             .accessibilityValue(tokens?.formatted() ?? "Unavailable")
             .help(tokens.map { "\($0.formatted()) tokens · Toggle daily breakdown" } ?? "No recorded tokens")

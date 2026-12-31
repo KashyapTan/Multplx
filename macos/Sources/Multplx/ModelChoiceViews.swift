@@ -192,7 +192,7 @@ struct ModelChoiceGroups: View {
             HStack(spacing: 8) {
                 AstraIcon("search", size: 14).foregroundStyle(AstraStyle.muted)
                 TextField("Filter models", text: $search)
-                    .textFieldStyle(.plain)
+                    .textFieldStyle(.plain).astraKeyboardFocus()
                     .accessibilityLabel("Filter models")
                     .accessibilityIdentifier("models-filter")
                 if !search.isEmpty {
@@ -267,7 +267,7 @@ struct ModelChoiceGroups: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.clear : AstraStyle.line))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityLabel(Text(verbatim: label))
         .help(Text(verbatim: label))

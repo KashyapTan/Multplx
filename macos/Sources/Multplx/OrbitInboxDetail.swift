@@ -180,7 +180,7 @@ struct OrbitInboxDetail: View {
                 guard checked, !event.acknowledged, !busy, available else { return }
                 mark(event, true)
             }))
-            .toggleStyle(.checkbox).labelsHidden()
+            .toggleStyle(.checkbox).astraControlHover().labelsHidden()
             .help(Text(verbatim: label))
             .accessibilityIdentifier("orbit-inbox-acknowledge")
             .disabled(!available || busy || event.acknowledged)

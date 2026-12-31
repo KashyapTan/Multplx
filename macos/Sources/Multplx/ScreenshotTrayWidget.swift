@@ -102,7 +102,7 @@ private struct CopyTrayPanel: View {
                     if tray.working { ProgressView().controlSize(.small) }
                     Spacer(minLength: 0)
                     if layout.showsScale {
-                        CopyTraySizeSlider(scale: $scale).frame(maxWidth: 135)
+                        CopyTraySizeSlider(scale: $scale).frame(maxWidth: 135).astraControlHover()
                     }
                 }
                 if tray.items.isEmpty {
@@ -185,6 +185,7 @@ private struct CopyTraySizeSlider: NSViewRepresentable {
         let slider = NSSlider(value: scale, minValue: 96, maxValue: 304,
                               target: context.coordinator, action: #selector(Coordinator.resize(_:)))
         slider.numberOfTickMarks = 27
+        slider.focusRingType = .none
         slider.allowsTickMarkValuesOnly = true
         slider.toolTip = "Resize all previews"
         slider.setAccessibilityIdentifier("copy-tray-tile-size")

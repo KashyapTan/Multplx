@@ -5,6 +5,7 @@ fn thread(id: &str, session: &Target, project: Option<&str>) -> Request {
     request(
         id,
         Command::CreateWorkerThread {
+            choice: None,
             target: session.clone(),
             expected_workspace_session_id: session.conversation_id.clone(),
             project_id: project.map(str::to_owned),
@@ -26,6 +27,129 @@ fn send(id: &str, target: &Target, text: &str) -> Request {
 }
 
 #[test]
+fn draft_previews_reserve_nothing_and_promote_only_the_chosen_address() {
+    let (_tmp, mut host, main) = fixture_with_message("Reference source");
+    let cursor = host.store.cursor();
+    let preview = |host: &mut Host, id: &str| {
+        let req = request(
+            id,
+            Command::PreviewWorkerThread {
+                target: main.clone(),
+                expected_workspace_session_id: main.conversation_id.clone(),
+                project_id: None,
+            },
+        );
+        let Reply::Settings { value, .. } = apply(host, &req) else {
+            panic!()
+        };
+        assert_eq!(value["workspace_session_id"], MAIN);
+        serde_json::from_value::<Agent>(value["agent"].clone()).unwrap()
+    };
+    let first = preview(&mut host, "draft-first");
+    let second = preview(&mut host, "draft-second");
+    assert_eq!(preview(&mut host, "draft-first"), first);
+    assert_ne!(first.target, second.target);
+    assert!(first.preferences.is_some());
+    assert_eq!(host.store.cursor(), cursor);
+    assert!(host.store.home_lease(first.target.lease_id()).is_none());
+    assert_eq!(host.snapshot().agents.len(), 1);
+    assert!(
+        host.handle(&send("premature", &first.target, "No target"))
+            .is_err()
+    );
+    let mut invalid = thread("draft-second", &main, None);
+    let Command::CreateWorkerThread { choice, .. } = &mut invalid.command else {
+        panic!()
+    };
+    *choice = Some(Box::new(WorkerThreadChoice {
+        provider: "codex".into(),
+        account: "other".into(),
+        model: "test".into(),
+        options: BTreeMap::new(),
+        effort: None,
+        permission: FileAccess::ReadOnly,
+        pin_read_only: false,
+    }));
+    assert!(host.handle(&invalid).is_err());
+    assert_eq!(host.store.cursor(), cursor);
+    apply(&mut host, &thread("draft-second", &main, None));
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot.agents.len(), 2);
+    assert_eq!(snapshot.agents[1].target, second.target);
+    assert_eq!(
+        snapshot.empty_worker_threads,
+        std::slice::from_ref(&second.target.conversation_id)
+    );
+    let search = json!({"v":VERSION,"op":"search_workspace","id":"find-unused",
+                        "target":main,"query":"Thread 1"});
+    let lookup = Request::decode(&serde_json::to_vec(&search).unwrap()).unwrap();
+    let Reply::Settings { value, .. } = apply(&mut host, &lookup) else {
+        panic!()
+    };
+    assert_eq!(value["rows"], json!([]));
+    apply(
+        &mut host,
+        &send("first-send", &second.target, "Keep the first title"),
+    );
+    let snapshot = host.snapshot();
+    assert_eq!(snapshot.agents[1].name, "Keep first title");
+    assert!(snapshot.empty_worker_threads.is_empty());
+    assert!(host.store.home_lease(first.target.lease_id()).is_none());
+}
+
+#[test]
+fn draft_model_requires_the_reviewed_verified_account_and_a_fresh_thread() {
+    let (_tmp, mut host, main) = fixture();
+    apply(&mut host, &thread("draft-choice", &main, None));
+    let mut state = host.store.state().clone();
+    let target = state.chats["thread-draft-choice"].agent.target.clone();
+    let mut upgrades = serde_json::to_value(&state.upgrades).unwrap();
+    upgrades["components"]["codex"] =
+        json!({"phase":"current","generation":1,"binding":"synthetic"});
+    state.upgrades = serde_json::from_value(upgrades).unwrap();
+    let account = state.providers.get_mut("codex").unwrap();
+    account.models.push("compact".into());
+    let mut provider = host
+        .provider_info()
+        .into_iter()
+        .find(|p| p.id == "codex")
+        .unwrap();
+    provider.state = "connected".into();
+    provider.version = Some("0.174.0".into());
+    provider.account = Some(account.identity.clone());
+    provider.models.clone_from(&account.models);
+    let providers = [provider];
+    let mut choice = WorkerThreadChoice {
+        provider: "codex".into(),
+        account: "stale".into(),
+        model: "compact".into(),
+        options: BTreeMap::new(),
+        effort: None,
+        permission: FileAccess::ReadOnly,
+        pin_read_only: true,
+    };
+    assert!(
+        host.apply_worker_choice(&mut state, &target, &choice, &providers)
+            .is_err()
+    );
+    choice
+        .account
+        .clone_from(&state.providers["codex"].identity);
+    assert!(
+        host.apply_worker_choice(&mut state, &target, &choice, &providers)
+            .is_ok()
+    );
+    let chat = &state.chats["thread-draft-choice"];
+    assert_eq!(chat.agent.requested_model.as_deref(), Some("compact"));
+    assert_eq!(chat.account.as_ref(), Some(&choice.account));
+    assert!(state.empty_worker_thread(chat));
+    assert!(
+        host.apply_worker_choice(&mut state, &target, &choice, &providers)
+            .is_err()
+    );
+}
+
+#[test]
 fn empty_thread_is_a_replayable_session_member_with_no_assignment_or_turn() {
     let (_tmp, mut host, main) = fixture();
     let original = host.snapshot().agents.remove(0);
@@ -39,6 +163,7 @@ fn empty_thread_is_a_replayable_session_member_with_no_assignment_or_turn() {
     assert_eq!(host.store.cursor(), cursor);
     let snapshot = host.snapshot();
     assert_eq!(snapshot.agents.len(), 2);
+    assert_eq!(snapshot.empty_worker_threads, ["thread-ABC-1"]);
     assert_eq!(snapshot.agents[0], original);
     assert_eq!(snapshot.workspace_sessions.len(), 1);
     assert_eq!(snapshot.workspace_sessions[0].active_count, 1);
@@ -81,7 +206,7 @@ fn empty_thread_is_a_replayable_session_member_with_no_assignment_or_turn() {
     );
     apply(&mut host, &send("user", target, "  Review\nthis sample  "));
     let snapshot = host.snapshot();
-    assert_eq!(snapshot.agents[1].name, "Review this sample");
+    assert_eq!(snapshot.agents[1].name, "Sample review");
     assert_eq!(snapshot.agents[1].queue.len(), 1);
     assert!(snapshot.agents[2].queue.is_empty());
     assert_eq!(snapshot.agents[0], original);

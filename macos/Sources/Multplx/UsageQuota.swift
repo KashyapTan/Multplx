@@ -152,7 +152,7 @@ struct UsageQuotaRow: View {
                         .frame(minHeight: SettingsLayout.rowHeight)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .astraButtonStyle(.plain)
                     .accessibilityLabel("\(provider.settingsName) account limits")
                     .accessibilityValue(quota.summary)
                     .accessibilityHint(expanded ? "Hide details" : "Show details")

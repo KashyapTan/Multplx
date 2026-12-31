@@ -151,7 +151,7 @@ import SwiftUI
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .buttonStyle(.bordered)
+        .astraButtonStyle(.bordered)
         .padding()
     }
 
@@ -187,7 +187,7 @@ import SwiftUI
             if store.save(selected, replacing: group, in: key) { close() }
             else { problem = true }
         }.disabled(valid.count < 2 || valid != selection)
-        TextField("Find a task", text: $search)
+        TextField("Find a task", text: $search).astraCompactField()
         if options.count < 2 { Text("Two available tasks are needed.").foregroundStyle(.secondary) }
         ForEach(options.filter {
             search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
@@ -202,7 +202,7 @@ import SwiftUI
                     Text(verbatim: agent.name)
                     Text(verbatim: "\(agent.id) · r\(pin.revision) · \(agent.portfolioLabel)").foregroundStyle(.secondary)
                 }
-            }.toggleStyle(.checkbox)
+            }.toggleStyle(.checkbox).astraControlHover()
             .help(selection.contains(pin) ? "Remove this task from the selection" : "Select this task for review")
             .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.id), revision \(pin.revision), \(agent.portfolioLabel)"))
         }

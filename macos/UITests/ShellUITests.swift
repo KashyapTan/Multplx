@@ -446,17 +446,19 @@ extension MultplxUITests {
         let app = try await launch(connectedChat: true)
         // Give an earlier orchestrator the same visible title as a later worker.
         // The controlled peer makes their different senders observable.
-        send("Writer", in: app)
-        try received("Writer", in: app)
+        let opening = "Review the Writer"
+        let title = "Writer review"
+        send(opening, in: app)
+        try received(opening, in: app)
         let window = app.windows["Multplx"]
         clickToolbarButton(window.buttons["workspace-new-session"])
         button("workspace-session-create", app).click()
         try requireSetup(window.sheets.firstMatch.waitForNonExistence(timeout: 10), "New session did not open")
         let editor = window.textViews["chat-composer"]
         expect(editor, NSPredicate(format: "value == %@", ""))
-        XCTAssertFalse(message("Received: Writer", in: app).exists)
+        XCTAssertFalse(message("Received: " + opening, in: app).exists)
         let suggestions = element("composer-suggestions", app)
-        let writers = app.buttons.matching(identifier: "composer-chat-Writer")
+        let writers = app.buttons.matching(identifier: "composer-chat-" + title)
         let earlier = writers.matching(NSPredicate(format: "label CONTAINS %@", "Earlier")).element
         let current = writers.matching(NSPredicate(format: "label CONTAINS %@", "Current")).element
         let chip = element("chat-reference", app)
@@ -474,11 +476,11 @@ extension MultplxUITests {
         XCTAssertEqual(editor.value as? String, "")
         remove.click()
         try requireSetup(chip.waitForNonExistence(timeout: 5), "Removing a reference left its chip")
-        try await observed(["Writer"])
+        try await observed([opening])
 
-        try createTask("private note", name: "Writer", in: app)
+        try createTask("private note", name: title, in: app)
         try await waitForEvent("terminal", count: 3)
-        let original = ["Writer", assignment("private note", name: "Writer"), "private note"]
+        let original = [opening, assignment("private note", name: title), "private note"]
         let before = try await observed(original)
         primary(app)
 
@@ -540,12 +542,12 @@ extension MultplxUITests {
         status.click()
         let head = button("agent-thread-graph:orchestrator", app)
         let worker = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", "Writer")).element
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", title)).element
         try requireSetup(worker.existsOrWait(timeout: 5) && worker.isHittable, "Missing current Writer")
         expect(worker, NSPredicate(format: "value CONTAINS %@", "Waiting"))
         try requireSetup(status.isSelected && head.isSelected && !worker.isSelected, "Expected Orchestrator in Status")
         worker.click()
-        transcript(app, recipient: "Writer")
+        transcript(app, recipient: title)
         try requireSetup(worker.wait(for: \.isSelected, toEqual: true, timeout: 5)
                          && head.exists && !head.isSelected && status.isSelected, "Status did not switch to Writer")
         XCTAssertFalse(remove.exists || chip.exists)
@@ -553,7 +555,7 @@ extension MultplxUITests {
         try requireSetup(earlier.existsOrWait(timeout: 8), "Missing earlier chat in the worker composer")
         XCTAssertFalse(current.exists, "The worker cannot reference itself")
         try press(.escape)
-        transcript(app, recipient: "Writer")
+        transcript(app, recipient: title)
         head.click()
         transcript(app, recipient: "Orchestrator")
         try requireSetup(head.wait(for: \.isSelected, toEqual: true, timeout: 5)
@@ -575,12 +577,12 @@ extension MultplxUITests {
         XCTAssertEqual(tagged.session, destination.session)
         let prompt = try XCTUnwrap(tagged.text)
         XCTAssertTrue(prompt.hasPrefix("Compare") && prompt.contains("User-shared live chats"))
-        // The session's title is Writer, but its sender is the Orchestrator.
+        // The earlier conversation's sender is the Orchestrator.
         // Referencing the current worker would grant access to a different chat.
         XCTAssertTrue(prompt.contains("read_chat_reference"))
         XCTAssertNotNil(prompt.range(of: #""agent"\s*:\s*"Orchestrator""#, options: .regularExpression))
-        XCTAssertNil(prompt.range(of: #""agent"\s*:\s*"Writer""#, options: .regularExpression))
-        XCTAssertFalse(prompt.contains("Received: Writer") || prompt.contains("private note") || prompt.contains("@Writer"))
+        XCTAssertNil(prompt.range(of: #""agent"\s*:\s*"Writer review""#, options: .regularExpression))
+        XCTAssertFalse(prompt.contains("Received: " + opening) || prompt.contains("private note") || prompt.contains("@Writer"))
         try requireSetup(remove.waitForNonExistence(timeout: 5), "Submission retained a draft reference")
         XCTAssertTrue(chip.existsOrWait(timeout: 5), "Missing submitted chat reference")
         XCTAssertEqual(editor.value as? String, "")

@@ -45,6 +45,12 @@ assert "environments: [local, offline]" in Path("SKILL.md").read_text()
 assert Path(".env.example").read_text() == "API_TOKEN=\n"
 key = report(Path("references/sample.sql").read_text())
 assert binding.read_text() == "file-only-" + key[6:]
+if sys.argv[1] == "delegated":
+    import fcntl, signal
+    with binding.with_name("delegated-gate").open() as gate:
+        signal.alarm(12)
+        fcntl.flock(gate, fcntl.LOCK_SH)
+        signal.alarm(0)
 with binding.with_name("helper-events").open("a") as log:
     print(sys.argv[1], file=log)
 print(key)

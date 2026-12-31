@@ -5,7 +5,7 @@ extension NativeHostSnapshot {
     /// interpreted as a request to configure the orchestrator.
     func settingsAgent(_ target: NativeTarget?) -> NativeAgent? {
         guard let target else { return main }
-        return agents.first { $0.target == target }
+        return agents.first { $0.target == target } ?? threadPreviews.first { $0.target == target }
     }
 }
 
@@ -245,6 +245,13 @@ struct AgentSettings: Identifiable, Sendable {
                               model: choice.model, effort: choice.effort == "default" ? nil : choice.effort,
                               options: choice.options, permission: permission.rawValue, pinReadOnly: pinReadOnly ? true : nil,
                               permissionOnly: permissionOnly ? true : nil, revision: preferences.revision)
+        if host.snapshot?.threadPreviews.contains(where: { $0.target == id }) == true {
+            let local = WorkerThreadChoice(provider: selected.id, account: account, model: choice.model,
+                                           effort: request.effort, options: choice.options, permission: permission.rawValue,
+                                           pinReadOnly: request.pinReadOnly)
+            try host.threadCreation.choose(local, for: agent)
+            return
+        }
         let receipt: NativeReceipt = try await host.request("set_preferences", request)
         guard receipt.status == "saved", host.isReady, let snapshot = host.snapshot,
               let confirmed = snapshot.settingsAgent(id), confirmed.provider == request.provider,

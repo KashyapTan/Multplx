@@ -65,11 +65,16 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
 
     func sameContent(as other: Self) -> Bool {
         var copy = self
+        copy.threadPreviews = other.threadPreviews
         copy.observedAtMs = other.observedAtMs
         return copy == other
     }
 
     @NativeList var agents: [NativeAgent] = []
+    @NativeList var emptyWorkerThreads: [String] = []
+    // Local editors are never authority for a host request or part of the
+    // snapshot cache. Only their read-only preview returned by the host is kept.
+    var threadPreviews: [NativeAgent] = []
     @NativeList var sideChats: [NativeAgent] = []
     @NativeList var sideQuestions: [NativeQuestion] = []
     @NativeList var secretRequests: [NativeSecretRequest] = []
@@ -99,6 +104,7 @@ struct NativeHostSnapshot: Codable, Equatable, Sendable {
         case ownerID = "owner_id", homeID = "home_id", cursor, service
         case readOnly = "read_only", observedAtMs = "observed_at_ms"
         case agents, questions, evidence, providers, projects, groups
+        case emptyWorkerThreads = "empty_worker_threads"
         case sideChats = "side_chats", sideQuestions = "side_questions"
         case modelRequests = "model_requests", secretRequests = "secret_requests"
         case inboxCounts = "inbox_counts"
@@ -156,7 +162,8 @@ struct NativePromptSuggestion: Codable, Equatable, Sendable, Identifiable {
 struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var id: String { target.conversationID }
     let target: NativeTarget
-    let name, role, provider: String
+    let name, role: String
+    var provider: String
     private(set) var state: String
 
     mutating func prepareForOfflineCache() {

@@ -31,7 +31,7 @@ struct SetupFileReview: View {
 
 extension NSAlert {
     func reviewFiles(_ files: [SetupFileReview.File]) {
-        let view = NSHostingView(rootView: SetupFileReview(files: files))
+        let view = NSHostingView(rootView: SetupFileReview(files: files).astraWindowControls())
         view.setFrameSize(view.fittingSize)
         accessoryView = view
     }

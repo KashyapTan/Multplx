@@ -45,14 +45,14 @@ struct MCPServerForm: View {
             if draft.editing != nil {
                 Text("Saving stops the previous command and clears its credential bindings. Review access before enabling it again.")
                 Toggle("Enable the updated command", isOn: $draft.enableLocal)
-                    .toggleStyle(.checkbox).accessibilityIdentifier("mcp-edit-enable-local")
+                    .toggleStyle(.checkbox).astraControlHover().accessibilityIdentifier("mcp-edit-enable-local")
                     .onChange(of: draft.enableLocal) { _, enabled in
                         if !enabled { draft.autostart = false }
                     }
             }
             Toggle("Start now and when Multplx opens", isOn: $draft.autostart)
                 .disabled(draft.editing != nil && !draft.enableLocal)
-                .toggleStyle(.checkbox).accessibilityIdentifier("mcp-autostart")
+                .toggleStyle(.checkbox).astraControlHover().accessibilityIdentifier("mcp-autostart")
             Text("Leave off to start on demand. Agents need Full Access. Provider and organization rules still apply.")
                 .font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
         }.padding(16).astraCard()
@@ -76,7 +76,7 @@ struct MCPServerForm: View {
                             ProviderMark(provider: provider, size: 12)
                             Text(provider.displayName)
                         }
-                    }.toggleStyle(.checkbox)
+                    }.toggleStyle(.checkbox).astraControlHover()
                     .accessibilityLabel(provider.displayName)
                 }
             }
@@ -86,7 +86,7 @@ struct MCPServerForm: View {
             } else if draft.targets.contains(.codex) {
                 Divider()
                 Toggle("Enable in new Codex sessions", isOn: $draft.enableCodex)
-                    .toggleStyle(.checkbox).accessibilityIdentifier("mcp-enable-codex")
+                    .toggleStyle(.checkbox).astraControlHover().accessibilityIdentifier("mcp-enable-codex")
                 Text(draft.remote
                      ? "If enabled, Codex can contact the server and send it data when using tools."
                      : "If enabled, Codex can run this program with your account’s access.")

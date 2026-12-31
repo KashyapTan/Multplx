@@ -74,6 +74,6 @@ struct WidgetRecordInspector<Content: View>: View {
             }
         }
         .padding(14)
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 }

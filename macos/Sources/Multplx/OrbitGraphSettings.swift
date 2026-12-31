@@ -9,7 +9,7 @@ struct OrbitGraphSettings: View {
     var body: some View {
         AstraSettingRow(title: "Pause orbits", detail: systemPause ? "Reduce Motion is on in macOS." : nil, icon: "pause") {
             Toggle("Pause orbits", isOn: Binding(get: { systemPause || pause }, set: { pause = $0 }))
-                .toggleStyle(.switch).labelsHidden().disabled(systemPause)
+                .toggleStyle(.switch).astraControlHover().labelsHidden().disabled(systemPause)
                 .accessibilityIdentifier("settings-graph-pause")
         }.settingsTarget("tools.pause")
         AstraSettingRow(title: "Camera", icon: "rotate-3d") {

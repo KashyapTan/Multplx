@@ -120,6 +120,29 @@ private func hierarchy(_ count: Int) -> GraphLayout {
     #expect(surface.link == nil)
 }
 
+@Test func graphHoverDimsTheGlyphWithoutResizingItOrChangingSelection() throws {
+    let model = GraphModel(.preview)
+    let layout = GraphLayout(rootID: GraphModel.rootID, branches: model.nodes.map(\.branch))
+    let cards = layout.placements.map { GraphCardContent(model.byID[$0.id]!, placement: $0) }
+    let scene = GraphAtlasScene(GraphOrbitLayout(layout))
+    var camera = GraphUniforms(orientation: .init(0, 0, 0, 1), frame: .init(1240, 678, 0, 0),
+                               view: .init(1600, 1, 2, 0), options: .init(-1, 1, Float(cards.count), 1))
+    func draw() throws -> Float {
+        scene.project(camera, cards, Array(repeating: 175, count: cards.count))
+        return try #require(scene.items.first { $0.params.x == 4 && $0.params.w == 0 && $0.data.x == 180 }).params.z
+    }
+    let normal = try draw()
+    let path = scene.activePath
+    let radii = scene.points.map(\.r)
+    camera.options.x = 0
+    let hovered = try draw()
+    #expect(hovered > 0 && hovered < normal)
+    #expect(scene.points.map(\.r) == radii && scene.activePath == path)
+    camera.view.w = 1
+    let contrasted = try draw()
+    #expect(hovered < contrasted && contrasted < normal)
+}
+
 @Test func graphAtlasKeepsLabelsSeparateAndTracesOnlyTheSelectedPath() {
     let model = GraphModel(.preview)
     let layout = GraphLayout(rootID: GraphModel.rootID, branches: model.nodes.map(\.branch))

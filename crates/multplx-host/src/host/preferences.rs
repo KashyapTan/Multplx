@@ -624,6 +624,76 @@ impl Host {
         }
     }
 
+    /// Project the same defaults as a fresh thread, without acquiring a
+    /// lease, reserving a checkout or writing a settings override.
+    pub(super) fn preview_worker_preferences(&self, chat: Chat) -> Agent {
+        let state = self.store.state();
+        let mut agent = chat.agent.clone();
+        let selection = chat
+            .session_defaults
+            .as_ref()
+            .expect("prepared thread defaults");
+        let (model, effort) =
+            agent.next_choice(state.verified_account(&agent.provider), selection, None);
+        let providers: Vec<_> = self
+            .provider_info()
+            .into_iter()
+            .filter(|p| state.role_support(p))
+            .map(|p| p.id)
+            .collect();
+        let editable = !providers.is_empty();
+        agent.preferences = Some(Preferences {
+            providers,
+            model: model.cloned(),
+            effort,
+            options: agent.model_options(selection, None),
+            permission: chat.permission(),
+            permissions: chat.choices(agent.project_id.is_some()),
+            worker_permission: state
+                .default_permission
+                .map(|p| chat.delegation_permission(p)),
+            worker_permission_limit: Some(chat.delegation_permission(FullAccess)),
+            can_reduce_access: false,
+            editable,
+            reason: (!editable).then(|| CONNECT.to_owned()),
+            revision: chat.preference_revision(),
+        });
+        agent
+    }
+
+    /// The root's verified create transaction owns this new conversation
+    /// until its lease exists. Apply only a reviewed first choice to it.
+    pub(super) fn apply_worker_choice(
+        &self,
+        state: &mut State,
+        target: &Target,
+        choice: &WorkerThreadChoice,
+        providers: &[ProviderInfo],
+    ) -> Result<(), Fault> {
+        let agent = &state.chats[&target.conversation_id].agent;
+        if !target.is_worker_thread()
+            || !state.can_choose_provider(agent)
+            || !providers.iter().any(|p| {
+                p.id == choice.provider && state.role_support(p) && state.accepts_binding(agent, p)
+            })
+        {
+            return Err(Fault("stale_target", STALE.into()));
+        }
+        let command = Command::SetPreferences {
+            target: target.clone(),
+            provider: choice.provider.clone(),
+            account: choice.account.clone(),
+            model: choice.model.clone(),
+            effort: choice.effort.clone(),
+            options: choice.options.clone(),
+            permission: choice.permission,
+            pin_read_only: choice.pin_read_only,
+            permission_only: false,
+            revision: 0,
+        };
+        self.apply_preferences(state, target, &command, false)
+    }
+
     pub(super) fn save_preferences(
         &self,
         state: &mut State,
@@ -642,6 +712,23 @@ impl Host {
         if !allowed.contains(provider) {
             return Err(Fault("stale_target", STALE.into()));
         }
+        self.apply_preferences(state, target, command, reduce_only)
+    }
+
+    fn apply_preferences(
+        &self,
+        state: &mut State,
+        target: &Target,
+        command: &Command,
+        reduce_only: bool,
+    ) -> Result<(), Fault> {
+        let agent = &state.chats[&target.conversation_id].agent;
+        let provider = match command {
+            Command::SetModel { provider, .. } | Command::SetPreferences { provider, .. } => {
+                provider
+            }
+            _ => unreachable!(),
+        };
         let account = state
             .verified_account(provider)
             .ok_or_else(|| Fault("stale_target", CONNECT.into()))?;

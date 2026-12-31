@@ -52,7 +52,18 @@ impl Peer {
         assert_eq!(p["disableMcp"], true);
         assert_eq!(p["turnTrigger"], "automation");
         assert_eq!(p["effort"], "low");
-        assert!(p["prompt"].as_str().is_some_and(|s| !s.trim().is_empty()));
+        let prompt = p["prompt"].as_str().unwrap();
+        assert!(!prompt.trim().is_empty());
+        let hint = "Which checks should I run next?";
+        self.sample_text = Some(if prompt.contains("\"title\"") {
+            let mut fields = json!({"title":"Suggestion workflow"});
+            if prompt.contains("\"suggestion\"") {
+                fields["suggestion"] = json!(hint);
+            }
+            fields.to_string()
+        } else {
+            hint.to_owned()
+        });
         let sample = self.sample.as_mut().unwrap();
         assert!(
             sample.request.replace(id.clone()).is_none(),
@@ -64,7 +75,7 @@ impl Peer {
         reply(
             id,
             json!({"sourceTurnId":self.turn,"responseId":format!("sample-{}",self.turn),
-                    "text":"Which checks should I run next?","inputTokens":220,"cachedInputTokens":50,"outputTokens":24}),
+                    "text":self.sample_text.as_deref().unwrap(),"inputTokens":220,"cachedInputTokens":50,"outputTokens":24}),
         );
         self.record("sample-replied", Value::Null);
     }

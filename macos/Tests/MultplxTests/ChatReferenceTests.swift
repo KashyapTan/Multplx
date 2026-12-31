@@ -22,15 +22,17 @@ private actor ReferencePeer: NativeHostTransport {
     private let initialRows: [ChatReference]?
     private(set) var queries = [String]()
 
-    init(initialRows: [ChatReference]? = nil, messages: [NativeMessage] = [], needsDiscovery: Bool = false) {
+    init(initialRows: [ChatReference]? = nil, messages: [NativeMessage] = [], needsDiscovery: Bool = false,
+         shareable: Bool = true, background: UInt64? = nil, cursor: UInt64 = 2) {
         self.needsDiscovery = needsDiscovery
         self.initialRows = initialRows
         var main = ChatFixture.agent(state: "idle", turn: nil)
         main.messages = messages
         var worker = ChatFixture.agent("Writer")
-        worker.chatReference = Self.current
-        var snapshot = ChatFixture.projection([main, worker])
+        worker.chatReference = shareable ? Self.current : nil
+        var snapshot = ChatFixture.projection([main, worker], cursor: cursor)
         snapshot.workspaceSessionID = main.id
+        snapshot.workspaceBackgroundActiveCount = background
         snapshot.workspaceSessions = [.init(id: main.id, title: "Today", updatedAtMs: 3,
                                             activeCount: 1, pendingCount: 0)]
         peer = ChatPeer(snapshot)
@@ -239,6 +241,34 @@ struct ChatReferenceTests {
         #expect(drag.resolve(host: host, recipient: worker) == nil)
         #expect(ChatReferenceDrop(id: second.id).resolve(host: host, recipient: main) == nil)
         #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func openPickerRefreshesAfterVerificationWithoutLosingSelectionOrWatchingEveryDelta() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let tools = ComposerTools()
+        tools.update(token("@"))
+        func request(_ peer: ReferencePeer) async throws -> ChatReferencePage.Search {
+            let host = NativeHostStore(home: home, transport: peer)
+            await host.refresh()
+            let main = try #require(host.snapshot?.main)
+            let search = try #require(ChatReferencePage.Search(host: host, agent: main, token: tools.token, anchors: []))
+            await tools.findChats(search, host: host, agent: main, debounce: false)
+            #expect(await peer.peer.writes.isEmpty)
+            return search
+        }
+        let unavailable = ReferencePeer(initialRows: [second, ReferencePeer.other], shareable: false, background: 1)
+        let before = try await request(unavailable)
+        tools.advance(1)
+        #expect(tools.results[tools.highlight].chat == ReferencePeer.other)
+        let delta = ReferencePeer(initialRows: [second, ReferencePeer.other], shareable: false, background: 1, cursor: 3)
+        #expect(try await request(delta) == before)
+        let verified = ReferencePeer(initialRows: [first, second, ReferencePeer.other], background: 1, cursor: 4)
+        let after = try await request(verified)
+        #expect(after != before)
+        #expect(tools.results.first?.chat == first)
+        #expect(tools.results[tools.highlight].chat == ReferencePeer.other)
+        let hidden = ReferencePeer(initialRows: [first, second, ReferencePeer.other], background: 0, cursor: 5)
+        #expect(try await request(hidden) != after)
     }
 
     @Test func mountedKeyboardClickEscapeAndRemovalNeverSend() async throws {

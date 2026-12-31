@@ -94,7 +94,7 @@ struct ModelRequestButton: View {
             .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 12)
             .contentShape(Rectangle()).astraCard()
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .disabled(current == nil || !controller.hasLiveSnapshot)
         .accessibilityIdentifier("choose-models")
     }
@@ -268,7 +268,7 @@ struct ModelRequestPicker: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
+            .astraButtonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
             .help(title + " · " + item.role.capitalized)
             if let option {
                 let controls = (option.controls ?? []).filter { !$0.isServiceTier && !$0.values.isEmpty }
@@ -312,7 +312,7 @@ struct ModelRequestPicker: View {
             HStack {
                 AstraIcon("search").foregroundStyle(AstraStyle.muted)
                 TextField("Search models or providers", text: $query)
-                    .font(.astra(.body)).textFieldStyle(.plain).focused($searching)
+                    .font(.astra(.body)).textFieldStyle(.plain).astraKeyboardFocus().focused($searching)
                     .accessibilityIdentifier("model-search")
                     .onAppear { searching = true }
                     .onChange(of: query) { _, _ in cursor = 0 }
@@ -367,7 +367,7 @@ struct ModelRequestPicker: View {
             .background(highlighted ? AstraStyle.hover : .clear, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .help(option.model)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

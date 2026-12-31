@@ -124,7 +124,7 @@ struct WorkspaceSessionIntent: Encodable, Sendable {
         guard chat.drafts.canLeaveAnswers(in: before) else {
             throw ChatFailure.unavailable("Check the unsaved answer in Inbox before changing sessions.")
         }
-        for agent in before.chatAgents where chat.drafts.hasInput(for: agent.target) {
+        for agent in before.chatAgents + before.threadPreviews where chat.drafts.hasInput(for: agent.target) {
             guard chat.drafts.canLeave(agent.target) else {
                 throw ChatFailure.unavailable("Check the unsaved draft in \(agent.name) before changing sessions.")
             }

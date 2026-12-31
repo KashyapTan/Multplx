@@ -96,7 +96,7 @@ struct ChatPermissionEditor: View {
             }
             if draft.canLimitWorkers {
                 Button("Limit new workers to Read only") { draft.select(.readOnly) }
-                    .buttonStyle(.link).disabled(saving || submission == .uncertain)
+                    .astraButtonStyle(.link).disabled(saving || submission == .uncertain)
                     .accessibilityIdentifier("chat-permission-limit-workers")
             }
             if review.reductionOnly {

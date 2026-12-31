@@ -105,7 +105,7 @@ struct StatusPanel: View {
                     if workspace.demo { Text("Sample workspace") }
                     else if workspace.store.showsStaleWarning || workspace.store.error != nil {
                         Button("Last known state") { showingFreshness.toggle() }
-                            .buttonStyle(.link)
+                            .astraButtonStyle(.link)
                             .help("Show the last workspace update and retry")
                             .accessibilityIdentifier("workspace-freshness")
                             .astraPopover(isPresented: $showingFreshness) { freshnessDetails }
@@ -221,7 +221,7 @@ struct StatusPanel: View {
             }
             AstraIconButton("Quit Multplx", icon: "power", size: 20) { confirmQuit = true }
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 
     @ViewBuilder
@@ -315,7 +315,7 @@ private struct StatusRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .astraSelection(false)
         .help(detail.map { title + "\n" + $0 } ?? "Review in Inbox")
     }

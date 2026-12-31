@@ -27,7 +27,7 @@ struct CopyTrayTile: View {
             .help("Preview this \(item.kind.rawValue)")
             CopyTrayButton(tray: tray, item: item).padding(min(4, max(0, (height - 26) / 2)))
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 }
 
@@ -64,12 +64,12 @@ struct CopyTrayPreview: View {
             HStack {
                 Text(item.label).font(.astra(.headline))
                 Spacer()
-                CopyTrayButton(tray: tray, item: item).buttonStyle(.plain)
+                CopyTrayButton(tray: tray, item: item).astraButtonStyle(.plain)
                 Button(role: .destructive) { confirming = true } label: {
                     WidgetSymbol(.remove, label: "Remove from Copy Tray")
                         .frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                    .buttonStyle(.plain).disabled(tray.working)
+                    .astraButtonStyle(.plain).disabled(tray.working)
                     .help("Remove this \(item.kind.rawValue) from Copy Tray")
                     .accessibilityLabel("Remove from Copy Tray")
                     .accessibilityValue(item.label)
@@ -84,7 +84,7 @@ struct CopyTrayPreview: View {
             CopyTrayMedia(store: tray.store, item: item, preview: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .buttonStyle(.bordered)
+        .astraButtonStyle(.bordered)
         .font(.astra(.body))
         .padding(16)
         .frame(minWidth: 480, idealWidth: 760, minHeight: 300, idealHeight: 540)

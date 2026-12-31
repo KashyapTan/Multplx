@@ -9,6 +9,7 @@ extension ChatDrafts {
         let heldID: String?
         let edit: SavedMessage?
         var deliveries: [SavedDelivery]?
+        var workerThread: WorkerThreadDraft?
     }
 
     struct SavedDelivery: Codable, Equatable, Sendable {
@@ -214,6 +215,20 @@ extension ChatDrafts {
             return .saved
         }
 
+        /// A destructive action must match the one reviewed version on disk.
+        /// Never queue this operation for replay after an I/O failure.
+        func discard(_ source: SavedMessage, from key: ChatDraftKey, file: URL) throws {
+            try locked(file) {
+                guard result == .saved, interrupted.isEmpty,
+                      let saved = try ChatDrafts.archive(for: key, file: file), saved == previous,
+                      saved.draft == source, saved.alternates.isEmpty, saved.edit == nil,
+                      saved.deliveries?.isEmpty != false else { throw NativeHostError.stale }
+                try replace(nil, at: file)
+                releaseFiles(from: saved, keeping: nil, at: file)
+                previous = nil
+            }
+        }
+
         func move(from old: ChatDraftKey, file: URL, to key: ChatDraftKey, destination: URL) throws {
             try locked(file) {
                 guard result == .saved, var saved = try ChatDrafts.archive(for: old, file: file) else {
@@ -349,6 +364,6 @@ private extension ChatDrafts.Archive {
         guard !messages.isEmpty || buffer != nil || !pending.isEmpty else { return nil }
         let primary = messages.first ?? .empty
         return Self(key: key, draft: primary, alternates: Array(messages.dropFirst()), heldID: held,
-                    edit: buffer, deliveries: pending)
+                    edit: buffer, deliveries: pending, workerThread: workerThread)
     }
 }

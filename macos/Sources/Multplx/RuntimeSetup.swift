@@ -247,7 +247,7 @@ struct RuntimeSetup: View {
             AstraIcon("x", size: 16).foregroundStyle(AstraStyle.muted)
                 .frame(width: 32, height: 34).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .keyboardShortcut(search.query.isEmpty ? .cancelAction : nil)
         .disabled(locked)
         .accessibilityLabel("Done").help("Close settings (Esc)")

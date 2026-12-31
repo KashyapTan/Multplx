@@ -54,7 +54,7 @@ struct GitPullRequestViewer: View {
                     .textSelection(.enabled)
             }
             if !canRead {
-                Button("GitHub settings…", action: settings).buttonStyle(.link)
+                Button("GitHub settings…", action: settings).astraButtonStyle(.link)
                     .accessibilityIdentifier("pr-viewer-settings")
             } else if let details {
                 tabs.frame(maxWidth: 396)
@@ -297,7 +297,7 @@ extension GitPullRequestViewer {
                     if details.files.count > 6 || !search.isEmpty {
                         HStack(spacing: 6) {
                             AstraIcon("search", size: 13)
-                            TextField("Find a file", text: $search).textFieldStyle(.plain)
+                            TextField("Find a file", text: $search).textFieldStyle(.plain).astraKeyboardFocus()
                                 .accessibilityIdentifier("pr-viewer-search")
                         }
                         .padding(7).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))

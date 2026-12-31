@@ -45,12 +45,8 @@ def main():
         parser.error("Finish installing Xcode and complete its first launch")
     if subprocess.run(["pgrep", "-x", "Multplx"], stdout=subprocess.DEVNULL).returncode == 0:
         parser.error("Quit Multplx before running foreground tests")
-    if not all(shutil.which(tool) for tool in ("node", "npm", "cargo", "tmux", "rg", "jq", "lsof")):
+    if not all(shutil.which(tool) for tool in ("cargo", "tmux", "rg", "jq", "lsof")):
         parser.error("Install the Mac prerequisites listed in CONTRIBUTING.md")
-    if subprocess.check_output(["node", "--version"], text=True).strip() != "v24.14.1":
-        parser.error("Select Node 24.14.1 for the two Pi fixtures")
-    if not Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome").is_file():
-        parser.error("The Pi fixtures require Google Chrome")
     key = args.signing_key.resolve(strict=True) if args.signing_key else None
     if key and key.is_relative_to(Path.cwd()):
         parser.error("Keep the verification key outside the repository")

@@ -117,6 +117,14 @@ private enum CurrentGraph {
 
 extension NativeSessionTests {
     @Test @MainActor func currentGraphFinderOpensPreviousConversationWithoutChangingTheGraph() async throws {
+        try await openPreviousConversation(inWindow: false)
+    }
+
+    @Test @MainActor func previousConversationStaysAccessibleWithWindowFocusFeedback() async throws {
+        try await openPreviousConversation(inWindow: true)
+    }
+
+    @MainActor private func openPreviousConversation(inWindow: Bool) async throws {
         let model = GraphModel(try CurrentGraph.snapshot([CurrentGraph.worker("previous")]))
         var presented = true
         var opened: NativeTarget?
@@ -124,7 +132,10 @@ extension NativeSessionTests {
                                  presented: Binding(get: { presented }, set: { presented = $0 })) {
             opened = $0.hostAgent?.target
         }
-        let view = HostedView(finder.environment(\.accessibilityEnabled, true), width: 410, height: 420)
+        let content = Group {
+            if inWindow { finder.astraWindowControls() } else { finder }
+        }
+        let view = HostedView(content.environment(\.accessibilityEnabled, true), width: 410, height: 420)
         defer { view.close() }
         let target = AgentFixture.target("previous")
         let id = "orbit-open-\(PortfolioTask.key(for: target))"

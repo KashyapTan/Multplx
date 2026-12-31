@@ -80,7 +80,7 @@ struct OrbitGallery: View {
                         OrbitAvatar(index: index, size: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .astraButtonStyle(.plain)
                     .accessibilityLabel(OrbitCatalog.name(index: index))
                     .help(OrbitCatalog.name(index: index))
                 }
@@ -115,6 +115,7 @@ struct OrbitGallery: View {
             .gesture(DragGesture(minimumDistance: 2)
                 .onChanged { pose.drag($0.translation.width) }
                 .onEnded { _ in pose.endDrag() })
+            .astraKeyboardFocus()
             .focusable()
             .focused($focused)
             .onAppear { focused = true }

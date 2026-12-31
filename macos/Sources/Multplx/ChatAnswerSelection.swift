@@ -152,6 +152,7 @@ struct AnswerSelectionButton: View {
             if let point = AnswerSelectionAnchor.position(for: line, in: proxy.size, rowEnd: edge, transcript: transcript) {
                 SelectionAction { item.selection.ask(ask) }
                     .frame(width: AnswerSelectionAnchor.size, height: AnswerSelectionAnchor.size)
+                    .astraControlHover()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                     .background(ChatMessageHitArea(action: nil))
                     .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
@@ -178,6 +179,7 @@ private struct SelectionAction: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Control {
         let button = Control(frame: .zero)
+        button.focusRingType = .none
         button.refusesFirstResponder = true
         button.isBordered = false
         button.imagePosition = .imageOnly

@@ -209,9 +209,7 @@ cargo build --release --workspace --locked --bin mx
 name="multplx-${RUNNER_OS}-${RUNNER_ARCH}"
 tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -""",
             ("platform-package", "contracts"))
-        add("mac-pi", "bash ci/mac-pi", ("mac-relink",))
-    else:
-        add("mac-pi", "", skip="Use ci/mac-evidence or manual CI for isolated Pi installations with Chrome")
+    add("mac-pi", "", skip="Manual CI only: isolated Pi compatibility fixtures")
     add("other-platform", "", skip="CI only: " + ("Linux" if mac else "macOS") + " Rust, archive and private host matrix")
     reason = "" if args.disposable_mac else "requires --disposable-mac on a dedicated Mac with Xcode and GUI"
     add("mac-distribution", """git clone --no-hardlinks --no-checkout . "$RUNNER_TEMP/Multplx"

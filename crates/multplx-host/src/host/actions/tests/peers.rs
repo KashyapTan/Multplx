@@ -555,6 +555,7 @@ fn direct_thread(host: &mut Host, main: &Target) -> Target {
         v: VERSION,
         id: "solo".into(),
         command: Command::CreateWorkerThread {
+            choice: None,
             target: main.clone(),
             expected_workspace_session_id: main.conversation_id.clone(),
             project_id: None,

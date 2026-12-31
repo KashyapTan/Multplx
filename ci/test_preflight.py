@@ -46,10 +46,10 @@ class PlanTests(unittest.TestCase):
         from verification import STAGES
         full = plan(disposable_mac=True, native_only=True, scratch_install=True)
         selected = set().union(*(api["select"](full, key) for key in STAGES))
-        self.assertTrue({"rust-tests", "mac-pi", "host-e2e", "platform-package", "swift-tests",
+        self.assertTrue({"rust-tests", "host-e2e", "platform-package", "swift-tests",
                          "mac-distribution", "ui-chat", "ui-workspace-1", "ui-workspace-2",
                          "swift-coverage", "mac-relink", "release"} <= selected)
-        self.assertTrue(selected.isdisjoint({"homebrew-pr", "rust-coverage", "other-platform"}))
+        self.assertTrue(selected.isdisjoint({"homebrew-pr", "mac-pi", "rust-coverage", "other-platform"}))
         for name in selected:
             self.assertFalse(full[name]["skip"], name)
             self.assertTrue(full[name]["command"], name)
@@ -205,10 +205,7 @@ esac
                 (scratch / path).parent.mkdir(parents=True)
                 (scratch / path).symlink_to(root / path)
 
-            pi = (root / "ci/mac-pi").read_text()
-
-            def check(contents, fixture=pi):
-                (scratch / "ci/mac-pi").write_text(fixture)
+            def check(contents):
                 (scratch / workflow).write_text(contents)
                 return subprocess.run(["ruby", root / "packaging/homebrew/test-gate.rb"],
                                       cwd=scratch, text=True, capture_output=True)
@@ -237,7 +234,7 @@ esac
                 ('wait "$pid" || status=1', 'wait "$pid" || true', "Missing Mac Pi compatibility checks"),
             ]:
                 with self.subTest(change=before):
-                    result = check(original.replace(before, after), pi.replace(before, after))
+                    result = check(original.replace(before, after))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
 

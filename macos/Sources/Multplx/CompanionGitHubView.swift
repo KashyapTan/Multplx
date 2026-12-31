@@ -152,6 +152,7 @@ struct CompanionGitHubView: View {
             HStack(spacing: 8) {
                 AstraIcon("git-pull-request").foregroundStyle(AstraStyle.muted)
                 TextField("PR URL or owner/repo#123", text: $reference)
+                    .astraCompactField()
                     .accessibilityIdentifier("github-pull-reference")
             }
             if !reference.isEmpty {
@@ -287,10 +288,12 @@ struct CompanionGitHubView: View {
             }
             if kind != .cloud {
                 TextField(kind == .regional ? "tenant.ghe.com" : "Enterprise Server HTTPS host", text: $address)
+                    .astraCompactField()
                 Text("Start your organization’s SSO session before authorizing GitHub.").font(.astra(.caption))
             }
             HStack(spacing: 6) {
                 TextField("Read-only app client ID", text: $client)
+                    .astraCompactField()
                     .accessibilityIdentifier("github-client-id")
                 AstraInfoButton("GitHub App requirements") {
                     Text("Use your organization’s approved GitHub App with device authorization enabled.")
@@ -431,7 +434,7 @@ private struct GitHubAccessView: View {
         if access.repositories.count > 8 || !filter.isEmpty {
             TextField("Filter repositories", text: Binding(
                 get: { filters[account, default: ""] }, set: { filters[account] = $0 }
-            )).frame(minHeight: SettingsLayout.rowHeight)
+            )).astraCompactField().frame(minHeight: SettingsLayout.rowHeight)
             Divider()
         }
         ForEach(AstraStringItem.rows(access.warnings)) { Text($0.text).foregroundStyle(AstraStyle.text).padding(.vertical, 8) }
@@ -467,7 +470,7 @@ private struct GitHubAccessView: View {
                 ForEach(list.items) { item in
                     Button("#\(item.id.number) \(item.title)") {
                         if reader.connection == connection { reader.selected = item.id }
-                    }.buttonStyle(.link)
+                    }.astraButtonStyle(.link)
                 }
                 if list.more { Text("First \(list.items.count) shown.").font(.astra(.caption)) }
             }.padding(.vertical, 12)
@@ -540,7 +543,7 @@ struct CompanionGitHubCards: View {
             Button("Identify pull request in GitHub…") {
                 workspace.showGitHubPanel()
             }
-            .buttonStyle(.link)
+            .astraButtonStyle(.link)
             .help("Enter owner/repo#number to identify this pull request")
         }
     }

@@ -141,7 +141,6 @@ private struct WorkDisclosure<Label: View>: View {
     let identifier: String
     @ViewBuilder let label: () -> Label
     @Environment(\.chatPalette) private var palette
-    @State private var hovering = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -155,10 +154,9 @@ private struct WorkDisclosure<Label: View>: View {
             .frame(minHeight: 25)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .focused($focused)
-        .onHover { hovering = $0 }
-        .foregroundStyle(palette?.text.color ?? (hovering || focused ? AstraStyle.text : AstraStyle.muted))
+        .foregroundStyle(palette?.text.color ?? (focused && AstraInputMode.shared.keyboard ? AstraStyle.text : AstraStyle.muted))
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier(identifier)
         .help(expanded ? "Hide details" : "Show details")

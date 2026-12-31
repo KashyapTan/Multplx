@@ -61,7 +61,7 @@ import SwiftUI
                             Text(failure).foregroundStyle(.secondary)
                             if let scope, scope != statusOnly {
                                 Button("Check status only") { statusOnly = scope; reload = UUID() }
-                                    .buttonStyle(.link)
+                                    .astraButtonStyle(.link)
                             }
                         } else if workspace.demo {
                             Text("Checkout unavailable in this preview.").foregroundStyle(.secondary)
@@ -166,7 +166,7 @@ import SwiftUI
             .help("Checked \(value.observed.formatted()). Submodules excluded.")
             .font(.astra(.caption)).foregroundStyle(.secondary)
         if value.scope.managed {
-            ProjectWorkReview(target: value.scope.target).buttonStyle(.link).environment(host)
+            ProjectWorkReview(target: value.scope.target).astraButtonStyle(.link).environment(host)
         }
     }
 
@@ -235,7 +235,7 @@ struct GitRevisions: View {
                 WidgetSymbol(.copy, label: "Copy full \(label) commit ID")
                     .frame(width: 22, height: 22).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .help("Copy the full \(label) commit ID")
             .accessibilityLabel("Copy full \(label) commit ID")
             .accessibilityValue(sha)

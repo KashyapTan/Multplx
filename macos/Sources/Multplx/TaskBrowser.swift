@@ -62,7 +62,7 @@ struct TaskBoardToolbar: View {
                 .frame(maxWidth: 180).padding(.horizontal, 9).frame(height: 32)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).astraSelection(filter.project != nil)
+            .astraButtonStyle(.plain).astraSelection(filter.project != nil)
             .help("Filter tasks by project · \(projectName)")
             .accessibilityIdentifier("task-project-picker")
             .astraPopover(isPresented: $picking) {
@@ -237,7 +237,7 @@ struct TaskBrowser: View {
                             Button("Load more") {
                                 limit = tasks.count + TaskBoard.pageSize
                             }
-                            .buttonStyle(.plain).foregroundStyle(AstraStyle.muted)
+                            .astraButtonStyle(.plain).foregroundStyle(AstraStyle.muted)
                             .padding(.vertical, 10).accessibilityIdentifier("task-load-more")
                             .accessibilityHint("Show more completed tasks")
                         }
@@ -306,7 +306,6 @@ struct TaskBoardCard: View {
 
     @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 14
     @ScaledMetric(relativeTo: .callout) private var modelSize: CGFloat = 12
-    @State private var hovering = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -319,7 +318,7 @@ struct TaskBoardCard: View {
                     .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .help(task.cardTitle)
             .accessibilityLabel(Text(verbatim: task.cardTitle))
             .accessibilityValue(Text(verbatim: task.boardStatusLabel))
@@ -334,12 +333,11 @@ struct TaskBoardCard: View {
         .accessibilityElement(children: .contain)
         .background(AstraStyle.card, in: shape)
         .overlay {
-            shape.fill(selected ? AstraStyle.text.opacity(0.035) : (hovering ? AstraStyle.hover : .clear))
+            shape.fill(selected ? AstraStyle.text.opacity(0.035) : .clear)
                 .allowsHitTesting(false)
             shape.strokeBorder(selected ? AstraStyle.muted.opacity(0.7) : AstraStyle.line)
                 .allowsHitTesting(false)
         }
-        .onHover { hovering = $0 }
     }
 
     private var footer: some View {

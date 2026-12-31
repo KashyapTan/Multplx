@@ -143,7 +143,7 @@ struct AstraMenu<Label: View>: View {
 
     var body: some View {
         Button(action: show) { label.contentShape(Rectangle()) }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .disabled(!available)
             .focusable(available)
             .onKeyPress(keys: [.space, .return, .downArrow, .upArrow], phases: .down) { key in
@@ -169,7 +169,7 @@ struct AstraMenu<Label: View>: View {
 
     private func show() {
         guard available, !presented else { return }
-        navigation = AstraMenuNavigation(items)
+        navigation = AstraMenuNavigation(items, keyboard: AstraInputMode.shared.keyboard)
         let placement = location.placement()
         popup = Popup(placement: placement, dimensions: AstraMenuDimensions(items, placement: placement))
     }
@@ -196,8 +196,6 @@ struct AstraMenuLabel: View {
     let text: String
     let icon: String?
     let style: AstraMenuStyle
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovering = false
 
     var body: some View {
         let regular = style == .regular
@@ -219,8 +217,7 @@ struct AstraMenuLabel: View {
             }
         }
         .foregroundStyle(AstraStyle.text)
-        .background(hovering && enabled ? AstraStyle.selection : bordered ? AstraStyle.card : .clear, in: shape)
+        .background(bordered ? AstraStyle.card : .clear, in: shape)
         .overlay { if bordered { shape.strokeBorder(AstraStyle.line).allowsHitTesting(false) } }
-        .onHover { hovering = $0 }
     }
 }

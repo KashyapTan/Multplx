@@ -112,7 +112,7 @@ struct ConcurrencySettings: View {
                     .disabled(!host.hasLiveSnapshot || busy)
             }
             TextField("Concurrent agents", text: $draft, prompt: Text("—"))
-                .textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit()
+                .textFieldStyle(.plain).astraKeyboardFocus().multilineTextAlignment(.trailing).monospacedDigit()
                 .onSubmit { submit() }
                 .disabled(!host.hasLiveSnapshot || busy || reviewed == nil)
                 .padding(.horizontal, 10).frame(width: 102, height: 36)

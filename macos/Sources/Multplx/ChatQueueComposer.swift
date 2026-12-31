@@ -252,7 +252,7 @@ struct ChatPendingMessages: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .help(drafts.expanded ? "Hide queued messages" : "Show queued messages")
             .accessibilityValue(drafts.expanded ? "Expanded" : "Collapsed")

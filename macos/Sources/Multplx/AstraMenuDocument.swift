@@ -41,12 +41,17 @@ struct AstraMenuAnchor: NSViewRepresentable {
 struct AstraMenuNavigation {
     enum Result: Equatable { case pass, handled, dismiss, choose(Int) }
     private(set) var index: Int?
-    var hovered: Int?
+    var hovered: Int? {
+        didSet { if hovered != nil { keyboard = false } }
+    }
     var highlight: Int? { hovered ?? index }
+    var keyboardHighlight: Int? { keyboard ? index : nil }
+    private var keyboard: Bool
     private var prefix = ""
     private var lastKey: TimeInterval = 0
 
-    init(_ items: [AstraMenuItem] = []) {
+    init(_ items: [AstraMenuItem] = [], keyboard: Bool = true) {
+        self.keyboard = keyboard
         index = items.firstIndex { $0.enabled && $0.selected == true } ?? items.firstIndex(where: \.enabled)
     }
 
@@ -58,6 +63,9 @@ struct AstraMenuNavigation {
             index = hovered
             self.hovered = nil
         }
+        // The modal monitor handles arrows and typeahead before SwiftUI.
+        // An accepted key restores the cue even after a pointer-open.
+        keyboard = true
         let indices = items.indices.filter { items[$0].enabled }
         switch event.keyCode {
         case 48, 53: return .dismiss
@@ -151,7 +159,7 @@ struct AstraMenuDocument: View {
     }
 
     private func row(_ item: AstraMenuItem, index: Int) -> some View {
-        let active = navigation.highlight == index
+        let active = navigation.keyboardHighlight == index
         return Button(role: item.destructive ? .destructive : nil) { choose(index) } label: {
             HStack(spacing: 8) {
                 if let product = item.product { ProviderMark(product: product, size: 15) }
@@ -169,7 +177,7 @@ struct AstraMenuDocument: View {
             .background(active ? AstraStyle.selection : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .disabled(!item.enabled)
         .focusEffectDisabled()
         .accessibilityLabel(Text(verbatim: item.title))

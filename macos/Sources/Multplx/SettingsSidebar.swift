@@ -74,10 +74,10 @@ struct SettingsSidebar: View {
             Button { searching = true } label: {
                 AstraIcon("search", size: 14).foregroundStyle(AstraStyle.muted)
             }
-            .buttonStyle(.plain).keyboardShortcut("k", modifiers: .command)
+            .astraButtonStyle(.plain).keyboardShortcut("k", modifiers: .command)
             .accessibilityLabel("Focus settings search")
             TextField("", text: $search.query)
-                .textFieldStyle(.plain).focused($searching)
+                .textFieldStyle(.plain).astraKeyboardFocus().focused($searching)
                 // AppKit dims the default placeholder a second time. Render
                 // the hint in the same full-contrast color as the search icon.
                 .overlay(alignment: .leading) {
@@ -98,7 +98,7 @@ struct SettingsSidebar: View {
                 Button { clear() } label: {
                     AstraIcon("x", size: 13).frame(width: 19, height: 24).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityLabel("Clear search")
+                .astraButtonStyle(.plain).accessibilityLabel("Clear search")
                 .accessibilityIdentifier("settings-search-clear")
             } else {
                 Text("⌘K").font(.astra(size: 12)).foregroundStyle(AstraStyle.muted).accessibilityHidden(true)
@@ -155,7 +155,7 @@ struct SettingsSidebar: View {
                     .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(selected)
+                .astraButtonStyle(.plain).astraSelection(selected)
                 .accessibilityLabel(Text(verbatim: match.label + ", " + match.location))
                 .accessibilityIdentifier("settings-result-" + match.id)
                 .accessibilityAddTraits(selected ? .isSelected : [])
@@ -186,7 +186,7 @@ struct SettingsSidebar: View {
                     .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(section == page)
+                .astraButtonStyle(.plain).astraSelection(section == page)
                 .keyboardShortcut(page.shortcut.map { KeyboardShortcut(KeyEquivalent(Character($0)), modifiers: [.option, .command]) })
                 .focused($focusedSection, equals: page)
                 .onMoveCommand { direction in

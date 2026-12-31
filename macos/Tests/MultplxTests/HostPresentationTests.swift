@@ -74,6 +74,20 @@ private final class DelayedConsumer: TaskExecutor {
 
 @Suite(.serialized) @MainActor
 struct HostPresentationTests {
+    @Test func hoverChangesOnlyAnEnabledControl() {
+        for increased in [false, true] {
+            for enabled in [false, true] {
+                for hovered in [false, true] {
+                    let opacity = AstraControlAppearance.hoverOpacity(
+                        enabled: enabled, hovered: hovered, increasedContrast: increased)
+                    if enabled && hovered {
+                        #expect(opacity >= (increased ? 0.9 : 0.8) && opacity < 1)
+                    } else { #expect(opacity == 1) }
+                }
+            }
+        }
+    }
+
     @Test func allSevenPhasesKeepDomainRestrictionsDuringSync() async throws {
         let peer = PresentationPeer()
         let host = NativeHostStore(home: AgentFixture.home, transport: peer)

@@ -33,7 +33,9 @@ struct ComposerPromptSuggestion: Equatable {
               !current.target.executionID.isEmpty, Self.eligible(current),
               !current.paused, !current.archived, current.queue.isEmpty,
               current.pendingApplicationApproval != true, current.needsSessionRecovery != true,
-              !snapshot.questions.contains(where: { $0.target == current.target }),
+              !snapshot.questions.contains(where: {
+                  $0.target == current.target && !["answered", "superseded"].contains($0.status)
+              }),
               !snapshot.modelRequests.contains(where: { $0.target == current.target }),
               let provider = snapshot.providers.first(where: { $0.id == current.provider }),
               ProviderAccount(provider).status == .connected,
@@ -69,23 +71,36 @@ struct ComposerPromptSuggestion: Equatable {
     var help: String { "Suggested prompt — " + text + "\nPress Tab to insert or Escape to dismiss." }
 }
 
-/// Overlay only. The ghost contributes neither editor content nor a new focus stop.
+/// Reserve the key's width even for a long suggestion in the compact composer.
+/// The text is never part of the draft and the key adds no Tab stop.
 struct ComposerPromptHint: View {
     let suggestion: ComposerPromptSuggestion
     let size: CGFloat
+    let accept: () -> Void
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Text(verbatim: suggestion.text).font(.astra(size: size)).lineLimit(1)
-            Text("Tab").font(.astra(size: max(9, size - 3), weight: .medium))
-                .padding(.horizontal, 4).padding(.vertical, 1)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.55)))
-                .fixedSize()
+                .foregroundStyle(.primary.opacity(contrast == .increased ? 0.94 : 0.68))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false).accessibilityHidden(true)
+            Button(action: accept) {
+                HStack(spacing: 4) {
+                    Text("Tab").font(.astra(size: 11, weight: .semibold))
+                    Image(systemName: "arrow.right.to.line").font(.system(size: 10, weight: .medium))
+                }
+                .foregroundStyle(AstraStyle.text)
+                .padding(.horizontal, 6).frame(height: 20)
+                .background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.38)))
+                .frame(height: ComposerMetrics.minimumEditorHeight)
+                .contentShape(Rectangle())
+            }
+            .astraButtonStyle(.plain).focusable(false).fixedSize().layoutPriority(1)
+            .accessibilityIdentifier("composer-insert-suggestion")
+            .accessibilityLabel("Insert suggested prompt")
+            .help("Insert the suggestion as an editable draft")
         }
-        .foregroundStyle(.primary.opacity(contrast == .increased ? 0.9 : 0.54))
-        .padding(.top, ComposerMetrics.verticalTextInset)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

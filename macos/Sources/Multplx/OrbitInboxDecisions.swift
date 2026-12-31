@@ -251,7 +251,7 @@ struct OrbitInboxReply: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .buttonStyle(.plain)
+                        .astraButtonStyle(.plain)
                         .astraSelection(draft == choice)
                         .accessibilityAddTraits(draft == choice ? .isSelected : [])
                         .accessibilityIdentifier("chat-choice-\(index)")

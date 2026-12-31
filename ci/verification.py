@@ -10,7 +10,7 @@ import time
 
 REPO = "KashyapTan/Multplx"
 NAMESPACE = "multplx-mac-v1"
-STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink", "mac-pi",
+STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink",
           "swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
           "mac-app", "swift-tests", "ui-workspace-1", "ui-chat", "ui-workspace-2", "swift-coverage")
 
@@ -130,16 +130,20 @@ def plan():
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
         pr = event["pull_request"]
         head, base = pr["head"]["sha"], pr["base"]["sha"]
-        if parents != [base, head] or git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]:
+        if len(parents) != 2 or parents[1] != head or git("rev-parse", "HEAD") != os.environ["GITHUB_SHA"]:
             raise ValueError("Unexpected pull request merge checkout")
-        paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
-                                        text=True, errors="replace").split("\0")
-        out.update(affected(paths))
+        if parents[0] == base:
+            paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
+                                            text=True, errors="replace").split("\0")
+            out.update(affected(paths))
+        else:
+            summary.append("Base changed during scheduling. Run all Linux checks and disable release reuse.")
         attested = (canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main"
                     and valid_mac(pr.get("body") or "", keys, tree, head))
         summary.append("Verified signed native test result." if attested else
                        "Native Mac tests unverified. Use local preflight or manually run CI for the full Mac suite.")
-        out["label"] = "Verified PR " + proof(event["number"], tree, base, head, keys)
+        out["label"] = ("Verified PR " + proof(event["number"], tree, base, head, keys)
+                        if parents[0] == base else "PR checks on changed base")
     elif event_name == "push" and canonical:
         try:
             out["reuse"] = reusable(event, tree, parents, keys)

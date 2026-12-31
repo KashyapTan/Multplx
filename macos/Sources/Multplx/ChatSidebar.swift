@@ -99,7 +99,7 @@ struct ChatSidebar: View {
             .font(.astra(size: 13))
             .padding(12)
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
     }
 
     private func agentRow(_ row: ChatSidebarRow) -> some View {
@@ -165,21 +165,5 @@ struct ChatSidebar: View {
             }
         }
         .padding(.leading, CGFloat(min(row.depth, 3)) * 24)
-    }
-}
-
-extension View {
-    func astraSelection(_ selected: Bool) -> some View { modifier(SidebarHighlight(selected: selected)) }
-}
-
-private struct SidebarHighlight: ViewModifier {
-    let selected: Bool
-    @State private var hovered = false
-    func body(content: Content) -> some View {
-        content
-            .background(selected ? AstraStyle.selection : hovered ? AstraStyle.hover : .clear,
-                        in: RoundedRectangle(cornerRadius: 10))
-            .onHover { if hovered != $0 { hovered = $0 } }
-            .astraRenderTrace(.selection)
     }
 }
