@@ -15,6 +15,10 @@ The launcher starts the provider there while keeping the checkout root and opera
 In a release package the same files live directly under `runtime/`.
 Paths such as `.codex/hooks.json` in the CLI guides are relative to that provider directory.
 
+If you started Codex directly at the checkout root before upgrading to this layout, restart it with `multplx codex` to load the relocated turn-end hook.
+The old session keeps its shell command checks and warns on the next permitted shell command.
+Launcher-managed sessions already receive a separate turn-end hook.
+
 ## Operational home layout and state
 
 This section is the single owner of the top-level operational-home layout; Rust command help and the owning crate modules define exact child-file fields and mutation contracts.

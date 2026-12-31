@@ -4405,14 +4405,16 @@ pub(crate) fn run_installer(args: &[OsString]) -> i32 {
         )
         .map_err(|message| (1, message))?;
         if options.upgrade && verified_package.is_none() {
-            multplx_domain::lifecycle::home_seed::migrate_source_homes(&root, &home).map_err(
-                |error| {
+            let data = env::var_os("MX_DATA_OVERRIDE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("data"));
+            multplx_domain::lifecycle::home_seed::migrate_source_homes(&root, &home, &data)
+                .map_err(|error| {
                     (
                         1,
                         format!("source upgraded but private links need reconciliation: {error}"),
                     )
-                },
-            )?;
+                })?;
         }
         if cleanup_consent
             && let Some(plan) = &cleanup_plan

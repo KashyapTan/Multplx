@@ -38,7 +38,7 @@ pub struct HomeBinding {
     pub generation: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAllocation {
     pub version: u32,
@@ -106,17 +106,21 @@ fn relocate_instruction_links(home: &Path, root: &Path, runtime: &Path) -> Resul
     Ok(changed)
 }
 
-/// Migrate active private allocations, including those owned by another
-/// standing agent. Never treat a path in a registry alone as ownership.
-pub fn migrate_source_homes(root: &Path, owner: &Path) -> Result<(), String> {
+/// Migrate exact managed links in active private and Git-backed homes.
+/// A data override belongs to the caller, never to a nested agent.
+pub fn migrate_source_homes(
+    root: &Path,
+    owner: &Path,
+    data: &Path,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let mut moved = BTreeSet::new();
     let runtime = multplx_core::paths::cli_runtime(root);
     if runtime == root {
-        return Ok(());
+        return Ok(moved);
     }
-    let mut pending = vec![resolved(owner)];
+    let mut pending = vec![(resolved(owner), resolved(data))];
     let mut seen = BTreeSet::new();
-    while let Some(home) = pending.pop() {
-        let data = home.join("data");
+    while let Some((home, data)) = pending.pop() {
         if !seen.insert(home.clone()) || !data.is_dir() || resolved(&data) != data {
             continue;
         }
@@ -138,24 +142,34 @@ pub fn migrate_source_homes(root: &Path, owner: &Path) -> Result<(), String> {
                 continue;
             };
             let child = &allocation.binding.path;
-            if allocation.git_allocation.is_some()
-                || allocation.runtime_root != root
+            if allocation.runtime_root != root
                 || allocation.binding.owner_home != context.home
-                || verify_active_home(&allocation).is_err()
                 || super::fast_forward::validate_daemon_home(&context, id, child).is_err()
             {
                 continue;
             }
+            let Ok(lease) = verified_home_lease(&allocation) else {
+                continue;
+            };
+            // Run Git probes outside the publication lock, then check both
+            // receipts again under it before changing a link.
             let _lock = home_publication_lock(&data, &allocation.binding)?;
-            let current = read_home_allocation(&data, id)?.ok_or("home allocation disappeared")?;
-            if current.runtime_root == root && current.git_allocation.is_none() {
-                verify_active_home(&current)?;
-                relocate_instruction_links(child, root, &runtime)?;
-                pending.push(child.clone());
+            if read_home_allocation(&data, id)?.as_ref() != Some(&allocation) {
+                return Err("home allocation changed during upgrade".into());
             }
+            if let Some((store, observed)) = lease
+                && store.inspect(&observed.binding.allocation_id)? != observed
+            {
+                return Err("Git home lease changed during upgrade".into());
+            }
+            verify_home_directory(&allocation, child)?;
+            if relocate_instruction_links(child, root, &runtime)? {
+                moved.insert(child.clone());
+            }
+            pending.push((child.clone(), child.join("data")));
         }
     }
-    Ok(())
+    Ok(moved)
 }
 
 /// Keep private homes attached to the installed contract and harness skill paths.
@@ -439,6 +453,12 @@ pub fn verify_retired_home(allocation: &HomeAllocation) -> Result<(), String> {
 
 /// Verify the leased directory before starting a new persistent process.
 pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
+    verified_home_lease(allocation).map(drop)
+}
+
+fn verified_home_lease(
+    allocation: &HomeAllocation,
+) -> Result<Option<(super::worktree::Store, super::worktree::Allocation)>, String> {
     if allocation.state != "active" {
         return Err("persistent home is not active".into());
     }
@@ -448,6 +468,7 @@ pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
         let current = store.inspect(&git.binding.allocation_id)?;
         if current.binding != git.binding
             || current.state != super::worktree::State::Active
+            || current.binding.task_id != allocation.binding.id
             || current.owner_home != allocation.binding.owner_home
             || !current.binding.persistent
             || Path::new(&current.binding.path) != allocation.binding.path
@@ -461,8 +482,9 @@ pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
         {
             return Err("persistent Git home identity cannot be verified".into());
         }
+        return Ok(Some((store, current)));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Clone, Debug)]

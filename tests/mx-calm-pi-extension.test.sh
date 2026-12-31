@@ -192,6 +192,9 @@ test_home_resolution() {
   cp "$PI_OPERATIONAL_INPUT" "$fixture/project/.pi/extensions/lib/mx-operational-input.ts"
   link_pi_fixture_packages "$fixture/project/node_modules"
   printf '%s\n' '{"type":"module"}' >"$fixture/project/package.json"
+  mkdir -p "$fixture/project/cli/Runtime" "$fixture/project/bin"
+  cp -R "$fixture/project/.pi" "$fixture/project/cli/Runtime/"
+  ln -s ../../bin "$fixture/project/cli/Runtime/bin"
 
   out=$(cd "$fixture/launch-cwd" && \
     EXT="$fixture/project/.pi/extensions/mx-calm.ts" \
@@ -201,7 +204,7 @@ test_home_resolution() {
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const extension = await import(`${pathToFileURL(process.env.EXT).href}?home=${Date.now()}`);
+let extension = await import(`${pathToFileURL(process.env.EXT).href}?home=${Date.now()}`);
 
 function registerCalm() {
   const handlers = new Map();
@@ -261,6 +264,15 @@ calm.sessionStart({ reason: "startup" }, context);
 await calm.calmCommand.handler("", context);
 if (readFileSync(`${process.env.EXTENSION_HOME}/config/calm`, "utf8") !== "on\n") {
   throw new Error("Calm did not derive the Multplx home from its extension path");
+}
+const source = `${process.env.EXTENSION_HOME}/cli/Runtime`;
+extension = await import(pathToFileURL(`${source}/.pi/extensions/mx-calm.ts`).href);
+calm = registerCalm();
+calm.sessionStart({ reason: "startup" }, context);
+await calm.calmCommand.handler("", context);
+if (readFileSync(`${process.env.EXTENSION_HOME}/config/calm`, "utf8") !== "off\n" ||
+    existsSync(`${source}/config/calm`)) {
+  throw new Error("direct source startup split the persistent Calm preference");
 }
 if (existsSync(`${process.cwd()}/config/calm`)) {
   throw new Error("Calm wrote its preference under Pi's launch directory");

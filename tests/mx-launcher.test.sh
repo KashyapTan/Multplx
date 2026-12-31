@@ -288,6 +288,45 @@ test_managed_clone_and_linked_worktree_refusal() {
 
 # The old updater performs its refresh before it rebuilds. The first code
 # aware of the new layout is the resulting launcher-install --upgrade.
+test_upgrade_retargets_git_homes_and_nested_agents() {
+  local folder="$TMP_ROOT/git-homes" root="$TMP_ROOT/flat-git" project="$TMP_ROOT/git-project"
+  local owner="$folder/owner" data="$folder/alternate-data" child token home rev
+  local isolated=(env -i PATH="$PATH" HOME="$folder/user" TMPDIR="$folder" \
+                  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null MX_MULTICALL_EXPLICIT=1)
+  local args=(--root "$root" --home "$owner" --bin-dir "$folder/bin" \
+              --config-dir "$folder/config" --data-dir "$owner/data")
+  make_runtime "$root"
+  mkdir -p "$folder/user" "$owner"/{data,state,config,projects} "$data"
+  "${isolated[@]}" "$RUST_BINARY" launcher-install "${args[@]}" >/dev/null \
+    || fail "could not install a flat source tree for Git leases"
+  "${isolated[@]}" git init -q -b main "$project"
+  "${isolated[@]}" git -C "$project" -c user.name=Test -c user.email=test@example.invalid \
+    commit --allow-empty -qm initial || fail "could not create test project"
+  rev=$(git -C "$project" rev-parse HEAD)
+  isolated+=(MX_ROOT_OVERRIDE="$root" MX_AGENT_CHARTER="Test assignment")
+  local parent=("${isolated[@]}" MX_HOME="$owner" MX_DATA_OVERRIDE="$data" "$RUST_BINARY")
+  "${parent[@]}" worktree acquire "$project" --request git-own --task git-own --attempt attempt-git \
+    --base "$rev" --persistent >"$folder/lease.json" || fail "could not acquire a Git home"
+  child=$(jq -er '.binding.path' "$folder/lease.json") || fail "missing Git home path"
+  token=$(jq -er '.binding.allocation_id' "$folder/lease.json") || fail "missing Git lease"
+  "${parent[@]}" home-seed git-own "$child" --no-projects --git-allocation "$project" "$token" \
+    >/dev/null || fail "could not seed a Git home"
+  "${isolated[@]}" MX_HOME="$child" "$RUST_BINARY" home-seed subown "$folder/nested" --no-projects \
+    >/dev/null || fail "could not seed a nested home"
+  [ -f "$data/.home-allocation-git-own.json" ] && [ -f "$child/data/.home-allocation-subown.json" ] \
+    || fail "data override did not exercise separate parent and child stores"
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$folder/previous-skills"
+  printf '# Contributor guide\n' >"$root/AGENTS.md"
+  "${parent[@]}" launcher-install --upgrade "${args[@]}" >/dev/null || fail "Git home upgrade failed"
+  for home in "$child" "$folder/nested"; do
+    cmp -s "$home/AGENTS.md" "$root/cli/Runtime/AGENTS.md" && \
+      [ -f "$home/.agents/skills/recap/SKILL.md" ] || fail "lost runtime links in $home"
+  done
+  pass "source upgrades follow persistent Git leases and nested agents with a custom data directory"
+}
+
 test_upgrade_retargets_existing_private_homes() {
   local case_dir="$TMP_ROOT/moved-runtime" root="$TMP_ROOT/old-runtime" owner="$TMP_ROOT/owner" home
   make_runtime "$root"
@@ -364,7 +403,7 @@ test_source_contract_isolated_from_contributor_guidance() {
     [ -x "$(cat "$record/cwd")/bin/mx-lock.sh" ] || fail 'source hook cannot locate the CLI scripts'
     if [ "$harness" = codex ]; then
       grep -Fxq 'project_root_markers=[]' "$record"/arg.* || fail 'Codex still discovers the contributor guide'
-    elif grep -Fxq 'project_root_markers=[]' "$record"/arg.*; then
+    elif [ "$(cat "$record/argc")" -gt 0 ] && grep -Fxq 'project_root_markers=[]' "$record"/arg.*; then
       fail "Codex discovery setting reached $harness"
     fi
   done
@@ -723,6 +762,7 @@ test_verified_artifact_upgrade_and_broken_download_recovery
 test_plan13_adapters_are_exec_only
 test_managed_clone_and_linked_worktree_refusal
 test_upgrade_retargets_existing_private_homes
+test_upgrade_retargets_git_homes_and_nested_agents
 test_source_contract_isolated_from_contributor_guidance
 test_harness_cwd_arguments_environment_and_backend
 test_workspace_default_and_explicit_shell_grammar

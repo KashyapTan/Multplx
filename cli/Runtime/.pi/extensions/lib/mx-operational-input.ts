@@ -1,6 +1,20 @@
 import { spawnSync } from "node:child_process";
+import { lstatSync, readlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+// A source checkout keeps Pi assets below the owner of bin, state and config.
+// Flat releases and seeded private homes continue to own their own state.
+export function multplxRoot(extensionUrl: string): string {
+  const assets = resolve(dirname(fileURLToPath(extensionUrl)), "../..");
+  const bin = resolve(assets, "bin");
+  if (assets.endsWith("/cli/Runtime") &&
+      lstatSync(bin, { throwIfNoEntry: false })?.isSymbolicLink() &&
+      readlinkSync(bin) === "../../bin") {
+    return resolve(assets, "../..");
+  }
+  return assets;
+}
 
 const operationalInputScript =
   process.env.MX_OPERATIONAL_INPUT_SCRIPT ||

@@ -372,6 +372,19 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
     lines.push(broker.line);
     let mut seen = HashSet::new();
     let mut nudges = Vec::new();
+    // The registry identifies the active data directory, even for an
+    // MX_DATA_OVERRIDE. Managed links move independently of Git updates.
+    let root = fs::canonicalize(&context.root).unwrap_or_else(|_| context.root.clone());
+    let data = registry
+        .parent()
+        .map_or_else(|| context.home.join("data"), Path::to_owned);
+    let migrated = super::home_seed::migrate_source_homes(&root, &context.home, &data)
+        .unwrap_or_else(|error| {
+            lines.push(format!(
+                "standing-agent links retained for reconciliation: {error}"
+            ));
+            Default::default()
+        });
     let mut records = Vec::<(String, String, String)>::new();
     if let Ok(entries) = fs::read_dir(state) {
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -414,7 +427,6 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
         }
         let raw = PathBuf::from(&home);
         let resolved = fs::canonicalize(&raw).unwrap_or(raw.clone());
-        let root = fs::canonicalize(&context.root).unwrap_or_else(|_| context.root.clone());
         if resolved == root || !seen.insert(resolved.clone()) {
             continue;
         }
@@ -429,7 +441,8 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
         };
         // Private homes are not Git checkouts: refresh only their verified
         // runtime aliases, preserving any uncertain legacy/local instructions.
-        match super::home_seed::read_home_allocation(&context.home.join("data"), &id) {
+        let links_moved = migrated.contains(&resolved);
+        match super::home_seed::read_home_allocation(&data, &id) {
             Ok(Some(allocation)) if allocation.git_allocation.is_none() => {
                 let result = if allocation.binding.path != resolved
                     || allocation.binding.owner_home
@@ -453,7 +466,7 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
                         lines.push(format!(
                             "standing agent {id}: current runtime instructions linked"
                         ));
-                        if (reread || moved) && !window.is_empty() {
+                        if (reread || moved || links_moved) && !window.is_empty() {
                             nudges.push(format!("mx-{id}"));
                         }
                     }
@@ -476,7 +489,7 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
             true,
             true,
         );
-        if outcome.status == Status::Updated && !window.is_empty() {
+        if (outcome.status == Status::Updated || links_moved) && !window.is_empty() {
             nudges.push(format!("mx-{id}"));
         }
         lines.push(outcome.line);
