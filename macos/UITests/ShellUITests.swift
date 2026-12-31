@@ -97,7 +97,11 @@ extension MultplxUITests {
             fullscreenOrigin.withOffset(CGVector(dx: frame.midX - fullscreenFrame.minX,
                                                  dy: frame.midY - fullscreenFrame.minY)).click()
         }
-        fullscreenOrigin.withOffset(CGVector(dx: menuX - fullscreenFrame.minX, dy: 1)).hover()
+        // A fullscreen window can start below the camera housing. Reveal
+        // the menu at the display edge, in the same coordinates as XCTest.
+        let screen = try displayFrame(containing: fullscreenFrame)
+        fullscreenOrigin.withOffset(CGVector(dx: menuX - fullscreenFrame.minX,
+                                             dy: screen.minY - fullscreenFrame.minY)).hover()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: statusItem)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed)
         click(at: statusItem)
@@ -157,6 +161,16 @@ extension MultplxUITests {
 
 extension WorkspaceUITestCase {
     @MainActor
+    func displayFrame(containing frame: CGRect) throws -> CGRect {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        var display: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        try requireSetup(CGGetDisplaysWithPoint(center, 1, &display, &count) == .success && count == 1,
+                         "Could not locate the test window's display")
+        return CGDisplayBounds(display)
+    }
+
+    @MainActor
     func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
         // XCTest attempts to scroll already-visible controls in the nested
         // transcript and queue. Click their measured window positions.
@@ -175,7 +189,9 @@ extension WorkspaceUITestCase {
     func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
             .withOffset(CGVector(dx: -1, dy: 0))
-        edge.click(forDuration: 0.2, thenDragTo: edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0)))
+        // Let AppKit process the last live-resize event before mouse-up.
+        let destination = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
+        edge.click(forDuration: 0.2, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             abs(window.frame.width - width) < 6
         }, object: nil)

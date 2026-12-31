@@ -334,6 +334,16 @@ extension ChatUITests {
         let send = button("chat-composer-send", app)
         try checkSingleLineComposer(app, home: true)
 
+        // Exercise the above-button placement with the composer at the screen edge.
+        // A restored window can leave room for a system popover below the button.
+        let window = app.windows["Multplx"]
+        let frame = window.frame
+        let screen = try displayFrame(containing: frame)
+        let title = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.width / 2, dy: 10))
+        if frame.maxY < screen.maxY {
+            title.click(forDuration: 0.2, thenDragTo: title.withOffset(CGVector(dx: 0, dy: screen.maxY - frame.maxY)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
         draft("Keep this draft", in: app)
         XCTAssertEqual(context.label, "Context window")
         XCTAssertEqual(context.value as? String, "Unavailable")
