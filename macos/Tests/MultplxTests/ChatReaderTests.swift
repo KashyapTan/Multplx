@@ -1,6 +1,7 @@
 import ScrollChrome
 import SwiftUI
 import Testing
+import WebKit
 @testable import Multplx
 
 private extension ChatPeer {
@@ -437,6 +438,12 @@ extension ChatReaderTests {
             guard let row = plot(index) else { return false }
             let rect = row.convert(row.bounds, to: clip)
             return rect.minY <= clip.bounds.minY && rect.maxY >= clip.bounds.minY
+        }
+        // The short HTML fragment initially reserves a width-dependent placeholder.
+        // Measure the round trip from its rendered layout, after WebKit has fitted it.
+        try await view.wait(for: "inline report fitted before resizing") {
+            guard let web = view.views(WKWebView.self).first else { return false }
+            return !web.isLoading && web.estimatedProgress == 1 && (80..<220).contains(web.bounds.height)
         }
         try await view.wait(for: "opening at the end", until: tail)
         try await resize(696)

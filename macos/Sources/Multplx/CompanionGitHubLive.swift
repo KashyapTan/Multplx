@@ -235,20 +235,15 @@ final class GitHubSessionPulls {
 }
 
 extension CompanionGitHubReader {
-    private var readableRepositories: Set<GitHubRepository> {
-        guard let connection else { return [] }
-        return connection.account.registration.usesCLI ? allowed : Set(access?.repositories ?? [])
-    }
-
     func liveKey(sessionID: String?, pulls: [GitHubPull], active: Bool) -> GitHubSessionPulls.Key {
         .init(sessionID: sessionID, generation: live.generation, account: connection?.account,
-              repositories: readableRepositories, pulls: pulls, active: active)
+              repositories: Set(pulls.filter(canRead).map { GitHubRepository(pull: $0) }), pulls: pulls, active: active)
     }
 
     func canRead(_ pull: GitHubPull) -> Bool {
-        guard let registration = connection?.account.registration, registration.site == pull.site else { return false }
+        guard let registration = connection(for: pull.site)?.account.registration else { return false }
         let repo = GitHubRepository(pull: pull)
-        return registration.usesCLI ? allowed.contains(repo) : access?.repositories.contains(repo) == true
+        return registration.usesCLI || access?.repositories.contains(repo) == true
     }
 
     func sessionSummary(_ pull: GitHubPull) -> GitHubPullSummary? { live.summaries[pull] }

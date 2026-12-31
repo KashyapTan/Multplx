@@ -558,18 +558,13 @@ extension CompanionGitHubTests {
         #expect(reader.access == nil)
         reader.confirm(discoverAccess: true)
         await reader.operation?.value
-        #expect(reader.access?.organizations == ["team"])
-        let repo = try #require(reader.access?.repositories.first)
-        reader.discover(repo)
-        await reader.operation?.value
-        #expect(reader.issue == .selection)
-        #expect(try !String(contentsOf: commands, encoding: .utf8).contains("repos/team/project"))
-        reader.allow(repo, enabled: true)
+        #expect(reader.access == nil)
+        let repo = try #require(GitHubRepository("github.com/team/project"))
         reader.discover(repo)
         await reader.operation?.value
         #expect(reader.discovery?.items.first?.title == "Topic")
-        reader.allow(repo, enabled: false)
-        #expect(reader.discovery == nil && reader.allowed.isEmpty)
+        let calls = try String(contentsOf: commands, encoding: .utf8)
+        #expect(!calls.contains("user/repos") && !calls.contains("user/orgs"))
         try "75\n".write(to: account, atomically: true, encoding: .utf8)
         reader.refreshAccess()
         await reader.operation?.value

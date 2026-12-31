@@ -409,6 +409,8 @@ Review any paused messages before choosing **Resume queue**.
 
 Try asking an agent, “Show how a change moves from draft to review as a Mermaid flowchart.”
 When the reply is complete, the diagram appears alongside the explanation.
+Hover over a visual or focus its controls to reveal the toolbar.
+Scroll within an oversized preview to see more.
 Choose **Expand preview** to fill the window, **Show source** to inspect the markup or **Copy source** to reuse it.
 
 For a flowchart or sequence diagram, ask for a simple `mermaid` code block.
@@ -761,7 +763,8 @@ Open **Settings → GitHub** to see the accounts detected by GitHub CLI, includi
 Check the hostname and username before choosing **Connect**.
 Multplx can reuse a verified active login.
 For an inactive account, **Switch…** asks whether to change the account used by other GitHub CLI commands on that host.
-Under **Repositories**, check **Account** before turning on access for each repository.
+Each connected CLI host can read pull requests available to its verified account, including repositories absent from search.
+Use the full pull request URL to identify the host.
 The reader can show pull requests and checks.
 It cannot publish or merge.
 Access is independent of provider sign-in and local project registration.
@@ -779,7 +782,7 @@ Access is independent of provider sign-in and local project registration.
   Never enter a token or client secret.
 
 Choose **Refresh GitHub accounts and access** after sign-in, permission or SSO changes.
-Large repository lists can be incomplete.
+GitHub App connections remain limited to the repositories selected for that installation.
 Disconnect locally or open **Review GitHub access → Review or revoke on GitHub** to withdraw the grant.
 Revoking GitHub CLI access affects other CLI sessions.
 

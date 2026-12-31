@@ -64,9 +64,9 @@ private struct DiscoveryFixture {
           user/orgs\?*) echo '[]' ;;
           user/repos\?*)
             : > "$HOME/listed-$3"
-            if [ -f "$HOME/changed" ]; then : > "$HOME/switch"; fi
             printf '[{"full_name":"team/common"},{"full_name":"%s/project"}]' "$login" ;;
           repos/team/common/pulls\?*)
+            if [ -f "$HOME/changed" ]; then : > "$HOME/switch"; fi
             printf '[{"number":8,"state":"open","title":"%s","base":{"repo":{"full_name":"team/common"}}}]' "$login" ;;
           *) : > "$HOME/unexpected"; exit 5 ;;
         esac
@@ -117,15 +117,14 @@ struct CompanionGitHubDiscoveryTests {
         await fixture.scan()
         #expect(!reader.cliMissing && reader.accounts.count == 4 && reader.issue == nil)
         try await fixture.connect("first")
-        reader.allow(repo, enabled: true)
         try fixture.mark("missing")
         await fixture.scan()
         #expect(reader.cliMissing && reader.accounts.isEmpty)
-        #expect(reader.connection?.identity.user.login == "first" && reader.allowed == [repo])
+        #expect(reader.connection?.identity.user.login == "first" && reader.connection(for: repo.site) != nil)
         try FileManager.default.removeItem(at: fixture.home.appending(path: "missing"))
         await fixture.scan()
         #expect(!reader.cliMissing && reader.accounts.count == 4)
-        #expect(reader.connection?.identity.user.login == "first" && reader.allowed == [repo])
+        #expect(reader.connection?.identity.user.login == "first" && reader.connection(for: repo.site) != nil)
     }
 
     @Test func firstSettingsScanCanStartDuringAWidgetRead() async throws {
@@ -138,7 +137,6 @@ struct CompanionGitHubDiscoveryTests {
         reader.confirm(discoverAccess: true)
         await reader.operation?.value
         #expect(reader.accounts.map(\.login) == ["first"])
-        reader.allow(repo, enabled: true)
         reader.discover(repo)
         let read = try #require(reader.operation)
         reader.refreshAccounts()
@@ -158,7 +156,6 @@ struct CompanionGitHubDiscoveryTests {
         await fixture.scan()
         try await fixture.connect("first")
         let repo = try #require(GitHubRepository("github.com/team/common"))
-        reader.allow(repo, enabled: true)
         reader.selected = GitHubPull("team/common#8", site: repo.site)
         try fixture.mark("expired")
         reader.refreshAccounts()
@@ -171,14 +168,14 @@ struct CompanionGitHubDiscoveryTests {
         await scan.value
         #expect(reader.discovery == nil && reader.selected == nil)
         #expect(reader.accounts.first(where: { $0.login == "dev" })?.state == .error)
-        #expect(reader.connection?.identity.user.login == "first" && reader.allowed == [repo])
+        #expect(reader.connection?.identity.user.login == "first" && reader.connection(for: repo.site) != nil)
         reader.refreshAccounts()
         let accessScan = try #require(reader.accountScan)
         reader.refreshAccess()
         #expect(!accessScan.isCancelled)
         await accessScan.value
         await reader.operation?.value
-        #expect(reader.allowed == [repo] && reader.issue == nil)
+        #expect(reader.connection(for: repo.site) != nil && reader.issue == nil)
     }
 
     @Test func identityTransitionsReplaceOldScansAndDrainPendingRequestsOnCancel() async throws {
@@ -218,7 +215,6 @@ struct CompanionGitHubDiscoveryTests {
         await fixture.scan()
         try await fixture.connect("dev")
         let repo = try #require(GitHubRepository("git.example.test/team/common"))
-        reader.allow(repo, enabled: true)
         try fixture.mark("expired")
         reader.refreshAccounts()
         let scan = try #require(reader.accountScan)
@@ -227,7 +223,7 @@ struct CompanionGitHubDiscoveryTests {
         await scan.value
         await read.value
         #expect(reader.connection == nil && reader.issue == .signIn)
-        #expect(reader.access == nil && reader.discovery == nil && reader.allowed.isEmpty)
+        #expect(reader.access == nil && reader.discovery == nil)
         try await fixture.connect("first")
         #expect(reader.connection?.identity.user.login == "first" && reader.discovery == nil)
     }
@@ -268,7 +264,7 @@ struct CompanionGitHubDiscoveryTests {
         #expect(fixture.reader.accounts.last?.state == .error)
     }
 
-    @Test func enterpriseReuseSeparatesAllowListsAndPullsByAccount() async throws {
+    @Test func connectedSitesReadWithoutEnumeratingRepositories() async throws {
         let fixture = try DiscoveryFixture()
         defer { fixture.close() }
         let reader = fixture.reader
@@ -280,28 +276,26 @@ struct CompanionGitHubDiscoveryTests {
         #expect(account.registration.site.kind == .server && account.registration.usesCLI)
         let enterprise = try #require(GitHubRepository("git.example.test/team/common"))
         let personal = try #require(GitHubRepository("github.com/team/common"))
-        reader.allow(enterprise, enabled: true)
         reader.discover(enterprise)
         await reader.operation?.value
         #expect(reader.discovery?.items.first?.title == "dev")
         reader.selected = reader.discovery?.items.first?.id
         try await fixture.connect("first")
-        #expect(reader.access?.repositories.contains(personal) == true)
-        #expect(reader.allowed.isEmpty && reader.discovery == nil && reader.selected == nil)
-        reader.allow(enterprise, enabled: true)
-        #expect(reader.allowed.isEmpty)
-        reader.allow(personal, enabled: true)
-        try await fixture.connect("dev")
-        #expect(reader.allowed == [enterprise] && reader.connection?.account == account)
+        let work = try #require(GitHubPull("team/common#8", site: enterprise.site))
+        let home = try #require(GitHubPull("team/common#8", site: personal.site))
+        #expect(reader.canRead(work) && reader.canRead(home))
+        #expect(reader.connection(for: work.site)?.account == account)
+        #expect(reader.connection(for: home.site)?.identity.user.login == "first")
+        #expect(reader.access == nil && reader.discovery == nil && reader.selected == nil)
+        #expect(!fixture.has("listed-git.example.test") && !fixture.has("listed-github.com"))
         try await fixture.connect("dev_team")
         #expect(reader.connection?.account.registration.site.kind == .regional)
-        #expect(reader.access?.repositories.contains(where: { $0.name == "dev_team/project" }) == true)
         try fixture.mark("expired")
         await fixture.scan()
         #expect(reader.connection?.identity.user.login == "dev_team")
         #expect(reader.accounts.first(where: { $0.login == "dev" })?.state == .error)
         try await fixture.connect("first")
-        #expect(reader.allowed == [personal])
+        #expect(reader.canRead(home) && !reader.canRead(work))
         #expect(!fixture.has("switch"))
     }
 
@@ -312,7 +306,9 @@ struct CompanionGitHubDiscoveryTests {
         await fixture.scan()
         try await fixture.connect("first")
         let personal = try #require(GitHubRepository("github.com/team/common"))
-        reader.allow(personal, enabled: true)
+        reader.discover(personal)
+        await reader.operation?.value
+        #expect(reader.discovery != nil)
         let inactive = try #require(reader.accounts.first(where: { $0.login == "second" }))
         reader.connect(inactive)
         #expect(!reader.busy && !fixture.has("switch"))
@@ -321,7 +317,7 @@ struct CompanionGitHubDiscoveryTests {
         await reader.accountScan?.value
         #expect(fixture.has("switch"))
         #expect(reader.accounts.first?.login == "second" && reader.accounts.first?.active == true)
-        #expect(reader.connection?.account.id == 72 && reader.allowed.isEmpty)
+        #expect(reader.connection?.account.id == 72 && reader.discovery == nil)
         reader.connect(inactive, switchCLI: true)
         #expect(!reader.busy)
     }
@@ -338,7 +334,7 @@ struct CompanionGitHubDiscoveryTests {
             try fixture.mark(marker)
             try await fixture.connect("dev")
             #expect(reader.accountIssues[row.id] == .signIn && reader.connection == original)
-            #expect(!fixture.has("listed-git.example.test") && reader.access != nil)
+            #expect(!fixture.has("listed-git.example.test") && reader.access == nil)
         }
     }
 
@@ -349,37 +345,36 @@ struct CompanionGitHubDiscoveryTests {
         await fixture.scan()
         try fixture.mark("sso")
         try await fixture.connect("dev")
+        reader.discover(try #require(GitHubRepository("git.example.test/team/common")))
+        await reader.operation?.value
         #expect(reader.issue == .sso && reader.access == nil && reader.connection != nil)
         try fixture.mark("changed")
         try await fixture.connect("first")
+        reader.discover(try #require(GitHubRepository("github.com/team/common")))
+        await reader.operation?.value
         await reader.accountScan?.value
         #expect(reader.issue == .signIn && reader.connection == nil && reader.access == nil)
         #expect(reader.accounts.first?.login == "second")
-        #expect(reader.allowed.isEmpty && reader.discovery == nil)
+        #expect(reader.discovery == nil)
     }
 
-    @Test func lostAuthorizationPurgesOnlyTheAffectedReaderAndRevokedSelection() async throws {
+    @Test func lostAuthorizationPurgesOnlyTheAffectedHost() async throws {
         let fixture = try DiscoveryFixture()
         defer { fixture.close() }
         let reader = fixture.reader
         await fixture.scan()
         try await fixture.connect("first")
         let personal = try #require(GitHubRepository("github.com/team/common"))
-        reader.allow(personal, enabled: true)
         try await fixture.connect("dev")
         let enterprise = try #require(GitHubRepository("git.example.test/team/common"))
-        reader.allow(enterprise, enabled: true)
         reader.discover(enterprise)
         await reader.operation?.value
         reader.selected = try #require(reader.discovery?.items.first?.id)
-        reader.allow(enterprise, enabled: false)
-        #expect(reader.selected == nil && reader.discovery == nil && reader.allowed.isEmpty)
-        reader.allow(enterprise, enabled: true)
         try fixture.mark("expired")
         await fixture.scan()
         #expect(reader.connection == nil && reader.issue == .signIn && reader.access == nil)
-        #expect(reader.allowed.isEmpty)
+        #expect(reader.selected == nil && reader.discovery == nil)
         try await fixture.connect("first")
-        #expect(reader.allowed == [personal] && reader.issue == nil)
+        #expect(reader.connection(for: personal.site) != nil && reader.issue == nil)
     }
 }

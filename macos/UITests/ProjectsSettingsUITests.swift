@@ -178,28 +178,8 @@ extension MultplxUITests {
         revealSettingsControl(connect, in: settings)
         try requireSetup(ownsForeground(app) && connect.isEnabled, "Missing fixture account")
         connect.click()
-        let account = settings.buttons["github-account"]
-        expect(account, NSPredicate(format: "value == %@", "@personal · github.com"))
-        try requireSetup(account.wait(for: \.isEnabled, toEqual: true, timeout: 8), "Repository discovery did not finish")
-        revealSettingsControl(account, in: settings)
-
-        // Repositories are lazy. On shorter screens even a connected account
-        // can be the last visible row. Scroll its pane until the target exists
-        // without assuming which other repositories come first.
-        let pane = settings.scrollViews.containing(.button, identifier: "github-account").firstMatch
-        try requireSetup(pane.exists && !pane.frame.isEmpty && ownsForeground(app), "Missing GitHub settings pane")
-        let common = element("github-repository-tools/common", app)
-        for _ in 0..<6 {
-            if common.exists { break }
-            pane.scroll(byDeltaX: 0, deltaY: -pane.frame.height / 3)
-        }
-        revealSettingsControl(common, in: settings, paneAnchor: "github-account")
-        try requireSetup(common.isEnabled && ownsForeground(app), "Cannot select tools/common")
-        let allowed = try XCTUnwrap(common.value as? NSNumber)
-        try requireSetup(!allowed.boolValue, "Expected tools/common to require explicit access")
-        common.click()
-        let enabled = try XCTUnwrap(common.value as? NSNumber)
-        try requireSetup(enabled.boolValue, "Repository selection did not take effect")
+        XCTAssertTrue(connect.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(element("github-repository-tools/common", app).exists)
         selectSettings("settings-widgets", in: app)
         let enable = element("widget-enable-gitPullRequests", app)
         revealSettingsControl(enable, in: settings)
@@ -375,7 +355,7 @@ extension MultplxUITests {
     }
 
     @MainActor @objc
-    func testGitHubCLIAccountsKeepRepositoryChoicesSeparateAcrossSettingsPages() async throws {
+    func testGitHubCLIAccountsConnectWithoutRepositorySetupAcrossSettingsPages() async throws {
         let app = try await launch(profile: "github")
         draft("Review the checkout", in: app)
         app.typeKey(",", modifierFlags: .command)
@@ -388,50 +368,37 @@ extension MultplxUITests {
         revealSettingsControl(personal, in: settings)
         personal.click()
 
-        let account = settings.buttons["github-account"]
-        let common = element("github-repository-tools/common", app)
-        func checkRepositories(_ login: String, host: String, selected: Bool) throws {
-            expect(account, NSPredicate(format: "value == %@", "@\(login) · \(host)"))
-            revealSettingsControl(account, in: settings)
-            let repository = element("github-repository-" + login + "/desktop", app)
-            try requireSetup(repository.existsOrWait(timeout: 8), "Missing repositories for " + login)
-            revealSettingsControl(repository, in: settings)
-            revealSettingsControl(common, in: settings)
-            XCTAssertEqual(try XCTUnwrap(common.value as? NSNumber).boolValue, selected)
+        func choose(_ id: String) throws {
+            let entry = button("github-connect-" + id, app)
+            revealSettingsControl(entry, in: settings)
+            try requireSetup(entry.wait(for: \.isEnabled, toEqual: true, timeout: 8) && entry.isHittable,
+                             "Unavailable account " + id)
+            entry.click()
+        }
+        func checkConnected(_ id: String) {
+            XCTAssertTrue(app.buttons["github-connect-" + id].waitForNonExistence(timeout: 8))
+            XCTAssertFalse(element("github-repository-tools/common", app).exists)
             XCTAssertTrue(settings.buttons["settings-folders"].exists)
         }
-        func choose(_ label: String) throws {
-            revealSettingsControl(account, in: settings)
-            account.click()
-            let entry = app.buttons.matching(NSPredicate(
-                format: "identifier BEGINSWITH %@ AND (label == %@ OR title == %@)", "github-account-", label, label)).element
-            try requireSetup(entry.existsOrWait(timeout: 5) && entry.isEnabled && entry.isHittable,
-                             "Unavailable account " + label)
-            entry.click()
-            XCTAssertTrue(entry.waitForNonExistence(timeout: 5))
-        }
-        try checkRepositories("personal", host: "github.com", selected: false)
-        common.click()
-        XCTAssertTrue(try XCTUnwrap(common.value as? NSNumber).boolValue)
-        try choose("@workshop · forge.example.test")
-        try checkRepositories("workshop", host: "forge.example.test", selected: false)
-        XCTAssertFalse(element("github-repository-personal/desktop", app).exists)
+        checkConnected("github.com/personal")
+        try choose("forge.example.test/workshop")
+        checkConnected("forge.example.test/workshop")
         reviewWindow(app, named: "P08 GitHub")
         selectSettings("settings-folders", in: app)
         XCTAssertTrue(settings.textFields["projects-search"].existsOrWait(timeout: 8))
         selectSettings("settings-github", in: app)
-        try checkRepositories("workshop", host: "forge.example.test", selected: false)
-        try choose("@personal · github.com")
-        try checkRepositories("personal", host: "github.com", selected: true)
-        try choose("@second · github.com · Switch…")
+        checkConnected("forge.example.test/workshop")
+        try choose("github.com/personal")
+        checkConnected("github.com/personal")
+        try choose("github.com/second")
         let confirm = try sheetButton("Switch account", app)
         try sheetButton("Cancel", app).click()
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
-        try checkRepositories("personal", host: "github.com", selected: true)
+        checkConnected("github.com/personal")
         XCTAssertFalse(element("github-repository-second/desktop", app).exists)
-        try choose("@second · github.com · Switch…")
+        try choose("github.com/second")
         try sheetButton("Switch account", app).click()
-        try checkRepositories("second", host: "github.com", selected: false)
+        checkConnected("github.com/second")
         closeSheet(app, "Done")
         XCTAssertEqual(element("chat-composer", app).value as? String, "Review the checkout")
         try await observed([])

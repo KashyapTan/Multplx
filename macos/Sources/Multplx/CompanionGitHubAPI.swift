@@ -235,20 +235,6 @@ extension GitHubAPI {
         var repositories: [Repositories.Repo] = []
         if registration.usesCLI {
             try await checkCLI(account, identity: identity)
-            do {
-                organizations = try await collect("Organizations", warnings: &result.warnings) { page in
-                    let (items, more): ([GitHubUser], Bool) = try await get(.organizations, token: nil, page: page)
-                    return (items.map(\.login), more)
-                }
-            } catch GitHubError.denied {
-                result.warnings.append("Organization list unavailable. Check organization approval.")
-            } catch GitHubError.sso {
-                result.warnings.append(GitHubError.sso.localizedDescription)
-            }
-            repositories = try await collect("Repositories", warnings: &result.warnings) { page in
-                try await get(.accessible, token: nil, page: page)
-            }
-            try await checkCLI(account, identity: identity)
         } else {
             let installations = try await approvedInstallations(token)
             guard installations.first?.appId == identity.appID else { throw GitHubError.signIn }

@@ -63,7 +63,9 @@ struct CompanionGitHubView: View {
                     .padding(.vertical, 8)
                     .settingsTarget("github.add")
                 }
-                GitHubAccessView(reader: reader, select: select)
+                if reader.connection?.account.registration.usesCLI == false {
+                    GitHubAccessView(reader: reader)
+                }
                 SettingsGroup("Pull requests") {
                     pullRequests.padding(.vertical, 14)
                 }
@@ -161,7 +163,7 @@ struct CompanionGitHubView: View {
                 }
             }
             if let pull = reader.selected {
-                if let head = reader.notified, head.pull == pull, head.account == reader.connection?.account {
+                if let head = reader.notified, head.pull == pull, head.account == reader.connection(for: pull.site)?.account {
                     HStack(spacing: 6) {
                         AstraIcon("bell-dot", size: 14)
                         Text("Notification for \(head.sha)").font(.astra(.caption)).monospacedDigit().textSelection(.enabled)
@@ -205,7 +207,7 @@ struct CompanionGitHubView: View {
         } else if let pending = reader.candidate {
             identity(pending)
             Text(pending.account.registration.usesCLI
-                 ? "Confirm this account to list organizations and repositories. Choose which repositories Multplx can read."
+                 ? "Connect to read pull requests accessible to this CLI account."
                  : "Confirm this account and GitHub App to save authorization in Keychain and list selected repositories.")
             HStack {
                 Button("Connect") { reader.confirm(discoverAccess: true) }
@@ -225,7 +227,7 @@ struct CompanionGitHubView: View {
             HStack {
                 Button("Add another host") { manual() }
                     .accessibilityIdentifier("github-advanced")
-                Text("Connect to list repositories. Only selected repositories can be read.")
+                Text("Connect to read pull requests available to this account.")
                     .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)
             }
         } else {
@@ -389,7 +391,6 @@ private struct GitHubHostRow: View {
 
 private struct GitHubAccessView: View {
     let reader: CompanionGitHubReader
-    let select: (GitHubCLIAccount) -> Void
     @State private var filters: [GitHubAccount: String] = [:]
 
     var body: some View {
@@ -400,22 +401,7 @@ private struct GitHubAccessView: View {
                 if let connection = reader.connection {
                     let site = connection.account.registration.site
                     let label = "@\(connection.identity.user.login) · \(site.host)"
-                    if connection.account.registration.usesCLI {
-                        AstraMenu("Repository account", value: label, items: reader.accounts.map { row in
-                            let current = reader.connectedAccount(for: row) == connection
-                            return AstraMenuItem(row.label + (row.active ? "" : " · Switch…"), selected: current,
-                                                 enabled: row.state == .success && !current,
-                                                 id: "github-account-" + row.id) {
-                                guard reader.connection == connection, reader.accounts.contains(row) else { return }
-                                select(row)
-                            }
-                        })
-                        .frame(maxWidth: 300, alignment: .trailing)
-                        .disabled(reader.busy || reader.cliMissing)
-                        .accessibilityIdentifier("github-account")
-                    } else {
-                        Text(label).foregroundStyle(AstraStyle.muted)
-                    }
+                    Text(label).foregroundStyle(AstraStyle.muted)
                 } else {
                     Text("Connect an account above.").foregroundStyle(AstraStyle.muted)
                 }
@@ -463,17 +449,8 @@ private struct GitHubAccessView: View {
                         Image(systemName: "book.closed").foregroundStyle(AstraStyle.muted).accessibilityHidden(true)
                         Text(repository.name).textSelection(.enabled)
                         Spacer(minLength: 0)
-                        if !account.registration.usesCLI || reader.allowed.contains(repository) {
-                            AstraIconButton("Show pull requests for \(repository.name)", icon: "git-pull-request") {
-                                if reader.connection == connection { reader.discover(repository) }
-                            }
-                        }
-                        if account.registration.usesCLI {
-                            Toggle(repository.name, isOn: Binding(
-                                get: { reader.connection == connection && reader.allowed.contains(repository) },
-                                set: { if reader.connection == connection { reader.allow(repository, enabled: $0) } }
-                            )).labelsHidden().toggleStyle(.switch).astraControlHover().controlSize(.small)
-                                .accessibilityIdentifier("github-repository-" + repository.name)
+                        AstraIconButton("Show pull requests for \(repository.name)", icon: "git-pull-request") {
+                            if reader.connection == connection { reader.discover(repository) }
                         }
                     }.disabled(reader.busy).frame(minHeight: SettingsLayout.rowHeight)
                 }
@@ -563,7 +540,7 @@ struct CompanionGitHubCards: View {
             .help("Show or hide pull requests from this conversation")
             .accessibilityIdentifier("github-pull-requests")
         } else if !summary, let message = agent?.messages.last, GitHubPull.ambiguous(in: message.text) {
-            Button("Choose a repository in GitHub…") {
+            Button("Identify pull request in GitHub…") {
                 workspace.showGitHubPanel()
             }
             .astraButtonStyle(.link)
@@ -594,9 +571,12 @@ private struct GitHubCard: View {
 
     var body: some View {
         let session = workspace.displayedSessionID
+        let connectedCLI = reader.connection(for: pull.site)?.account.registration.usesCLI == true
+        let key = reader.liveKey(sessionID: session, pulls: [pull],
+                                 active: connectedCLI && !workspace.demo && active && phase == .active)
         VStack(alignment: .leading, spacing: 7) {
             header
-            if let connection = reader.connection, connection.account.registration.site == pull.site {
+            if let connection = reader.connection(for: pull.site) {
                 Text("Reading as @\(connection.identity.user.login)").font(.astra(.caption)).foregroundStyle(.secondary)
                 if let result = reader.snapshot(pull) {
                     GitHubSnapshotDetails(reader: reader, pull: pull, result: result)
@@ -610,7 +590,7 @@ private struct GitHubCard: View {
                                 if !workspace.notices.enabled && !watching {
                                     await workspace.notices.setEnabled(true)
                                 }
-                                guard session == workspace.displayedSessionID, connection == reader.connection,
+                                guard session == workspace.displayedSessionID, connection == reader.connection(for: pull.site),
                                       reader.watching(pull) == watching,
                                       watching || workspace.notices.enabled else { return }
                                 reader.watch(pull, target: target, notices: workspace.notices)
@@ -630,7 +610,9 @@ private struct GitHubCard: View {
                         }
                     }
                 }
-                if target != nil, let issue = reader.issue {
+                if connectedCLI, let issue = reader.sessionIssue(pull) {
+                    Text(issue.localizedDescription).foregroundStyle(.orange)
+                } else if target != nil, !connectedCLI, let issue = reader.issue {
                     Text(issue.localizedDescription).foregroundStyle(.orange)
                 }
             } else if target != nil {
@@ -644,6 +626,10 @@ private struct GitHubCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .task(id: key) {
+            guard session == workspace.displayedSessionID else { return }
+            await reader.observe(pulls: [pull], active: key.active, focused: true)
+        }
         .task(id: active && phase == .active && reader.watching(pull)) {
             while !Task.isCancelled && active && phase == .active && reader.watching(pull) {
                 do { try await Task.sleep(for: .seconds(90)) } catch { return }
@@ -666,9 +652,11 @@ private struct GitHubCard: View {
             .accessibilityLabel("Open \(pull.label) on GitHub")
             .help("Open \(pull.label) on GitHub")
             .accessibilityIdentifier("github-open-pr")
-            if let connection = reader.connection, connection.account.registration.site == pull.site {
+            if let connection = reader.connection(for: pull.site) {
                 Button {
-                    if session == workspace.displayedSessionID && reader.connection == connection { reader.refresh(pull) }
+                    guard session == workspace.displayedSessionID, reader.connection(for: pull.site) == connection else { return }
+                    if connection.account.registration.usesCLI { reader.refreshSession([pull], focused: true) }
+                    else { reader.refresh(pull) }
                 } label: {
                     ZStack {
                         AstraIcon("refresh", size: 15).opacity(reader.refreshing == pull ? 0 : 1)

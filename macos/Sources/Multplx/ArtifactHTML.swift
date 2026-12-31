@@ -7,6 +7,16 @@ import WebKit
 struct ArtifactHTML: NSViewRepresentable {
     let source: String
     var ask: ((String) -> Void)? = nil
+    struct Fit: Equatable {
+        let width, cap: CGFloat
+
+        func zoom(for size: CGSize) -> CGFloat {
+            // Prefer modest scaling over unreadably shrinking long reports.
+            max(0.8, min(1, width / max(1, size.width), cap / max(1, size.height)))
+        }
+    }
+    var fit: Fit?
+    var onHeight: ((CGFloat) -> Void)?
     let onFailure: () -> Void
 
     private static let scheme = "mx-artifact"
@@ -29,7 +39,13 @@ struct ArtifactHTML: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onFailure = onFailure
         (view as? Preview)?.ask = ask
-        guard source != coordinator.source else { return }
+        coordinator.onHeight = onHeight
+        let resized = fit != coordinator.fit
+        coordinator.fit = fit
+        guard source != coordinator.source else {
+            if resized && !view.isLoading { coordinator.measure(view) }
+            return
+        }
         coordinator.source = source
         guard let url = URL(string: "\(Self.scheme)://preview/\(UUID().uuidString)") else { return }
         coordinator.address = url
@@ -38,6 +54,7 @@ struct ArtifactHTML: NSViewRepresentable {
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         (view as? Preview)?.ask = nil
+        coordinator.onHeight = nil
         coordinator.navigation = nil
         coordinator.address = nil
         coordinator.source = nil
@@ -98,6 +115,37 @@ struct ArtifactHTML: NSViewRepresentable {
         var onFailure: () -> Void
         var source: String?
         var navigation: WKNavigation?
+        var fit: Fit?
+        var onHeight: ((CGFloat) -> Void)?
+
+        // Only the native client reads dimensions, in an isolated world.
+        // Page scripts stay disabled. Do not interpolate any document text.
+        func measure(_ view: WKWebView) {
+            guard let fit, fit.width > 0, let navigation else { return }
+            view.pageZoom = 1
+            let script = """
+            (() => {
+                const body = document.body;
+                const root = document.documentElement;
+                // WebKit may still report the old viewport during a resize.
+                // Only shrink horizontally for real overflow. Never scale a
+                // responsive page against the previous viewport width.
+                const width = root.scrollWidth > root.clientWidth ? root.scrollWidth : 1;
+                const extent = Math.max(root.scrollHeight, body.scrollHeight);
+                const content = body.getBoundingClientRect().height;
+                return [width, Math.max(content, extent > window.innerHeight ? extent : 0)];
+            })()
+            """
+            view.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak view] result in
+                guard let self, let view, self.navigation === navigation, self.fit == fit,
+                      case .success(let value) = result, let numbers = value as? [Double], numbers.count == 2,
+                      numbers.allSatisfy({ $0.isFinite && $0 > 0 }) else { return }
+                let natural = CGSize(width: numbers[0], height: numbers[1])
+                let zoom = fit.zoom(for: natural)
+                view.pageZoom = zoom
+                self.onHeight?(min(fit.cap, ceil(natural.height * zoom)))
+            }
+        }
 
         init(onFailure: @escaping () -> Void) { self.onFailure = onFailure }
 
@@ -139,8 +187,9 @@ struct ArtifactHTML: NSViewRepresentable {
         // display. Check the rendered pixels without injecting any script or
         // inspecting the DOM. Never discard a newer document's preview.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard navigation === self.navigation,
-                  source?.localizedCaseInsensitiveContains("<script") == true else { return }
+            guard navigation === self.navigation else { return }
+            measure(webView)
+            guard source?.localizedCaseInsensitiveContains("<script") == true else { return }
             let configuration = WKSnapshotConfiguration()
             configuration.snapshotWidth = 160
             webView.takeSnapshot(with: configuration) { [weak self] image, _ in
