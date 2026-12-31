@@ -654,8 +654,16 @@ try {
   assert.equal(completions.filter((name) => name === 'wake').length, 2);
   phase = 'unrelated-human';
   phaseCount = 0;
+  const resumeIndex = drain.events.length;
   finishHuman();
   await wait(() => completions.includes('unrelated-human'), 'unrelated human input ran');
+  // The mock response ends before Codex finishes its Stop hooks. Retain the
+  // frontend until the queued turn itself succeeds and the queue is empty.
+  await wait(() => drain.events.slice(resumeIndex).some(({ method, params }) =>
+    method === 'turn/completed' && params.threadId === adoptedRoute.thread &&
+    params.turn.id !== turn.id && params.turn.status === 'completed'),
+    'queued human turn completed in Codex');
+  assert.deepEqual(await nativeQueue(), []);
   drain.child.kill();
   await wait(() => !children.has(drain.child), 'staged receipt frontend exit');
   const wrongStop = main('--mx-codex-stop', adoptedRoute.thread, firstRoute.socket);
