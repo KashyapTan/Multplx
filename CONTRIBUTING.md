@@ -83,7 +83,7 @@ Remove that directory after diagnosis, especially after collecting UI results.
 Exit 0 means the selected local checks passed or a plan was printed.
 Exit 1 indicates failure or a source change during execution.
 Exit 2 indicates incomplete coverage or invalid arguments.
-Full always leaves the opposite platform, Pi installations and Homebrew install and upgrade to CI.
+Ordinary full preflight leaves the opposite platform and Homebrew install and upgrade to CI. Use the Mac evidence command below for both Pi versions.
 Use `./ci/preflight full --scratch-install` to include CLI archive verification and installation in temporary directories.
 Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
 No mode publishes, installs a Git hook or opts into live accounts.
@@ -98,15 +98,28 @@ All changes except guide text alone also get Swift parsing and coverage tooling 
 One Linux CLI build supplies the inventory, three portable shards and timing aggregation through a one-day artifact.
 Each consumer checks the producer digest before executing it. Release jobs never use that binary.
 These do not type-check SwiftUI or exercise the app.
-For native changes, run the Mac tests locally and include the results in your PR.
-Use `./macos/test.sh` for Swift tests with Command Line Tools.
-For the full native suite on an isolated Mac with Xcode and a graphical login, quit Multplx and run `./ci/mac-evidence --disposable-mac --pr NUMBER` on a clean, reviewed checkout.
-It uses one coverage build for SwiftPM and all three UI suites, and a separate distribution build for packaging checks.
-It posts the commit, tree, checks and elapsed time to your own matching GitHub.com PR after success.
-Omit `--pr NUMBER` to print the result without posting. The native suite takes foreground control.
-Alternatively, choose **Actions → CI → Run workflow** on the branch after this workflow reaches main.
-A manual run adds macOS platform tests, desktop UI, coverage and Homebrew installation. It cannot publish.
-Neither a native run nor signed results are enforced by the automatic merge gate.
+#### Required for every pull request
+
+Every contributor, including agents using a custom PR body, must verify the current commit before marking a PR ready.
+Open a draft, review the checkout and run the following from its clean root. Replace NUMBER with the PR number.
+
+```sh
+./ci/mac-evidence --disposable-mac --pr NUMBER
+```
+
+- Use a trusted, isolated Apple Silicon Mac with a graphical session, full Xcode with first launch completed, stable Rust with Clippy and rustfmt, Node 24.14.1 with npm, Chrome, GitHub CLI, Python 3, Ruby, jq, ripgrep and tmux.
+- Quit Multplx first. The UI tests need foreground control. The script tests a fresh clone and uses temporary directories for CLI install checks and both Pi versions.
+- Include what changed, which callers depend on it and the relevant regression tests. Test the affected behavior even if no test file changed.
+- Keep the PR in draft if any check fails, is blocked or is incomplete. Record the blocker in the PR. Fix unintended regressions and add coverage for missing cases. Update expectations only for intended behavior changes.
+- Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.
+
+The local run covers Mac Rust checks, CLI packaging and relinking, command contracts, Pi compatibility, host recovery, distribution bundle verification, Swift lint, SwiftPM tests, all three UI suites and the combined 85% Swift line coverage gate.
+It reuses one instrumented app across SwiftPM and UI checks. The distribution build exercises a different configuration.
+For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
+
+This is a contribution requirement. The automatic GitHub gate checks Linux results and reports native evidence status. It does not enforce this requirement or authenticate unsigned reports.
+Manual **Actions → CI → Run workflow** adds hosted Mac verification and a disposable Homebrew install and upgrade exercise without publishing.
+Main verifies the actual Homebrew package and platform archives before publication. Do not run the Homebrew installation exercise on a contributor's working Mac.
 
 #### Optional signed evidence
 
