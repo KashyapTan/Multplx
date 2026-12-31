@@ -44,18 +44,6 @@ struct AgentWorkspace: View {
         return searchDetail
     }
 
-    private var children: [ChatChild] {
-        scope.children.compactMap { node in
-            guard let child = node.hostAgent, child.role != "side_chat", !child.isIndividual else { return nil }
-            return ChatChild(id: node.id, title: scope.recipient(node),
-                             model: child.actualModel ?? child.requestedModel ?? child.provider,
-                             status: node.statusLabel, avatar: scope.model.orbitIndex(for: node.id)) {
-                guard scope.matches(workspace.host.snapshot) else { return }
-                _ = workspace.showAgent(child.target)
-            }
-        }
-    }
-
     private var editing: Bool {
         guard tab == .transcript, canControl else { return false }
         let drafts = controller.drafts.drafts(for: scope.target)
@@ -70,8 +58,7 @@ struct AgentWorkspace: View {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
                                     destinations: draft ? [] : AgentWorkspaceTab.destinations, editing: editing, close: close,
                                     handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls,
-                                    allowsSideChat: !draft && source == nil, threadProject: scope.threadProjectLabel,
-                                    subagents: !draft && source == nil && current ? ChatSubagents(children: children) : nil) {
+                                    allowsSideChat: !draft && source == nil, threadProject: scope.threadProjectLabel) {
                 options
             }
             Divider()

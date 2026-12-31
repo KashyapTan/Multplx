@@ -252,33 +252,39 @@ private struct WorkStep: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if entry.kind == .commentary, let detail = entry.detail {
+            if entry.kind == .reasoning, let summary = entry.detail {
+                Text(verbatim: summary)
+                    .font(.astra(size: max(12, textSize - 2)))
+                    .foregroundStyle(palette?.text.color ?? Color.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(Text(verbatim: summary))
+                    .accessibilityIdentifier("chat-work-summary-text")
+            } else if entry.kind == .commentary, let detail = entry.detail {
                 markdown(detail)
                     .padding(.vertical, 4)
             } else if entry.detail != nil || entry.output != nil || !entry.images.isEmpty {
                 WorkDisclosure(expanded: $expanded, identifier: "chat-work-\(entry.kind)") { title }
                 if expanded {
-                    if entry.kind == .reasoning, let detail = entry.detail {
-                        markdown(detail)
-                    } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if let detail = entry.detail {
-                                Text(verbatim: detail)
-                                    .font(ChatCodeStyle.font(for: detail, size: max(12, textSize - 3)))
-                            }
-                            if let output = entry.output {
-                                if entry.detail != nil { Divider() }
-                                Text(verbatim: output)
-                                    .font(ChatCodeStyle.font(for: output, size: max(12, textSize - 3)))
-                                    .foregroundStyle(palette?.text.color ?? Color.secondary)
-                            }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let detail = entry.detail {
+                            Text(verbatim: detail)
+                                .font(ChatCodeStyle.font(for: detail, size: max(12, textSize - 3)))
                         }
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                        if let output = entry.output {
+                            if entry.detail != nil { Divider() }
+                            Text(verbatim: output)
+                                .font(ChatCodeStyle.font(for: output, size: max(12, textSize - 3)))
+                                .foregroundStyle(palette?.text.color ?? Color.secondary)
+                        }
                     }
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                     if !entry.images.isEmpty {
                         ChatMediaGallery(items: entry.images, style: .tool)
                     }

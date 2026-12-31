@@ -10,6 +10,7 @@ struct AgentThreadRail: View {
     var covered = false
     let close: () -> Void
 
+    @State private var expandedChildren = false
     @State private var selectedWidget: String?
 
     private var stale: Bool {
@@ -19,11 +20,14 @@ struct AgentThreadRail: View {
 
     var body: some View {
         let tasks = AgentRailTask.rows(scope: scope, state: workspace.host.snapshot)
+        let children = ChatChild.rows(scope: scope, state: workspace.host.snapshot, select: select)
         let widgets = stale || scope.readOnly ? [] : workspace.conversationWidgets(.sidebar)
         let showingWidget = widgets.contains { $0.id == selectedWidget }
         GeometryReader { proxy in
             let compact = proxy.size.height < 460
-            let height = min(proxy.size.height * 0.55, max(compact ? 104 : 140,
+            let childHeight = children.isEmpty ? 0 : AgentRailSubagents.height(
+                count: children.count, expanded: expandedChildren, available: proxy.size.height)
+            let height = min(max(0, proxy.size.height - childHeight) * 0.55, max(compact ? 104 : 140,
                              CGFloat(tasks.count) * 61 + (compact ? 62 : 87)))
             VStack(spacing: 0) {
                 AgentRailTasks(tasks: tasks, stale: stale, compact: compact, widgets: widgets,
@@ -42,6 +46,11 @@ struct AgentThreadRail: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
+                if !children.isEmpty {
+                    Divider()
+                    AgentRailSubagents(children: children, expanded: $expandedChildren, stale: stale)
+                        .frame(height: childHeight)
+                }
             }
             .disabled(showingWidget)
             .allowsHitTesting(!showingWidget)
@@ -54,7 +63,10 @@ struct AgentThreadRail: View {
                 }
             }
         }
-        .onChange(of: scope.target.conversationID) { selectedWidget = nil }
+        .onChange(of: scope.target.conversationID) {
+            selectedWidget = nil
+            expandedChildren = false
+        }
         .onChange(of: showingWidget) { if !showingWidget { selectedWidget = nil } }
         .background(AstraStyle.rail)
         .agentPanelCovered(covered, identifier: "agent-thread-rail")

@@ -60,12 +60,37 @@ import Testing
 @Test @MainActor func chatChildListOpensOnlyTheSelectedConversation() async throws {
     var opened = [String]()
     let children = ["one", "two"].map { id in
-        ChatChild(id: id, title: id, model: "model", status: "Done", avatar: 1) { opened.append(id) }
+        ChatChild(id: id, title: id, model: "model", status: .done, avatar: 1) { opened.append(id) }
     }
-    let view = HostedView(ChatChildList(children: children, dismiss: { opened.append("dismiss") })
+    let view = HostedView(AgentRailSubagents(children: children, expanded: .constant(true), stale: false)
         .environment(\.accessibilityEnabled, true), width: 370, height: 220)
     defer { view.close() }
     try await view.wait(for: "second child") { view.widgetElements().contains { $0.id == "chat-subagent-two" } }
     try #require(view.widgetElements().first { $0.id == "chat-subagent-two" }).press()
-    try await view.wait(for: "selected destination") { opened == ["dismiss", "two"] }
+    try await view.wait(for: "selected destination") { opened == ["two"] }
+}
+
+@Test @MainActor func chatSummaryIsInlineAndToolsAndChildrenStartClosed() async throws {
+    let turn = ChatTurnActivity(id: "turn", entries: [
+        .init(id: "summary", kind: .reasoning, title: "Reasoning summary", detail: "Checking totals", status: .completed),
+        .init(id: "test", kind: .tool, title: "Run command", output: "Exit code 0", status: .completed)
+    ], status: .completed)
+    let child = ChatChild(id: "one", title: "Reviewer", model: "model", status: .done, avatar: 1, open: {})
+    let view = HostedView(VStack {
+        AgentRailSubagents(children: [child], expanded: .constant(false), stale: false)
+        ChatWorkView(turn: turn)
+    }.environment(\.accessibilityEnabled, true), width: 460, height: 380)
+    defer { view.close() }
+    func element(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+    try await view.wait(for: "collapsed work") { element("chat-work") != nil && element("chat-subagents") != nil }
+    #expect(element("chat-subagent-one") == nil)
+    #expect(element("chat-work-summary-text") == nil)
+    try #require(element("chat-work")).press()
+    try await view.wait(for: "tool") { element("chat-work-tool") != nil }
+    try await view.wait(for: "inline summary and tool") {
+        element("chat-work-summary-text") != nil && element("chat-work-tool") != nil
+    }
+    #expect(element("chat-work-summary-text")?.label == "Checking totals")
+    #expect(element("chat-work-tool")?.value == "Collapsed")
+    #expect(element("chat-work-reasoning") == nil)
 }
