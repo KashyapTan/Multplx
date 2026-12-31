@@ -113,7 +113,7 @@ PYTHON""")
     if not full and touched("ci/", ".github/workflows/"):
         add("naming", "bash tests/mx-naming.test.sh", ("invariants",))
     if full or touched("ci/", ".github/", "packaging/", "macos/build.sh"):
-        add("preflight-tests", "python3 -B ci/test_preflight.py\nbash ci/test-mac-build")
+        add("preflight-tests", "python3 -B ci/test_preflight.py\npython3 -B ci/test_verification.py\nbash ci/test-mac-build")
     if full or touched("macos/", "ci/", ".github/"):
         add("ui-guards", "python3 -B macos/test_ui_harness.py")
         add("coverage-guards", "python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'")
@@ -202,7 +202,14 @@ tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-cha
     add("aggregate", f'{MX} --aggregate-json "$RUNNER_TEMP/aggregate.json" ' + " ".join(timings), LANES)
     add("publication-fixture", "packaging/homebrew/test-publication.sh")
     add("homebrew-pr", "", skip="CI only: disposable Apple silicon Homebrew install and upgrade")
-    add("mac-pi", "", skip="CI only: pinned Node and two isolated Pi installations with Chrome")
+    if getattr(args, "native_only", False):
+        add("mac-relink", """cargo clean --release --locked -p multplx-cli
+test ! -e target/release/mx
+cargo build --release --workspace --locked --bin mx
+name="multplx-${RUNNER_OS}-${RUNNER_ARCH}"
+tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -""",
+            ("platform-package", "contracts"))
+    add("mac-pi", "", skip="Manual CI only: isolated Pi compatibility fixtures")
     add("other-platform", "", skip="CI only: " + ("Linux" if mac else "macOS") + " Rust, archive and private host matrix")
     reason = "" if args.disposable_mac else "requires --disposable-mac on a dedicated Mac with Xcode and GUI"
     add("mac-distribution", """git clone --no-hardlinks --no-checkout . "$RUNNER_TEMP/Multplx"
@@ -223,6 +230,17 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             ("mac-app",), reason)
     add("swift-coverage", 'python3 macos/swift_coverage.py check "$RUNNER_TEMP"',
         ("swift-tests", *("ui-" + suite for suite in suites)), reason)
+    if getattr(args, "native_lane", None) == "host":
+        # The lane already has its own checkout. Reuse its standalone host build
+        # exactly as the macOS host job does, never the UI fixture executable.
+        plan["mac-distribution"]["command"] = "./macos/build.sh\n./macos/test-bundle.sh"
+        host = plan.pop("host-e2e")
+        host["needs"] = ("tools", "mac-distribution")
+        host["env"].update(CARGO_TARGET_DIR=str(ROOT / "target"), MACOSX_DEPLOYMENT_TARGET="14.0")
+        plan["host-e2e"] = host
+    if getattr(args, "native_lane", None):
+        for name in ("mac-distribution", "mac-app"):
+            plan[name]["env"]["MX_LOCAL_PARALLEL_BUILD"] = "1"
     return plan
 
 
@@ -329,7 +347,16 @@ def main():
     parser.add_argument("--stage", help="run only this stage and prerequisites (names from --plan)")
     parser.add_argument("--scratch-install", action="store_true", help="full only: test CLI installation in scratch")
     parser.add_argument("--disposable-mac", action="store_true", help="full only: allow ad hoc builds, signed bundle tests and foreground XCUITest")
+    parser.add_argument("--native-only", action="store_true", help="run the complete disposable Mac evidence suite")
+    parser.add_argument("--native-lane", choices=("app", "host", "cli"), help="one private worker of mac-evidence")
+    parser.add_argument("--native-base", help="select impacted checks against this ancestor")
     args = parser.parse_args()
+    if args.native_base and not args.native_lane:
+        parser.error("--native-base requires an isolated native lane")
+    if args.native_lane and not args.native_only:
+        parser.error("Native lanes require --native-only")
+    if args.native_only and (args.stage or not args.disposable_mac or args.mode != "full"):
+        parser.error("Native evidence requires full --disposable-mac without --stage")
     if not args.mode:
         args.mode, args.plan = "fast", True
     if args.mode != "full" and (args.disposable_mac or args.scratch_install):
@@ -358,6 +385,28 @@ def main():
         if getattr(args, flag):
             replay.append("--" + flag.replace("_", "-"))
     plan = select(stages(args, names, system, workflow()), args.stage)
+    if args.native_only:
+        sys.dont_write_bytecode = True
+        from verification import MAC_LANES, STAGES
+        stages_required = MAC_LANES[args.native_lane] if args.native_lane else STAGES
+        if args.native_base:
+            from native_impact import impact, rust_commands
+            groups, methods = impact(args.native_base)
+            stages_required = groups[args.native_lane]
+            if "ui-selected" in stages_required:
+                cmd = shlex.join(["./macos/test-ui.sh", "--selected", ",".join(methods), APP])
+                plan["ui-selected"] = dict(command=cmd + ' "$RUNNER_TEMP/selected.xcresult"',
+                                           needs=("mac-app",), skip="", env={})
+            if "rust-selected" in stages_required:
+                plan["rust-selected"] = dict(command=rust_commands(args.native_base),
+                                             needs=("tools",), skip="", env={})
+            manifest.update(base=args.native_base, ui=methods)
+        if any(plan[name]["skip"] or not plan[name]["command"] for name in stages_required):
+            raise ValueError("Native verification requires all stages, including --scratch-install")
+        wanted = set().union(*(select(plan, name) for name in stages_required))
+        if args.native_lane:
+            manifest["scope"] = "Mac " + args.native_lane
+        plan = {name: task for name, task in plan.items() if name in wanted}
     if args.plan:
         print("Plan only. Requires Git, Ruby with Psych, Bash and Python 3.9+. Full requires a clean checkout.")
         print("Logs, report.json and generated artifacts: $RUNNER_TEMP (/tmp/mx-preflight.<unique>)")

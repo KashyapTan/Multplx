@@ -83,10 +83,71 @@ Remove that directory after diagnosis, especially after collecting UI results.
 Exit 0 means the selected local checks passed or a plan was printed.
 Exit 1 indicates failure or a source change during execution.
 Exit 2 indicates incomplete coverage or invalid arguments.
-Full always leaves the opposite platform, Pi installations and Homebrew install and upgrade to CI.
+Ordinary full preflight leaves the opposite platform and Homebrew install and upgrade to CI. Only manual CI installs the two Pi CLI versions for extension compatibility.
 Use `./ci/preflight full --scratch-install` to include CLI archive verification and installation in temporary directories.
 Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
 No mode publishes, installs a Git hook or opts into live accounts.
+
+### Native verification
+
+Automatic pull request checks run on Ubuntu.
+The plan checks both sides of renames. Unknown and shared files select all Linux regression jobs. Instrumented line coverage runs separately on manual dispatch.
+Changes limited to Swift app or test sources and guide text run inventory, naming, documentation and repository checks.
+Runtime AGENTS.md changes additionally run Rust and host checks because those tests embed the instructions.
+All changes except guide text alone also get Swift parsing and coverage tooling tests on Ubuntu.
+One Linux CLI build supplies the inventory, three portable shards and timing aggregation through a one-day artifact.
+Each consumer checks the producer digest before executing it. Release jobs never use that binary.
+These do not type-check SwiftUI or exercise the app.
+#### Required for every pull request
+
+Every contributor, including agents using a custom PR body, must verify the current commit before marking a PR ready.
+Open a draft, review the checkout and run the following from its clean root. Replace NUMBER with the PR number.
+
+```sh
+./ci/mac-evidence --disposable-mac --pr NUMBER
+```
+
+- Use a trusted, isolated Apple Silicon Mac with a graphical session, full Xcode with first launch completed, stable Rust with Clippy and rustfmt, GitHub CLI, Python 3, Ruby, jq, ripgrep and tmux.
+- Quit Multplx first. The UI tests need foreground control. Approve the macOS prompt for Xcode UI automation if it appears. The script uses isolated checkouts and temporary directories for CLI install checks.
+- Include what changed, which callers depend on it and the relevant regression tests. Test the affected behavior even if no test file changed.
+- Keep the PR in draft if any check fails, is blocked or is incomplete. Record the blocker in the PR. Fix unintended regressions and add coverage for missing cases. Update expectations only for intended behavior changes.
+- Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.
+
+The default compares the exact PR base with HEAD and requires that base in your local history. Fetch and integrate the current base first.
+Add `--plan` to preview the selection. No Mac checks run for guide-only changes.
+Native changes get a packaged smoke test and affected XCTest journeys. Edited UI test methods run directly.
+Swift production changes also run the Swift unit and integration suites together so unchanged callers are covered.
+The UI mapping in `ci/native_impact.py` is a list of regression journeys, not a complete Swift call graph. Extend it for new interactions.
+Cargo metadata selects Rust unit targets and reverse dependencies plus changed integration targets. Linux owns portable scenarios.
+Build and packaging changes exercise the distribution bundle. Unknown shared inputs get broad Swift and Rust checks.
+Use `--full` to run every native stage, including host recovery, CLI packaging and relinking, all UI suites and the 85% combined Swift line threshold.
+Focused results cannot be used as a full coverage receipt.
+On Macs with at least ten logical CPUs, app checks, distribution and host tests, and Rust and CLI checks run in three parallel groups. Smaller machines use one or two groups.
+Each group has a dedicated checkout and compiler products under `~/Library/Caches/Multplx/verification`. Only use this cache for reviewed changes.
+Every invocation runs the tests again, even with a warm build cache. The runner refuses overlapping runs in the same cache and refuses dirty checkouts.
+The Swift and UI tests share one instrumented app and use the foreground one at a time. The separate distribution build supplies host recovery tests.
+For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
+
+This is a contribution requirement. The automatic GitHub gate checks Linux results and reports native evidence status. It does not enforce this requirement or authenticate unsigned reports.
+Manual **Actions → CI → Run workflow** adds the 93% Rust coverage measurement, hosted Mac verification and a disposable Homebrew install and upgrade exercise without publishing.
+Main verifies the actual Homebrew package and platform archives before publication. Do not run the Homebrew installation exercise on a contributor's working Mac.
+
+#### Optional signed evidence
+
+On a dedicated disposable Apple Silicon Mac with full Xcode, a graphical login and no open Multplx app, review the code and run `./ci/mac-evidence --full --disposable-mac --signing-key /path/to/dedicated/key` from a clean branch based on current main.
+Keep the private key outside the checkout and use a separate signing identity with user confirmation.
+Never run untrusted contributions on that machine.
+The command runs the native gates in a fresh clone and prints a signed block for the PR body.
+An administrator can enable this by setting the repository Actions variable `MULTPLX_MAC_SIGNERS` to OpenSSH allowed-signers lines such as `multplx-mac ssh-ed25519 PUBLIC_KEY`.
+Only add public keys from trusted reviewers.
+Remove a line to revoke that machine.
+The signature identifies the reviewer who vouches for the run, without proving hardware isolation.
+The PR planner checks the signature, age (under 24 hours), source tree, head, inventory, toolchain record and complete stage list.
+The plan summary marks missing or invalid native evidence as unverified. It never schedules Mac jobs for a PR.
+A changed PR body takes effect at the next PR event.
+The required UI methods are balanced using recent measured XCTest seconds in `macos/ui-seconds.json`.
+Refresh those estimates from successful native run logs when durations shift.
+New methods get the median duration and the harness checks exact membership.
 
 ### Individual checks
 
@@ -167,7 +228,7 @@ Its private host uses typed requests and a signed resource envelope.
 Keep global configuration, CLI assets and test peers out of distribution builds.
 Keep [the private assignment contract](macos/Runtime/AGENTS.md) aligned with the host's role-specific tool inventory.
 
-CI builds a fresh signed test app on each native UI runner and runs XCTest serially per desktop.
+Manual CI builds a fresh signed test app on each native UI runner and runs XCTest serially per desktop.
 The Mac private host job first builds and checks a separate standalone app in a clean clone.
 It runs the host tests in that clone with the same macOS 14 deployment target so Cargo can reuse the release host build.
 The Mac Rust release job tests both Pi CLI versions with the freshly rebuilt CLI after the byte comparison with the packaged binary.
@@ -176,9 +237,8 @@ Run `bash ci/test-mac-build` to check overlapping compiler groups, host staging 
 Only the Mac jobs exercise real compilation, signatures and installation.
 Use `python3 macos/check-ui-results.py --inventory` to see the current partitions.
 The chat shard runs SwiftPM once.
-On pull requests, CI queues the Mac private host job and shorter second workspace shard behind the first five Mac builds.
-Push builds can start the second workspace shard sooner, so they assign it more cases.
-Local runs use the pull request split by default.
+Manual hosted runs use measured test durations with a scheduling offset for the second workspace shard.
+Local runs omit that offset.
 Both workspace shards use complementary selectors so newly discovered methods must still pass the inventory check.
 The 85 percent Swift gate combines executable lines from all three UI shards and SwiftPM for the same commit and toolchain.
 
@@ -194,7 +254,9 @@ Verify the downloaded, quarantined app from Finder, offline startup, installed-s
 
 The [first-party tap](https://github.com/KashyapTan/homebrew-multplx) tracks the full app and command-line tools together.
 CI uses the exact checkout archive for pull requests and GitHub’s checksummed commit archive for pushes.
-On a disposable Apple silicon Mac it builds two source generations, runs `brew bottle` and tests fresh installs and an upgrade over loopback HTTP.
+On disposable Apple silicon CI, build the candidate from source and test fresh installs and upgrades over loopback HTTP.
+Push builds can reuse the published parent bottle for the matching platform after verifying its tap checksum.
+Packaging PRs and unavailable parent bottles exercise a synthetic source-built predecessor with an obsolete runtime file.
 It checks Homebrew’s download requests and installation receipts, the app signature and launch, both commands and preservation of user data.
 It also builds the companion cask from checksummed launcher source and checks collisions, upgrades, removal and Launch Services registration.
 The formula sandbox cannot write to the user’s Applications folder.
@@ -208,14 +270,14 @@ Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the t
 Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
 Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
 
-[CI](.github/workflows/ci.yml) keeps all installable files on test runners until every required check succeeds.
-Pull requests test Homebrew in parallel and upload only test diagnostics.
-On main the `homebrew` job runs last among tests, then uploads the verified bottle.
-Add new test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
-The check rejects missing, cancelled, skipped and failed lanes.
-On both platforms, the release test jobs compare the CLI selected by `--workspace --bin mx` with the verified full workspace package byte for byte.
-The Homebrew source build compiles the standalone host separately and selects the CLI without linking a second host.
-After the bottle tests, fresh macOS and Linux jobs rebuild the CLI archives at the same commit, verify the extracted binaries and smoke-test installation before uploading.
+[CI](.github/workflows/ci.yml) runs full Homebrew installation for manual checks and every main release.
+For an ordinary two-parent main merge, the planner checks the merged PR identity and a successful CI run whose final job binds the exact tree, both parents, PR number and trusted signer configuration.
+Direct pushes, changed trees, unavailable proof and forks run the Linux regression checks.
+The verification gate checks every job against the selected plan, including exactly which jobs can be skipped.
+Add test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
+After verification, the exact main commit builds the Homebrew candidate and verified CLI archives in parallel.
+Only verified release packages enter publication.
+Both package jobs must succeed before public release.
 Only `release-homebrew` receives repository contents write permission.
 It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.
 The tag is `brew-<full commit ID>`.

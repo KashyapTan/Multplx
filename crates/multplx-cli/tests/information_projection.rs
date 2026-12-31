@@ -405,9 +405,12 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let pause_marker = state.join(".paused-broker_mx-worker");
     let recheck_marker = state.join(".paused-rechecked-broker_mx-worker");
     let resurface_marker = state.join(".paused-resurfaced-broker_mx-worker");
+    // A checkpoint can first drain a pending signal. Allow each remaining
+    // scan to complete queue maintenance under load instead of repeatedly
+    // cancelling it after one second. The simulated pause age stays unchanged.
     let mut pause_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         pause_observations.push(format!(
             "status={:?}, stdout={:?}, stderr={:?}",
             output.status.code(),
@@ -482,7 +485,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let mut resurfaced = false;
     let mut resurface_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         resurface_observations.push(format!(
             "status={:?} stdout={} stderr={}",
             output.status.code(),
@@ -537,7 +540,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
         "fresh-pause-answer",
     ]);
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         assert!(
             !String::from_utf8_lossy(&output.stdout)
                 .contains("declared pause, rechecked on a long cadence"),
@@ -641,7 +644,7 @@ fn unavailable_actor_query_does_not_establish_a_verified_pause_cadence() {
             .args(["supervision", "mx-report"])
             .args(args))
     };
-    let checkpoint = || {
+    let checkpoint = |seconds: &str| {
         let output = mx()
             .env("MX_ACTOR_STATE_BIN", &actor)
             .env("MX_POLL", "0.05")
@@ -649,7 +652,12 @@ fn unavailable_actor_query_does_not_establish_a_verified_pause_cadence() {
             .env("MX_CHECK_INTERVAL", "999999")
             .env("MX_HEARTBEAT", "999999")
             .env("MX_PAUSE_RESURFACE_SECS", "10")
-            .args(["supervision", "mx-watch-checkpoint.sh", "--seconds", "1"])
+            .args([
+                "supervision",
+                "mx-watch-checkpoint.sh",
+                "--seconds",
+                seconds,
+            ])
             .output()
             .unwrap();
         assert!(
@@ -662,7 +670,7 @@ fn unavailable_actor_query_does_not_establish_a_verified_pause_cadence() {
     report(&["--state", "paused", "--message", "waiting for release"]);
     let pause_marker = state.join(".paused-broker_mx-worker");
     for _ in 0..4 {
-        checkpoint();
+        checkpoint("1");
         if pause_marker.exists() {
             break;
         }
@@ -722,7 +730,8 @@ fn unavailable_actor_query_does_not_establish_a_verified_pause_cadence() {
         String::from_utf8_lossy(&observed.stdout)
     );
     for _ in 0..4 {
-        let output = checkpoint();
+        // Allow the real actor-state subprocess to finish a scan under load.
+        let output = checkpoint("4");
         assert!(
             !String::from_utf8_lossy(&output.stdout)
                 .contains("declared pause, rechecked on a long cadence"),

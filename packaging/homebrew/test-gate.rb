@@ -7,28 +7,32 @@ jobs = workflow.fetch("jobs")
 abort "CI must default to read-only" unless workflow["permissions"] == { "contents" => "read" }
 # Psych in YAML 1.1 mode parses the plain "on" key as true.
 triggers = workflow.fetch("on") { workflow.fetch(true) }
-abort "Unexpected CI trigger" unless triggers == { "push" => { "branches" => ["main"] }, "pull_request" => nil }
+abort "Unexpected CI trigger" unless triggers == { "push" => { "branches" => ["main"] }, "pull_request" => nil, "workflow_dispatch" => nil }
 publication = %w[homebrew publish-platform release-homebrew publish-homebrew]
-tests = jobs.keys - publication - ["homebrew-pr"]
+tests = jobs.keys - publication - ["verified"]
 main = jobs.fetch("homebrew")
-abort "Every CI job must gate the bottle upload" unless main.fetch("needs").sort == tests.sort
+abort "Every CI job must gate the bottle upload" unless jobs.fetch("verified").fetch("needs").sort == tests.sort
 # If a job is removed from both jobs and needs, a dynamic comparison alone
 # would allow the smaller graph to pass.
 required = %w[
-  mac-app mac-app-tail swift-coverage host-e2e
+  plan homebrew-pr mac-app mac-app-tail swift-coverage host-e2e
   rust rust-release rust-advisories rust-coverage test-coverage invariants
   tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate
 ]
 abort "Missing checks: #{required - tests}" unless (required - tests).empty?
-abort "Compatibility package must run on PRs" unless jobs.fetch("homebrew-pr")["if"] == "github.event_name == 'pull_request'"
+abort "Compatibility package must be manual" unless jobs.fetch("homebrew-pr")["if"] == "github.event_name == 'workflow_dispatch'"
 jobs.each do |name, job|
   abort "Failure ignored in #{name}" if job["continue-on-error"] || job.fetch("steps").any? { |step| step["continue-on-error"] }
-  if name == "release-homebrew"
+  if name == "plan"
+    abort "Unexpected planner permissions" unless job["permissions"] == {
+      "contents" => "read", "actions" => "read", "pull-requests" => "read"
+    }
+  elsif name == "release-homebrew"
     abort "Unexpected release permissions" unless job["permissions"] == { "contents" => "write" }
   else
     abort "Unexpected permissions on #{name}" if job["permissions"]
   end
-  unless %w[release-homebrew publish-homebrew].include?(name)
+  unless %w[plan release-homebrew publish-homebrew].include?(name)
     abort "Unexpected credentials in #{name}" if job["environment"] || job.to_json.match?(/secrets(?:\.|\[)|github\.token/i)
   end
   job.fetch("steps").each do |step|
@@ -40,7 +44,7 @@ end
 %w[rust rust-release host-e2e publish-platform].each do |name|
   abort "Missing platform in #{name}" unless jobs[name]["runs-on"] == '${{ matrix.os }}' &&
     jobs[name].dig("strategy", "fail-fast") == false &&
-    jobs[name].dig("strategy", "matrix") == { "os" => %w[ubuntu-latest macos-latest] }
+    jobs[name].dig("strategy", "matrix") == { "os" => (name != "publish-platform" ? '${{ fromJSON(needs.plan.outputs.hosts) }}' : %w[ubuntu-latest macos-latest]) }
 end
 debug = jobs.fetch("rust").fetch("steps")
 release = jobs.fetch("rust-release").fetch("steps")
@@ -116,8 +120,9 @@ abort "Missing private host proof" unless
 # Both matrix groups must run identical checks on every signed shard.
 native = jobs.fetch("mac-app")
 tail = jobs.fetch("mac-app-tail")
-abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 chat] } &&
-  tail.dig("strategy", "matrix") == { "ui" => %w[workspace-2] } && tail["if"] == "${{ !cancelled() }}" &&
+abort "Incomplete native UI gate" unless native["if"] == "github.event_name == 'workflow_dispatch'" &&
+  native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 chat] } &&
+  tail.dig("strategy", "matrix") == { "ui" => %w[workspace-2] } && tail["if"] == "${{ !cancelled() && github.event_name == 'workflow_dispatch' }}" &&
   [native, tail].all? { |job| job["runs-on"] == "macos-latest" && job.dig("strategy", "fail-fast") == false } &&
   tail["steps"] == native["steps"] && tail["env"] == native["env"] &&
   !native["continue-on-error"] && native.fetch("steps").any? { |step|
@@ -153,7 +158,8 @@ host_harness = "crates/multplx-host/tests/host_e2e.sh"
 host_script = File.read(host_harness).gsub(/\\\n\s*/, "")
 coverage = File.read("ci/rust-coverage")
 measurement = jobs.fetch("rust-coverage")
-abort "Missing Rust coverage gate" unless measurement.dig("env", "RUSTUP_TOOLCHAIN") == "1.99.1" &&
+abort "Missing Rust coverage gate" unless measurement["if"] == "github.event_name == 'workflow_dispatch'" &&
+  measurement.dig("env", "RUSTUP_TOOLCHAIN") == "1.99.1" &&
   measurement.dig("env", "CARGO_PROFILE_DEV_DEBUG") == "0" &&
   measurement.fetch("steps").any? { |step|
     !step["if"] && step["id"] == "coverage" && step["run"] == "bash ci/rust-coverage" &&
@@ -173,13 +179,21 @@ abort "Missing UI result check" unless native.fetch("steps").any? { |step|
 }
 abort "Missing gate test" unless jobs.fetch("invariants").fetch("steps").any? { |step| step["run"] == "ruby packaging/homebrew/test-gate.rb" }
 
-gate = "success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'"
-publication.each do |name|
-  abort "Unsafe publication condition on #{name}" unless jobs.fetch(name)["if"] == gate
+verified = jobs.fetch("verified")
+abort "Missing verification gate" unless verified["if"] == '${{ !cancelled() }}' &&
+  verified["name"] == '${{ needs.plan.outputs.label }}' &&
+  verified["steps"].last["run"] == "ruby packaging/homebrew/test-gate.rb --check-results" &&
+  verified["steps"].last.dig("env", "REQUIRED_RESULTS") == '${{ toJSON(needs) }}' &&
+  verified["steps"].none? { |step| step["if"] }
+{
+  "homebrew" => "verified", "publish-platform" => "verified",
+  "release-homebrew" => %w[homebrew publish-platform],
+  "publish-homebrew" => %w[homebrew release-homebrew]
+}.each do |name, dependencies|
+  checks = Array(dependencies).map { |job| "needs.#{job}.result == 'success'" }.join(" && ")
+  gate = "${{ !cancelled() && #{checks} && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main' }}"
+  abort "Unsafe publication condition on #{name}" unless jobs[name]["if"] == gate && jobs[name]["needs"] == dependencies
 end
-abort "CLI uploads must follow the bottle tests" unless jobs["publish-platform"]["needs"] == "homebrew"
-abort "Public release must follow verified uploads" unless jobs["release-homebrew"]["needs"] == %w[homebrew publish-platform]
-abort "Tap must follow verified release" unless jobs["publish-homebrew"]["needs"] == %w[homebrew release-homebrew]
 
 # This is the complete list of test diagnostics that can leave a runner early.
 diagnostics = %w[
@@ -196,16 +210,17 @@ jobs.each do |name, job|
     next unless step["uses"].to_s.start_with?("actions/upload-artifact@")
     paths = step.fetch("with").fetch("path").lines.map(&:strip)
     next if %w[mac-app mac-app-tail].include?(name) && step.equal?(upload)
+    next if name == "test-coverage" && step["id"] == "share" && paths == ["target/release/mx"] &&
+      step.dig("with", "retention-days") == 1 && step["if"] == "needs.plan.outputs.portable == 'true'"
     abort "Unexpected upload in #{name}" unless (paths - diagnostics).empty?
   end
 end
 steps = main.fetch("steps")
-abort "Main must exercise the same bottle as PRs" unless jobs["homebrew-pr"]["steps"] == steps.values_at(0, 2, 3)
-abort "Main gate must precede bottle checks" unless steps[1]["run"] == "ruby packaging/homebrew/test-gate.rb --check-results"
-abort "Expected a verified bottle before the only upload" unless steps.size == 5 &&
-  steps[3]["run"] == "packaging/homebrew/check.sh" && steps[3]["id"] == "package" &&
+abort "Main must exercise the same bottle as PRs" unless jobs["homebrew-pr"]["steps"] == steps.take(3)
+abort "Expected a verified bottle before the only upload" unless steps.size == 4 &&
+  steps[2]["run"] == "packaging/homebrew/check.sh" && steps[2]["id"] == "package" &&
   steps.last["if"] == "success() && !cancelled() && steps.package.outcome == 'success'" &&
-  steps.take(4).none? { |step| step["if"] || step["continue-on-error"] }
+  steps.take(3).none? { |step| step["if"] || step["continue-on-error"] }
 
 cli = jobs["publish-platform"].fetch("steps")
 abort "Each CLI archive must be verified before upload" unless cli[1]["run"].lines.map(&:strip).last == selection &&
@@ -213,18 +228,43 @@ abort "Each CLI archive must be verified before upload" unless cli[1]["run"].lin
   cli[-2]["id"] == "verify_cli" && cli.last["if"] == "success() && !cancelled() && steps.verify_cli.outcome == 'success'" &&
   cli[0...-1].none? { |step| step["if"] || step["continue-on-error"] || step["uses"].to_s.start_with?("actions/upload-artifact@") }
 
-def green?(tests, needs)
-  needs.keys.sort == tests.sort && needs.values.all? { |job| job["result"] == "success" }
+def green?(tests, needs, event)
+  return false unless needs.keys.sort == tests.sort && needs.dig("plan", "result") == "success"
+  plan = needs.fetch("plan").fetch("outputs")
+  return false unless %w[reuse swift rust portable].all? { |key| %w[true false].include?(plan[key]) }
+  reuse = plan["reuse"] == "true"
+  return false if reuse && event != "push"
+  manual = event == "workflow_dispatch"
+  hosts = manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]
+  return false unless JSON.parse(plan.fetch("hosts")) == hosts
+  skipped = manual ? [] : %w[homebrew-pr mac-app mac-app-tail swift-coverage rust-coverage]
+  return false if event != "pull_request" && (plan["rust"] != "true" || plan["portable"] != "true")
+  return false if plan["rust"] == "false" && plan["portable"] == "true"
+  skipped += %w[rust rust-release rust-advisories host-e2e] if plan["rust"] == "false"
+  skipped += %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate] if plan["portable"] == "false"
+  skipped = tests - ["plan"] if reuse
+  needs.all? { |key, job| job["result"] == (skipped.include?(key) ? "skipped" : "success") }
 end
 if ARGV == ["--check-results"]
-  abort "Missing or unsuccessful CI lane" unless green?(tests, JSON.parse(ENV.fetch("REQUIRED_RESULTS")))
+  abort "Missing or unsuccessful CI lane" unless green?(tests, JSON.parse(ENV.fetch("REQUIRED_RESULTS")), ENV.fetch("GITHUB_EVENT_NAME"))
 else
-  results = tests.to_h { |name| [name, { "result" => "success" }] }
-  abort "All-green CI was rejected" unless green?(tests, results)
-  tests.each do |name|
-    abort "Missing #{name} allowed" if green?(tests, results.reject { |key, _| key == name })
-    %w[cancelled skipped failure].each do |result|
-      abort "#{name} #{result} allowed" if green?(tests, results.merge(name => { "result" => result }))
+  [["push", false], ["push", true], ["pull_request", false], ["workflow_dispatch", false],
+   ["pull_request", false, true, true], ["pull_request", false, false, true]].each do |event, reuse, omit_rust, omit_portable|
+    manual = event == "workflow_dispatch"
+    results = tests.to_h { |name| [name, { "result" => "success" }] }
+    %w[rust rust-release rust-advisories host-e2e].each { |name| results[name]["result"] = "skipped" } if omit_rust
+    %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate].each { |name| results[name]["result"] = "skipped" } if omit_portable
+    results["plan"]["outputs"] = { "rust" => (!omit_rust).to_s, "portable" => (!omit_portable).to_s, "reuse" => reuse.to_s, "swift" => "true",
+      "hosts" => (manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]).to_json }
+    %w[homebrew-pr mac-app mac-app-tail swift-coverage rust-coverage].each { |name| results[name]["result"] = "skipped" } unless manual
+    tests.each { |name| results[name]["result"] = "skipped" if reuse && name != "plan" }
+    abort "Valid plan rejected" unless green?(tests, results, event)
+    tests.each do |name|
+      abort "Missing #{name} allowed" if green?(tests, results.reject { |key, _| key == name }, event)
+      %w[cancelled skipped failure success].each do |result|
+        next if results[name]["result"] == result
+        abort "Unexpected #{name} #{result} allowed" if green?(tests, results.merge(name => { "result" => result }), event)
+      end
     end
   end
 end

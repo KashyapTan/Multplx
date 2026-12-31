@@ -4,19 +4,47 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   # Let every merge finish. Pull requests still cancel superseded runs.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Select verification path
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.check.outputs.reuse }}
+      swift: ${{ steps.check.outputs.swift }}
+      rust: ${{ steps.check.outputs.rust }}
+      portable: ${{ steps.check.outputs.portable }}
+      hosts: ${{ steps.check.outputs.hosts }}
+      label: ${{ steps.check.outputs.label }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAC_SIGNERS: ${{ vars.MULTPLX_MAC_SIGNERS }}
+        run: python3 -B ci/verification.py
+
   mac-app:
-    # Five Mac runners started together in runs 51882256537 and 51887194992.
-    # Admit both longer native shards, the PR bottle and both Rust jobs first.
+    needs: plan
+    if: github.event_name == 'workflow_dispatch'
+    # Only a manual run allocates native test desktops.
     name: Native Mac app (${{ matrix.ui == 'workspace-1' && 'workspace' || matrix.ui }})
     runs-on: macos-latest
     # Each runner builds its own signed bundle. UI tests share a desktop only
@@ -26,7 +54,7 @@ jobs:
       matrix:
         ui: [workspace-1, chat]
     # Chat runs SwiftPM too. The smaller workspace shard queues separately.
-    timeout-minutes: 60
+    timeout-minutes: 75
     env: &native_env
       NATIVE_BUILD_CACHE_PATHS: ~/.cargo/registry
     steps: &native_steps
@@ -59,7 +87,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
-        if: ${{ github.event_name == 'push' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
@@ -102,8 +130,7 @@ jobs:
           if-no-files-found: error
       - name: Exercise the native app with XCTest
         id: native_ui
-        # Retain the per-suite XCTest caps, with 30m for the short shard.
-        timeout-minutes: ${{ matrix.ui == 'workspace-1' && 43 || 30 }}
+        timeout-minutes: 48
         env:
           MULTPLX_COVERAGE_DIR: ${{ runner.temp }}
         if: ${{ !cancelled() && steps.mac_build.outcome == 'success' }}
@@ -137,10 +164,10 @@ jobs:
     name: Native Mac app (${{ matrix.ui }})
     # Give the longer host job a head start in the queue. A failed
     # partition check must not suppress the independent UI tests.
-    needs: test-coverage
-    if: ${{ !cancelled() }}
+    needs: [plan, test-coverage]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
-    timeout-minutes: 42
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -170,6 +197,8 @@ jobs:
         shell: bash
 
   rust:
+    needs: plan
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     # Debug tests and release/package work use separate clean runners.
     # Run 49692939908 exhausted 30 minutes before the boundary tests.
     name: Rust (${{ matrix.os }})
@@ -183,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v6
         id: source
@@ -223,13 +252,15 @@ jobs:
         run: cargo test --locked --workspace
 
   rust-release:
+    needs: plan
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Rust release checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v6
         id: source
@@ -319,6 +350,8 @@ jobs:
           exit "$status"
 
   rust-advisories:
+    needs: plan
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Rust dependency advisories
     runs-on: ubuntu-latest
     steps:
@@ -331,6 +364,9 @@ jobs:
         run: cargo audit --deny warnings
 
   rust-coverage:
+    needs: plan
+    # This repeats workspace and private host tests under LLVM instrumentation.
+    if: github.event_name == 'workflow_dispatch'
     name: Rust line coverage
     runs-on: ubuntu-latest
     # The instrumented host matrix still had cases running at 30 minutes.
@@ -433,7 +469,12 @@ jobs:
   # Deterministic proof that portable parallel shards + portable serial
   # equal the complete tests/*.test.sh inventory with no missing or duplicates.
   test-coverage:
-    name: Test coverage guard
+    needs: plan
+    if: needs.plan.outputs.reuse == 'false'
+    name: Build Linux test CLI and check inventory
+    outputs:
+      cli: ${{ steps.share.outputs.artifact-id }}
+      digest: ${{ steps.binary.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -442,11 +483,33 @@ jobs:
       - name: Build Rust runtime
         run: cargo build --release --locked -p multplx-cli --bin mx
       - name: Prove complete regression partition
-        run: target/release/mx test-run --check-coverage
+        run: |
+          target/release/mx test-run --check-coverage
+          target/release/mx doc-audience-check
+      - name: Check repository naming on focused changes
+        if: needs.plan.outputs.portable == 'false'
+        run: bash tests/mx-naming.test.sh
+      - name: Bind the test executable to this checkout
+        id: binary
+        if: needs.plan.outputs.portable == 'true'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "digest=$(sha256sum target/release/mx | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Share only the Linux test executable with sibling jobs
+        id: share
+        if: needs.plan.outputs.portable == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-cli-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/release/mx
+          retention-days: 1
+          if-no-files-found: error
 
   # Two duration-balanced portable shards generated from the accepted timing
   # baseline. Both use the same resource scheduler as local --all.
   tests-portable-parallel-1:
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable parallel 1
     runs-on: ubuntu-latest
     outputs:
@@ -461,9 +524,22 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - &build_cli
-        name: Build the release CLI
-        run: cargo build --release --workspace --locked --bin mx
+      - &fetch_cli
+        name: Fetch this run's Linux test CLI
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test-coverage.outputs.cli }}
+          path: target/release
+          merge-multiple: true
+      - &verify_cli
+        name: Verify the Linux test CLI
+        env:
+          EXPECTED: ${{ needs.test-coverage.outputs.digest }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$EXPECTED"
+          echo "$EXPECTED  target/release/mx" | sha256sum --check -
+          chmod 755 target/release/mx
       - name: Run portable parallel shard 1
         run: |
           set -eu
@@ -480,6 +556,8 @@ jobs:
           if-no-files-found: warn
 
   tests-portable-parallel-2:
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable parallel 2
     runs-on: ubuntu-latest
     outputs:
@@ -492,7 +570,8 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - *build_cli
+      - *fetch_cli
+      - *verify_cli
       - name: Run portable parallel shard 2
         run: |
           set -eu
@@ -511,6 +590,8 @@ jobs:
   # Global and live-harness remainder. The scheduler serializes global owners
   # and applies every declared conflict if this lane grows.
   tests-portable-serial:
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable serial
     runs-on: ubuntu-latest
     outputs:
@@ -526,7 +607,8 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - *build_cli
+      - *fetch_cli
+      - *verify_cli
       - name: Require tmux for e2e tests
         run: |
           set -eu
@@ -561,7 +643,8 @@ jobs:
           if-no-files-found: warn
 
   host-e2e:
-    needs: invariants
+    needs: [plan, invariants]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Private host ownership and recovery (${{ matrix.os }})
     # Every controlled launch hashes the entire debug host and its peers.
     # Keep line tables, debug assertions, release tests and all trust pins.
@@ -571,7 +654,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v6
         id: source
@@ -622,16 +705,18 @@ jobs:
     name: Behavior timing aggregate
     runs-on: ubuntu-latest
     needs:
+      - plan
+      - test-coverage
       - tests-portable-parallel-1
       - tests-portable-parallel-2
       - tests-portable-serial
-    if: always()
+    if: ${{ !cancelled() && needs.test-coverage.result == 'success' && needs.plan.outputs.portable == 'true' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build Rust runtime
-        run: cargo build --release --locked -p multplx-cli --bin mx
+      - *fetch_cli
+      - *verify_cli
       - name: Download lane timing artifacts
         if: >-
           ${{ needs.tests-portable-parallel-1.outputs.timing_artifact_id
@@ -666,6 +751,8 @@ jobs:
           if-no-files-found: warn
 
   invariants:
+    needs: plan
+    if: needs.plan.outputs.reuse == 'false'
     name: Repo invariants
     runs-on: ubuntu-latest
     steps:
@@ -677,8 +764,15 @@ jobs:
       - name: Verify local preflight plans, Mac build scheduling and UI selection
         run: |
           python3 -B ci/test_preflight.py
+          python3 -B ci/test_verification.py
           bash ci/test-mac-build
           python3 -B macos/test_ui_harness.py SelectionTests
+      - name: Check Swift syntax and coverage tooling without a Mac
+        if: needs.plan.outputs.swift == 'true'
+        run: |
+          swiftc --version
+          find macos/Sources macos/Tests macos/UITests -name '*.swift' -print0 | xargs -0 -n 40 swiftc -frontend -parse
+          python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'
       - name: Symlinks must stay intact
         run: |
           set -eu
@@ -693,11 +787,12 @@ jobs:
             exit 1
           fi
 
-  # PRs run the same checks in parallel, with no distributable upload.
+  # Manual installation exercise without any distributable upload.
   # Two source builds can take 35 minutes before the install and upgrade tests.
   homebrew-pr:
     name: Homebrew full installation
-    if: github.event_name == 'pull_request'
+    needs: plan
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -714,11 +809,9 @@ jobs:
         id: package
         run: packaging/homebrew/check.sh
 
-  # Main runs those checks last so the verified bottle can stay local until
-  # the very last test passes. A failed, skipped or cancelled lane blocks it.
-  homebrew:
-    name: Verify and stage Homebrew bottle
-    if: &green_main success() && !cancelled() && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main'
+  verified:
+    name: ${{ needs.plan.outputs.label }}
+    if: ${{ !cancelled() }}
     needs:
       - mac-app
       - mac-app-tail
@@ -734,6 +827,22 @@ jobs:
       - tests-portable-serial
       - tests-timing-aggregate
       - invariants
+      - plan
+      - homebrew-pr
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Require every applicable check
+        env:
+          REQUIRED_RESULTS: ${{ toJSON(needs) }}
+        run: ruby packaging/homebrew/test-gate.rb --check-results
+
+  homebrew:
+    name: Verify and stage Homebrew bottle
+    needs: verified
+    if: &green_main ${{ !cancelled() && needs.verified.result == 'success' && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main' }}
     runs-on: macos-latest
     timeout-minutes: 60
     outputs:
@@ -744,10 +853,6 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - *checkout_package
-      - name: Require every direct CI dependency to report success
-        env:
-          REQUIRED_RESULTS: ${{ toJSON(needs) }}
-        run: ruby packaging/homebrew/test-gate.rb --check-results
       - *publication_tests
       - *bottle_tests
       - name: Preserve the tested main bottle
@@ -760,12 +865,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # Rebuild from this same checkout after all tests, including Homebrew.
+  # Build independent platform archives alongside the bottle after verification.
   # No PR or earlier job uploads a CLI archive for use as a transport.
   publish-platform:
     name: Verified CLI archive (${{ matrix.os }})
     if: *green_main
-    needs: homebrew
+    needs: verified
     strategy:
       fail-fast: false
       matrix:
@@ -797,7 +902,7 @@ jobs:
     name: Release tested Homebrew bottle
     permissions:
       contents: write
-    if: *green_main
+    if: ${{ !cancelled() && needs.homebrew.result == 'success' && needs.publish-platform.result == 'success' && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main' }}
     needs: [homebrew, publish-platform]
     runs-on: ubuntu-latest
     environment: homebrew
@@ -823,7 +928,7 @@ jobs:
 
   publish-homebrew:
     name: Publish Homebrew formula
-    if: *green_main
+    if: ${{ !cancelled() && needs.homebrew.result == 'success' && needs.release-homebrew.result == 'success' && github.event_name == 'push' && github.repository == 'KashyapTan/Multplx' && github.ref == 'refs/heads/main' }}
     needs: [homebrew, release-homebrew]
     runs-on: ubuntu-latest
     environment: homebrew

@@ -1,0 +1,182 @@
+import json
+import os
+from pathlib import Path
+import runpy
+import threading
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import verification as v
+import native_impact as native
+
+
+class Evidence(unittest.TestCase):
+    def test_native_impact_covers_unedited_consumers(self):
+        available = {native.SMOKE, "testSessionPullRequestsFixture", "testGitHubCLIAccountsFixture",
+                     "testInlineDiagramsFixture", "testChatAppearanceChangesLayout", "testConsecutiveRepliesFixture"}
+        groups, ui = native.select(["macos/Sources/Multplx/CompanionGitHubModels.swift",
+                                    "macos/Sources/Multplx/ChatMarkdown.swift"], available, set())
+        self.assertEqual(set(groups), {"app"})
+        self.assertIn("swift-tests", groups["app"])
+        self.assertEqual(set(ui), available)
+        self.assertEqual(native.select(["docs/help.md"], available, set()), ({}, []))
+        self.assertIn("swift-tests", native.select(["new-shared-input"], available, set())[0]["app"])
+        with self.assertRaises(ValueError):
+            native.select(["macos/Sources/Multplx/ChatMarkdown.swift"], set(), set())
+        with self.assertRaises(ValueError):
+            native.select([], available, set())
+
+    def test_changed_xctest_and_exact_result(self):
+        text = "    func testA() {\n        check()\n    }\n    func testB() {\n    }"
+        self.assertEqual(native.changed_methods(text, [(2, 3)]), {"testA"})
+        here = Path(__file__).resolve().parents[1]
+        harness = here / "macos/check-ui-results.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            for status in ["Passed", "Failed", "Skipped"]:
+                path.write_text(json.dumps(dict(testNodes=[dict(nodeType="Test Case", result=status,
+                                                                name=native.SMOKE + "()")])))
+                result = subprocess.run([os.sys.executable, harness, "--check-selected", native.SMOKE, path],
+                                        capture_output=True)
+                self.assertEqual(result.returncode == 0, status == "Passed")
+            for names in ["", "testUnknown", native.SMOKE + "," + native.SMOKE]:
+                self.assertNotEqual(subprocess.run([os.sys.executable, harness, "--selected", names],
+                                                   capture_output=True).returncode, 0)
+
+    def test_mac_workers_overlap_and_any_failure_blocks_publication(self):
+        api = runpy.run_path(str(Path(__file__).with_name("mac-evidence")))
+        verify = api["parallel_checks"]
+        barrier = threading.Barrier(3, timeout=10)
+
+        def run(root, head, lane, jobs):
+            barrier.wait()
+            if lane == "host" and head == "broken":
+                raise RuntimeError("fixture failure")
+            return jobs
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(verify.__globals__, verify_lane=run):
+            root = Path(temp) / "private"
+            self.assertEqual(verify(root, "ok", 14), {"app": 3, "host": 3, "cli": 3})
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                verify(root, "broken", 14)
+
+    def test_evidence_preserves_review_text(self):
+        body = v.update_body("An existing description", "first") + "\nReview notes"
+        replacement = v.update_body(body, "new result")
+        self.assertTrue(replacement.startswith("An existing description\n"))
+        self.assertTrue(replacement.endswith("\nReview notes"))
+        self.assertNotIn("first", replacement)
+        self.assertEqual(v.update_body(replacement, "new result"), replacement)
+        with self.assertRaises(ValueError):
+            v.update_body(body + body, "invalid")
+
+    def test_filters(self):
+        ui = ["macos/Sources/App/Views.swift", "docs/mac-app.md"]
+        self.assertEqual(v.affected(ui), dict(rust=False, portable=False, swift=True))
+        self.assertEqual(v.affected(ui + ["macos/Runtime/AGENTS.md"]), dict(rust=True, portable=False, swift=True))
+        for extra in ["Cargo.lock", "macos/Package.swift", "new-file", ".github/workflows/ci.yml"]:
+            self.assertTrue(all(v.affected(ui + [extra]).values()))
+            self.assertTrue(all(v.affected([extra]).values()))
+        self.assertTrue(all(v.affected([]).values()))
+
+    def test_production_changes_without_test_edits(self):
+        self.assertTrue(all(v.affected(["crates/multplx-host/src/tools/scope.rs"]).values()))
+        self.assertTrue(v.affected(["macos/Runtime/AGENTS.md"])["rust"])
+        self.assertTrue(v.affected(["macos/Sources/Multplx/ChatMarkdown.swift"])["swift"])
+        self.assertTrue(all(v.affected(["crates/old.rs", "docs/new.md"]).values()))
+        self.assertFalse(any(v.affected(["docs/mac-app.md"]).values()))
+
+    def test_only_manual_tests_allocate_macs(self):
+        pr = dict(head=dict(sha="head", repo=dict(full_name=v.REPO)), base=dict(sha="base", ref="main"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "event"
+            output = root / "output"
+            payload.write_text(json.dumps(dict(number=42, pull_request=pr, before="base", after="merge")))
+            for event in ("pull_request", "push", "workflow_dispatch"):
+                output.write_text("")
+                env = dict(GITHUB_EVENT_NAME=event, GITHUB_SHA="merge", GITHUB_REPOSITORY=v.REPO,
+                           GITHUB_EVENT_PATH=str(payload), GITHUB_OUTPUT=str(output))
+                with patch.dict(os.environ, env, clear=True), patch.object(v, "api", return_value=[]), \
+                        patch.object(v, "git", side_effect=["tree", "base head", "merge"]), \
+                        patch.object(subprocess, "check_output", return_value="macos/Package.swift\0"):
+                    v.plan()
+                plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                expected = ["ubuntu-latest"]
+                if event == "workflow_dispatch":
+                    expected.append("macos-latest")
+                self.assertEqual(json.loads(plan["hosts"]), expected)
+                self.assertEqual(plan["swift"], "true")
+                self.assertEqual(plan["reuse"], "false")
+
+    def test_base_move_runs_every_linux_lane_without_a_reuse_label(self):
+        pr = dict(head=dict(sha="head", repo=dict(full_name=v.REPO)), base=dict(sha="base", ref="main"))
+        with tempfile.TemporaryDirectory() as directory:
+            payload, output = Path(directory) / "event", Path(directory) / "output"
+            payload.write_text(json.dumps(dict(number=42, pull_request=pr)))
+            env = dict(GITHUB_EVENT_NAME="pull_request", GITHUB_SHA="merge", GITHUB_REPOSITORY=v.REPO,
+                       GITHUB_EVENT_PATH=str(payload), GITHUB_OUTPUT=str(output))
+            with patch.dict(os.environ, env, clear=True):
+                with patch.object(v, "git", side_effect=["tree", "newbase head", "merge"]):
+                    v.plan()
+                result = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertTrue(all(result[key] == "true" for key in ("rust", "portable", "swift")))
+                self.assertFalse(result["label"].startswith("Verified PR "))
+                with patch.object(v, "git", side_effect=["tree", "base unrelated", "merge"]):
+                    with self.assertRaises(ValueError):
+                        v.plan()
+
+    def test_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(Path(directory) / "fixture")
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            allowed = "multplx-mac " + Path(key + ".pub").read_text()
+            tools = dict(swift="6", xcode="26", macos="26", arch="arm64")
+            data = v.receipt("tree", "head", tools)
+            row = v.sign(data, key)
+            for body, keys, tree, head, expected in [
+                ("intro\n" + row, allowed, "tree", "head", True),
+                (row, "", "tree", "head", False),
+                (row, allowed, "other", "head", False),
+                (row, allowed, "tree", "other", False),
+                (row + "\n" + row, allowed, "tree", "head", False),
+                ("mx-mac-v1 invalid invalid", allowed, "tree", "head", False),
+                (v.sign(data.replace(b"swift-tests", b"skipped"), key), allowed, "tree", "head", False),
+            ]:
+                self.assertEqual(v.valid_mac(body, keys, tree, head), expected)
+            with patch("time.time", return_value=json.loads(data)["created"] + 86401):
+                self.assertFalse(v.valid_mac(row, allowed, "tree", "head"))
+
+    @patch.dict(os.environ, GITHUB_SHA="merge")
+    @patch.object(v, "git", return_value="merge")
+    def test_reuse(self, _):
+        event = dict(before="base", after="merge")
+        pr = dict(number=42, merged_at="2026-01-02", merge_commit_sha="merge",
+                  base=dict(sha="base", ref="main"), head=dict(sha="head", repo=dict(full_name=v.REPO)))
+        run = dict(id=8, head_sha="head", event="pull_request", path=".github/workflows/ci.yml",
+                   head_repository=dict(full_name=v.REPO), conclusion="success", status="completed",
+                   updated_at="2026-01-01")
+        label = "Verified PR " + v.proof(42, "tree", "base", "head", "")
+        job = dict(name=label, conclusion="success")
+
+        def check(change=event, pulls=None, workflow=run, gate=job, tree="tree", keys=""):
+            with patch.object(v, "api", side_effect=[[pr] if pulls is None else pulls,
+                                                   dict(workflow_runs=[workflow]), dict(jobs=[gate])]):
+                return v.reusable(change, tree, ["base", "head"], keys)
+
+        self.assertTrue(check())
+        self.assertFalse(check(dict(event, forced=True)))
+        self.assertFalse(check(dict(event, before="older")))
+        self.assertFalse(check(pulls=[]))
+        self.assertFalse(check(tree="different"))
+        self.assertFalse(check(keys="rotated"))
+        self.assertFalse(check(workflow=dict(run, head_repository=dict(full_name="fork/repo"))))
+        self.assertFalse(check(workflow=dict(run, conclusion="cancelled")))
+        self.assertFalse(check(workflow=dict(run, updated_at="2026-01-03")))
+        self.assertFalse(check(gate=dict(job, conclusion="skipped")))
+
+
+if __name__ == "__main__":
+    unittest.main()

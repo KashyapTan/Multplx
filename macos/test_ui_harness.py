@@ -49,9 +49,9 @@ class SelectionTests(unittest.TestCase):
                     os.environ.pop("GITHUB_EVENT_NAME", None)
                 else:
                     os.environ["GITHUB_EVENT_NAME"] = event
-                self.check_partition(10 if event == "push" else 22)
+                self.check_partition()
 
-    def check_partition(self, lead):
+    def check_partition(self):
         suites = results.inventory(Path(__file__).parent / "UITests")
         for count in range(3):
             if count:
@@ -59,7 +59,8 @@ class SelectionTests(unittest.TestCase):
             parts = results.shards(suites)
             self.assertEqual(set(parts), {"workspace-1", "workspace-2", "chat"})
             self.assertEqual(parts["chat"], suites["chat"])
-            self.assertEqual(len(parts["workspace-1"]), (len(suites["workspace"]) + lead) // 2)
+            self.assertCountEqual(parts["workspace-1"] + parts["workspace-2"], suites["workspace"])
+            self.assertFalse(set(parts["workspace-1"]) & set(parts["workspace-2"]))
             self.assertEqual(parts, results.shards(dict(suites, workspace=suites["workspace"][::-1])))
             prefix = "MultplxUITests/MultplxUITests/"
             names = {prefix + method[:-2] for method in suites["workspace"]}

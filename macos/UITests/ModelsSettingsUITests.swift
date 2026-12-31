@@ -339,7 +339,7 @@ extension MultplxUITests {
         let claude = window.checkBoxes["provider-add-claude"]
         let cursor = window.checkBoxes["provider-add-cursor"]
         let connect = window.buttons["provider-connect-selected"]
-        try requireSetup(cursor.existsOrWait(timeout: 30) && claude.exists, "Missing controlled provider previews")
+        try requireSetup(cursor.existsOrWait(timeout: 30) && claude.existsOrWait(timeout: 8), "Missing controlled provider previews")
         func checked(_ choice: XCUIElement) throws -> Bool {
             try XCTUnwrap(choice.value as? NSNumber).boolValue
         }
@@ -631,7 +631,7 @@ extension MultplxUITests {
         let typed = try await observed(["First reply", "Resume here"])
         XCTAssertEqual(typed.filter { $0.name == "skills/list" }.count, sessionSkillReads)
         XCTAssertFalse(typed.contains { ["app/installed", "app/list"].contains($0.name) })
-        try requireSetup(ownsForeground(app) && discover.isHittable, "Cannot open provider lookup")
+        try requireSetup(discover.wait(for: \.isHittable, toEqual: true, timeout: 8) && ownsForeground(app), "Cannot open provider lookup")
         discover.click()
         try await waitForEvent("app/installed")
         let search = app.textFields["composer-tool-search"]

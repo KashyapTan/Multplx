@@ -94,7 +94,8 @@ build_runtime() {
 # Hosted builds and source bottles can overlap the two bounded build groups.
 # Keep local development and protected signing serial. Always join both
 # groups before sealing or deleting staging, even when either compiler fails.
-if [[ $channel != release && ( $channel == homebrew || ${RUNNER_ENVIRONMENT:-} == github-hosted ) ]] &&
+if [[ $channel != release && ( $channel == homebrew || ${RUNNER_ENVIRONMENT:-} == github-hosted ||
+      ( ${MX_LOCAL_PARALLEL_BUILD:-} == 1 && $identity == - && ${1:-} != --install ) ) ]] &&
    (( $(sysctl -n hw.logicalcpu) >= 3 )); then
   echo "Building Swift and runtime in parallel with two jobs each"
   swift build "${swift_args[@]}" &
