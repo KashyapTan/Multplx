@@ -194,7 +194,10 @@ extension WorkspaceUITestCase {
             let direction: CGFloat = rightEdge ? 1 : -1
             let edge = window.coordinate(withNormalizedOffset: CGVector(dx: rightEdge ? 1 : 0, dy: 0.65))
                 .withOffset(CGVector(dx: -direction, dy: 0))
-            let destination = edge.withOffset(CGVector(dx: direction * delta, dy: 0))
+            // AppKit can consume the first few points before the edge moves.
+            // Allow for that travel without changing the width assertion.
+            let travel = delta + copysign(tolerance / 2, delta)
+            let destination = edge.withOffset(CGVector(dx: direction * travel, dy: 0))
             edge.click(forDuration: 0.2, thenDragTo: destination,
                        withVelocity: XCUIGestureVelocity(rawValue: 75), thenHoldForDuration: 0.2)
         }
