@@ -1327,8 +1327,20 @@ fn default_reference_limit() -> u16 {
     20
 }
 
+/// Bounded display metadata, keyed by public message ID only in the app projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkDetail {
+    pub name: String,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub started: u64,
+    pub ended: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub work_log: BTreeMap<String, WorkDetail>,
     /// Keep stale side history readable, with stop and recovery still available.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub side_source_unavailable: bool,

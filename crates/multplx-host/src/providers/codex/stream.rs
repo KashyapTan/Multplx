@@ -176,8 +176,13 @@ impl Adapter {
         });
         // During approval cancellation, serverRequest/resolved may follow
         // turn/completed. Check for outstanding effects *after* verification.
-        self.phase = Phase::Settling;
+        // A completed message can still be followed by more tools and
+        // answers. Only sample the provider's terminal, successful turn.
         let mut out = vec![];
+        if self.end == Some(End::Completed) && t["error"].is_null() && self.suggestion.has_answer {
+            out.extend(self.sample());
+        }
+        self.phase = Phase::Settling;
         if self.end == Some(End::Failed)
             && let Some(failure) = provider_error(&t["error"])
         {
@@ -422,6 +427,22 @@ impl Adapter {
                 out.extend(self.retire_sample());
                 Ok(out)
             }
+            "reasoning" if !active => {
+                let summary = v["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(
+                    crate::providers::common::activity::display::excerpt(&summary)
+                        .map(|text| event(Event::WorkSummary { item: id, text }))
+                        .into_iter()
+                        .collect(),
+                )
+            }
             "agentMessage" if !active => {
                 if !self.finals.insert(id.clone()) {
                     return Err(Error::Stale);
@@ -439,11 +460,8 @@ impl Adapter {
                 // the sole request. Older peers omit the phase on answers.
                 let has_answer =
                     nonempty && matches!(answer, Event::FinalAnswer { .. } | Event::Final { .. });
-                let mut out = vec![event(answer)];
-                if has_answer {
-                    out.extend(self.sample());
-                }
-                Ok(out)
+                self.suggestion.has_answer |= has_answer;
+                Ok(vec![event(answer)])
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {
@@ -544,6 +562,19 @@ impl Adapter {
 #[cfg(test)]
 mod image_tests {
     use super::*;
+
+    #[test]
+    fn work_summary_uses_only_the_public_summary() {
+        let mut adapter = active();
+        let mut item = json!({"id":"r","type":"reasoning","summary":["Public"],"content":["PRIVATE"],"encrypted_content":"PRIVATE"});
+        assert!(adapter.item(&item, true).unwrap().is_empty());
+        let output = adapter.item(&item, false).unwrap();
+        assert!(
+            matches!(&output[..], [Output::Event(Event::WorkSummary{text,..})] if text=="Public")
+        );
+        item["summary"] = Value::Null;
+        assert!(adapter.item(&item, false).unwrap().is_empty());
+    }
 
     fn active() -> Adapter {
         let mut adapter = new(&Config {

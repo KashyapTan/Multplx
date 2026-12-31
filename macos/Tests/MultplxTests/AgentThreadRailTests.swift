@@ -87,6 +87,19 @@ struct AgentThreadRailTests {
             view.widgetElements().contains { $0.label == label && $0.value.contains("Draft") }
         }
         #expect(await fixture.peer.requests.filter { $0.url?.path == "/repos/org/demo/pulls/8" }.count == 1)
+        func control(_ id: String) -> HostedWidgetElement? { view.widgetElements().first { $0.id == id } }
+        let subagents = try #require(control("chat-subagents"))
+        #expect(subagents.value == "Collapsed")
+        let childID = "chat-subagent-" + PortfolioTask.key(for: AgentFixture.target("scope"))
+        #expect(control(childID) == nil)
+        try subagents.press()
+        try await view.wait(for: "direct subagent in right sidebar") { control(childID) != nil }
+        #expect(control("chat-subagent-" + PortfolioTask.key(for: AgentFixture.target("leaf"))) == nil)
+        #expect(control(childID)?.value.contains("Codex") == true)
+        try #require(control(childID)).press()
+        try await view.wait(for: "direct subagent destination") { selection == AgentFixture.target("scope") }
+        try #require(control("chat-subagents")).press()
+        try await view.wait(for: "subagents closed") { control(childID) == nil }
         try await view.pressWidget("Details")
         try await view.wait(for: "exact worker target") { selection == AgentFixture.target("leaf") }
         #expect(workspace.selected == nil && workspace.sheet?.agent === origin)

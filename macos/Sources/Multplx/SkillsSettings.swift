@@ -265,7 +265,7 @@ struct SkillSettingsRow: View {
                 }
                 .frame(minHeight: SettingsLayout.rowHeight).contentShape(Rectangle())
             }
-            .astraButtonStyle(.plain).astraSelection(false).focusable()
+            .astraButtonStyle(.plain).astraSelection(false).focusable().astraKeyboardFocus()
             .onKeyPress(.return) { inspect(); return .handled }
             .accessibilityIdentifier("skills-row-" + skill.controlID)
             .accessibilityLabel(rowLabel).help("View \(title) · \(skill.sourceLabel)")

@@ -181,7 +181,7 @@ struct WidgetFrame<Content: View>: View {
             .contentShape(Rectangle())
             .overlay { if !expanded { handle(nil) } }
             .astraKeyboardFocus()
-            .focusable(!expanded)
+            .focusable(!expanded).astraKeyboardFocus()
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { key in
                 guard !expanded else { return .ignored }
                 keyboard(key)

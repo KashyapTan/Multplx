@@ -1542,6 +1542,11 @@ class WorkspaceUITestCase: XCTestCase {
         let connect = window.buttons.matching(identifier: "chat-connect")
             .matching(NSPredicate(format: "label == %@ OR title == %@", action, action)).element
         try requireSetup(connect.existsOrWait(timeout: 18), "Missing reviewed account action " + action)
+        if !connect.isEnabled || !connect.isHittable {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"),
+                                                  object: connect)
+            try requireSetup(XCTWaiter.wait(for: [ready], timeout: 5) == .completed, "Account action is unavailable")
+        }
         try requireSetup(connect.isEnabled && connect.isHittable, "Account action is unavailable")
         let terms = try providerNotice(in: window, above: connect, panel: panel)
         try requireSetup(terms.contains("CLI account, settings and integrations") &&

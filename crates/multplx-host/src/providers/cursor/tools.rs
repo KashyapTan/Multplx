@@ -137,6 +137,11 @@ impl Activity {
             _ => return Err(Error::Protocol),
         }
         let mut activity = ToolActivity::cursor(&tool.kind, update["status"].as_str());
+        activity.display = crate::providers::common::activity::display::describe(
+            &tool.kind,
+            &update["rawInput"],
+            &update["content"],
+        );
         if !tool.active
             && update["error"].is_null()
             && update["rawOutput"]["error"].is_null()

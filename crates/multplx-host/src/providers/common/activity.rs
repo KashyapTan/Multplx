@@ -2,6 +2,7 @@
 //! tool identifiers, arguments, results, paths or command text as labels.
 use crate::pull_requests::CreatedPull;
 use serde_json::Value;
+pub(crate) mod display;
 mod images;
 pub(in crate::providers) use images::AcpImages;
 mod integration;
@@ -9,6 +10,7 @@ pub(crate) use integration::Integration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolActivity {
+    pub(crate) display: Option<Box<crate::protocol::WorkDetail>>,
     label: &'static str,
     pub(crate) status: &'static str,
     exit: Option<i32>,
@@ -91,6 +93,7 @@ impl ToolActivity {
             _ => None,
         };
         Self {
+            display: display::codex(kind, item),
             label,
             status,
             exit,
@@ -116,6 +119,7 @@ impl ToolActivity {
             None => "ended",
         };
         Self {
+            display: None,
             label,
             status,
             exit: None,
@@ -143,6 +147,7 @@ impl ToolActivity {
             _ => "ended",
         };
         Self {
+            display: None,
             label,
             status,
             exit: None,

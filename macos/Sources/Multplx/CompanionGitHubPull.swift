@@ -58,6 +58,10 @@ struct GitHubPullDetails: Equatable, Sendable {
     let body: String
     let files: [GitHubPullFile]
     let comments: [GitHubPullComment]
+    var mergeable: Bool?
+    var mergeState = "unknown"
+    var canPush: Bool?
+    var methods = ["squash", "merge", "rebase"]
 }
 
 /// Paths and patches are display text only. No local file access or patch
@@ -75,4 +79,7 @@ struct GitHubPullComment: Identifiable, Equatable, Sendable {
     let path: String?
     let line: Int?
     let reviewState: String?
+    var event: String?
+    var detail: String?
+    var commitSHA: String?
 }

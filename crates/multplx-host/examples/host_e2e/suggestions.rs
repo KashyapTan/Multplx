@@ -48,7 +48,7 @@ impl Peer {
     pub(super) fn sample_request(&mut self, id: &Value, p: &Value) {
         assert_eq!(p["threadId"], self.session);
         assert_eq!(p["expectedTurnId"], self.turn);
-        assert_eq!(p["allowInProgressTurn"], true);
+        assert_eq!(p["allowInProgressTurn"], false);
         assert_eq!(p["disableMcp"], true);
         assert_eq!(p["turnTrigger"], "automation");
         assert_eq!(p["effort"], "low");
@@ -64,7 +64,12 @@ impl Peer {
         } else {
             hint.to_owned()
         });
-        let sample = self.sample.as_mut().unwrap();
+        assert_eq!(self.history[0]["status"], "completed");
+        let sample = self.sample.get_or_insert_with(|| Sample {
+            since: Instant::now(),
+            request: None,
+            replied: false,
+        });
         assert!(
             sample.request.replace(id.clone()).is_none(),
             "duplicate sample"
@@ -91,23 +96,22 @@ impl Peer {
                 }
                 let id = id.clone();
                 if self.controls.join("omit-suggestion").exists() {
-                    return self.finish("completed");
+                    self.sample = None;
+                    return;
                 }
                 let measured = self.controls.join("measured-suggestion").exists();
                 if measured || self.controls.join("late-suggestion").exists() {
                     let delay = Duration::from_millis(if measured { 2828 } else { 120 });
                     self.late_sample = Some((Instant::now() + delay, id));
-                    return self.finish("completed");
+                    self.sample = None;
+                    return;
                 }
                 sample.replied = true;
                 self.sample_reply(&id);
             }
-            if self.controls.join("hold-suggestion-end").exists() {
-                return;
-            }
-        } else if sample.since.elapsed() < Duration::from_secs(3) {
-            return;
+            self.sample = None;
+        } else if !self.controls.join("hold-suggestion-end").exists() {
+            self.finish("completed");
         }
-        self.finish("completed");
     }
 }

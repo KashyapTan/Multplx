@@ -70,11 +70,47 @@ fn phased_answer(a: &mut Adapter, phase: Option<&str>, text: &str) -> Vec<Output
     if let Some(phase) = phase {
         item["phase"] = json!(phase);
     }
-    a.notify(
-        "item/completed",
-        &json!({"threadId":"session","turnId":"t","item":item}),
-    )
-    .unwrap()
+    let mut out = a
+        .notify(
+            "item/completed",
+            &json!({"threadId":"session","turnId":"t","item":item}),
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    // Exercise the sample transport independently of the terminal event,
+    // including defensive cancellation while a provider is still active.
+    if a.suggestion.has_answer {
+        out.extend(a.sample());
+    }
+    out
+}
+
+#[test]
+fn sample_waits_for_successful_terminal_even_with_multiple_answers() {
+    for status in ["completed", "failed", "interrupted"] {
+        let mut a = start(true, true, "Question");
+        receipt(&mut a, "message");
+        for id in ["early", "last"] {
+            let out = a
+                .notify(
+                    "item/completed",
+                    &json!({"threadId":"session","turnId":"t","item":{
+                "type":"agentMessage","id":id,"text":"An answer","phase":"final_answer"}}),
+                )
+                .unwrap();
+            assert!(matches!(
+                out.as_slice(),
+                [Output::Event(Event::FinalAnswer { .. })]
+            ));
+        }
+        let finished = a
+            .notify(
+                "turn/completed",
+                &json!({"threadId":"session","turn":{"id":"t","status":status}}),
+            )
+            .unwrap();
+        assert_eq!(finished.iter().filter(|o|matches!(o,Output::Send(v) if v["method"]=="thread/sample" && v["params"]["allowInProgressTurn"]==false)).count(),usize::from(status=="completed"));
+    }
 }
 
 fn sampling() -> Adapter {
@@ -85,7 +121,7 @@ fn sampling() -> Adapter {
     assert!(
         matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
         if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
-            "allowInProgressTurn":true,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":PROMPT}}))
+            "allowInProgressTurn":false,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":PROMPT}}))
     );
     assert_eq!(answer(&mut a).len(), 1);
     a
@@ -153,7 +189,7 @@ fn first_turn_title_and_optional_hint_share_one_low_effort_metered_request() {
         assert!(
             matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
             if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
-                "allowInProgressTurn":true,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":instruction}}))
+                "allowInProgressTurn":false,"disableMcp":true,"turnTrigger":"automation","effort":"low","prompt":instruction}}))
         );
         let mut frame = reply();
         frame["result"]["text"] = json!(text);
@@ -257,7 +293,7 @@ fn normal_orchestrator_progress_and_host_tools_leave_one_sample_for_the_answer()
     assert!(
         matches!(out.as_slice(), [Output::Event(Event::FinalAnswer { .. }), Output::Send(v)]
         if *v==json!({"id":2,"method":"thread/sample","params":{
-            "threadId":"session","expectedTurnId":"t","allowInProgressTurn":true,
+            "threadId":"session","expectedTurnId":"t","allowInProgressTurn":false,
             "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":PROMPT}}))
     );
     assert_eq!(answer(&mut a).len(), 1);

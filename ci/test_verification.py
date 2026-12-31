@@ -28,6 +28,19 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.select([], available, set())
 
+    def test_chat_journeys_follow_production_changes(self):
+        available = {native.SMOKE, "testConsecutiveRepliesFixture", "testOpenTaskBoardFixture",
+                     "testChatActivityFollowsFixture", "testIndividualThreadDelegatesFixture",
+                     "testAskInSideChatQuotesFixture"}
+        for source, existing, expected in [
+            ("ChatQueueComposer", "testConsecutiveRepliesFixture", "testChatActivityFollowsFixture"),
+            ("AgentRailSubagents", "testOpenTaskBoardFixture", "testIndividualThreadDelegatesFixture"),
+            ("ChatTranscript", "testConsecutiveRepliesFixture", "testAskInSideChatQuotesFixture"),
+        ]:
+            with self.subTest(source=source):
+                _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
+                self.assertEqual(set(ui), {native.SMOKE, existing, expected})
+
     def test_changed_xctest_and_exact_result(self):
         text = "    func testA() {\n        check()\n    }\n    func testB() {\n    }"
         self.assertEqual(native.changed_methods(text, [(2, 3)]), {"testA"})

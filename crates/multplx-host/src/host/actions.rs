@@ -420,6 +420,7 @@ impl State {
                 has_pending_effects: None,
                 turn_verification: None,
                 question_account_matches: None,
+                work_log: Default::default(),
                 sent_file_previews: Default::default(),
             };
             if self.chats.contains_key(cid) {
@@ -432,6 +433,7 @@ impl State {
                     title: None,
                     pending_handoff: None,
                     handoff: None,
+                    work_log: Default::default(),
                     created_pulls: Default::default(),
                     references: Default::default(),
                     usage_cache: None,

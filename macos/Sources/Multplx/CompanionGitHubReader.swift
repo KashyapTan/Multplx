@@ -94,6 +94,26 @@ final class CompanionGitHubReader {
         return clients[connection.account.registration.site]
     }
 
+    @ObservationIgnored private var submitting = Set<GitHubPull>()
+
+    func perform(_ action: PullAction, key: GitHubSnapshot.Key, generation: UUID,
+                 inScope: @MainActor () -> Bool) async throws {
+        let pull = key.pull
+        guard let connected = connection(for: pull.site), connected.account == key.account,
+              key.account.registration.usesCLI, let api = client(for: connected),
+              let details = live.details[pull], details.snapshot.key == key,
+              generation == live.generation, inScope(), submitting.insert(pull).inserted else { throw GitHubError.moved }
+        defer {
+            submitting.remove(pull)
+            if generation == live.generation { refreshSession([pull], focused: true) }
+        }
+        let command = try cli(pull.site)
+        try await api.validate(action, key: key, identity: connected.identity, destination: details.summary.destination)
+        guard generation == live.generation, inScope(), connection(for: pull.site) == connected,
+              live.details[pull]?.snapshot.key == key else { throw GitHubError.moved }
+        try await command.submit(action, key: key)
+    }
+
     func snapshot(_ pull: GitHubPull) -> GitHubSnapshot? {
         cache.values.first { $0.key.account == connection(for: pull.site)?.account && $0.key.pull == pull }
     }
@@ -200,7 +220,7 @@ final class CompanionGitHubReader {
         }
     }
 
-    /// Connect enables read-only PR requests for the displayed
+    /// Connect enables PR requests for the displayed
     /// identity. Selecting a different host must not switch that host's login.
     func connect(_ row: GitHubCLIAccount, switchCLI: Bool = false) {
         guard !busy, removal == nil, candidate == nil, connection?.account.registration.usesCLI != false,

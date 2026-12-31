@@ -5,7 +5,8 @@ import XCTest
 extension MultplxUITests {
     @MainActor @objc
     func testMenuBarActivityAndReopenWorkspace() async throws {
-        let app = try await launch(demo: true)
+        // Keep the test item on the visible side of the camera housing even on a busy menu bar.
+        let app = try await launch(demo: true, extraArguments: ["-NSStatusItem Preferred Position Multplx.status", "350"])
         let workspace = app.windows["Multplx"]
         let identifiedItem = app.descendants(matching: .any).matching(identifier: "multplx-status-item").firstMatch
         let statusItem = identifiedItem.exists ? identifiedItem : app.statusItems["Multplx"].firstMatch
@@ -77,7 +78,8 @@ extension MultplxUITests {
 
     @MainActor @objc
     func testMenuBarActivityStaysInTheOtherAppsFullscreenSpace() async throws {
-        let app = try await launch(demo: true)
+        // Keep the test item on the visible side of the camera housing even on a busy menu bar.
+        let app = try await launch(demo: true, extraArguments: ["-NSStatusItem Preferred Position Multplx.status", "350"])
         let statusItem = app.statusItems["Multplx"].firstMatch
         XCTAssertTrue(statusItem.existsOrWait(timeout: 5))
         let menuX = statusItem.frame.midX

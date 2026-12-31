@@ -73,8 +73,6 @@ struct ComposerBackdrop: View {
     var unconfirmed: Bool { deliveryID != nil || missingAttachment }
     var sending = false
     var changingSettings = false
-    // Shared by Home and Chat, deliberately excluded from the draft archive.
-    var dismissedPrompt: ComposerPromptSuggestion.Execution?
     var importing = false
     var error: String?
     var busy: Bool { sending || importing }
@@ -134,6 +132,8 @@ struct MessageComposer: View {
     var recipient: NativeAgent? = nil
     var sideChat: NativeAgent?
     var compact = false
+    var localSuggestion: NativePromptSuggestion?
+    @State private var dismissedPrompt: ComposerPromptSuggestion.Execution?
     var canSuggest: () -> Bool = { false }
     var settingsWritable = true
     var onBusyChanged: (Bool) -> Void = { _ in }
@@ -435,19 +435,14 @@ struct MessageComposer: View {
         guard visible, isEnabled, settingsWritable, modelEditor == nil, !tools.open, onCancel == nil,
               reviewing == nil, !widgetPresented,
               !content.hasContent, !content.unconfirmed, !content.busy, !content.changingSettings,
-              content.error == nil, let recipient, recipient.promptSuggestion != nil, canSuggest(),
-              let host, host.isReady, let snapshot = host.snapshot,
-              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot),
-              content.dismissedPrompt != ComposerPromptSuggestion.Execution(hint.target), canSend(hint.text, []) else { return nil }
+              content.error == nil, let recipient, canSuggest(),
+              let host, host.hasLiveSnapshot, let snapshot = host.snapshot,
+              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot, local: localSuggestion),
+              dismissedPrompt != ComposerPromptSuggestion.Execution(hint.target), canSend(hint.text, []) else { return nil }
         return hint
     }
 
     private func editDraft(_ text: String) {
-        // A new edit declines this turn's offer, even if it arrives after the
-        // edit and the user then clears the field. Leave composition to the IME.
-        if let recipient, editorControl.view?.hasMarkedText() != true, text != draft {
-            content.dismissedPrompt = ComposerPromptSuggestion.Execution(recipient.target)
-        }
         draft = text
     }
 
@@ -467,9 +462,9 @@ struct MessageComposer: View {
                               } else { tools.update(token) }
                           },
                           onCompletion: { tools.handle($0, select: select) },
-                          suggestion: rendered, consume: {
-                              guard let rendered, rendered == prompt else { return false }
-                              content.dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target)
+                          suggestion: rendered, consume: { insert in
+                              guard host?.isReady == true, let rendered, rendered == prompt else { return false }
+                              if !insert { dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target) }
                               return true
                           })
             .overlay(alignment: .topLeading) {
@@ -914,7 +909,7 @@ private struct DraftChip<Label: View>: View {
             }
             .astraButtonStyle(.plain)
             .astraSelection(false)
-            .focusable(enabled)
+            .focusable(enabled).astraKeyboardFocus()
             .onKeyPress(keys: [.space, .return], phases: .down) { key in
                 guard enabled, key.modifiers.isEmpty else { return .ignored }
                 remove()
@@ -1290,7 +1285,7 @@ struct ComposerReplyInput: View {
                               height: height, textSize: textSize, onSubmit: nil, onAttachments: nil,
                               onSecret: nil, onPasteProblem: { problem = $0 }, onEscape: nil, onStop: nil,
                               expands: false, currentToken: { nil }, onToken: { _ in },
-                              onCompletion: { _ in false }, suggestion: nil, consume: { false }, lines: lines)
+                              onCompletion: { _ in false }, suggestion: nil, consume: { _ in false }, lines: lines)
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty {
                         Text(verbatim: placeholder)
@@ -1338,7 +1333,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onToken: (ComposerToken?) -> Void
     let onCompletion: (Selector) -> Bool
     let suggestion: ComposerPromptSuggestion?
-    let consume: () -> Bool
+    let consume: (Bool) -> Bool
     var lines: ClosedRange<Int>?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -1552,7 +1547,7 @@ private struct ComposerTextInput: NSViewRepresentable {
                 guard event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty,
                       !event.isARepeat else { return false }
             }
-            guard window.firstResponder === self, coordinator.parent.consume() else { return false }
+            guard window.firstResponder === self, coordinator.parent.consume(insert) else { return false }
             if insert {
                 // A single plain-text edit preserves undo and never executes Return.
                 breakUndoCoalescing()

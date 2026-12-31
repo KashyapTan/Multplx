@@ -62,10 +62,7 @@ import WebKit
         try view.click(CGPoint(x: edge - 80, y: 18))
         try await view.wait(for: "restore preview") { !view.views(WKWebView.self).isEmpty }
         try view.click(CGPoint(x: 18, y: 18))
-        try await view.wait(for: "collapse") { view.views(WKWebView.self).isEmpty }
-        #expect(view.displayedText(source) == nil)
-        try view.click(CGPoint(x: 18, y: 18))
-        try await view.wait(for: "reopen") { !view.views(WKWebView.self).isEmpty }
+        #expect(!view.views(WKWebView.self).isEmpty)
         let restored = try #require(view.views(WKWebView.self).first)
         let delegate = try #require(restored.navigationDelegate as? ArtifactHTML.Coordinator)
         delegate.webViewWebContentProcessDidTerminate(restored)
@@ -153,8 +150,7 @@ import WebKit
         previews.close()
     }
 
-    @Test(arguments: [true, false])
-    func readingModeSurvivesABurstOfReplies(collapsed: Bool) async throws {
+    @Test func readingModeSurvivesABurstOfReplies() async throws {
         let source = "<h2>Deployment timeline</h2>"
         let visual = ChatMessage(id: "visual", role: .assistant,
                                  text: "~~~html-preview\n\(source)\n~~~", status: "completed")
@@ -176,10 +172,10 @@ import WebKit
         }
         try await view.wait(for: "initial preview") { !view.views(WKWebView.self).isEmpty }
         let frame = try #require(card())
-        try view.click(CGPoint(x: collapsed ? frame.minX + 18 : frame.maxX - 50, y: frame.minY + 18))
+        try view.click(CGPoint(x: frame.maxX - 50, y: frame.minY + 18))
         func selectedMode() -> Bool {
-            guard let bounds = card(), view.views(WKWebView.self).isEmpty else { return false }
-            return collapsed ? bounds.height < 50 : view.displayedText(source) != nil
+            guard card() != nil, view.views(WKWebView.self).isEmpty else { return false }
+            return view.displayedText(source) != nil
         }
         try await view.wait(for: "chosen reading mode", until: selectedMode)
         // Ten replies move the original past the six measured transcript rows.

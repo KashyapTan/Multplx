@@ -12,8 +12,7 @@ enum PullRequestTab: String, CaseIterable {
     }
 }
 
-/// The inspector is a reader. Remote text is displayed literally. The only
-/// outbound destination comes from the validated session reference.
+/// Pull actions are bound to the current authenticated inspector and revision.
 struct GitPullRequestViewer: View {
     let row: GitPullRequestRow
     let details: GitHubPullDetails?
@@ -22,6 +21,8 @@ struct GitPullRequestViewer: View {
     let refresh: () -> Void
     let openExternal: () -> Void
     let close: () -> Void
+    var login: String?
+    var perform: ((PullAction) async throws -> Void)?
     @State var tab = PullRequestTab.summary
     @State var file: String?
     @State private var search = ""
@@ -47,7 +48,7 @@ struct GitPullRequestViewer: View {
         VStack(alignment: .leading, spacing: wide ? 16 : 12) {
             toolbar
             if let summary = row.summary {
-                title(summary)
+                title(summary, wide: wide)
             }
             if let issue = row.issue {
                 Text(verbatim: issue).foregroundStyle(.secondary).font(.astra(.callout))
@@ -57,7 +58,7 @@ struct GitPullRequestViewer: View {
                 Button("GitHub settings…", action: settings).astraButtonStyle(.link)
                     .accessibilityIdentifier("pr-viewer-settings")
             } else if let details {
-                tabs.frame(maxWidth: 396)
+                tabs.frame(maxWidth: 364).padding(.bottom, 6)
                 if tab == .files {
                     files(details, wide: wide)
                 } else {
@@ -97,15 +98,22 @@ struct GitPullRequestViewer: View {
         }
     }
 
-    private func title(_ summary: GitHubPullSummary) -> some View {
+    private func title(_ summary: GitHubPullSummary, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: summary.title).font(.astra(.title2, weight: .semibold))
+            Text(verbatim: summary.title).font(.astra(size: wide ? 21 : 17, weight: .semibold))
                 .textSelection(.enabled).lineLimit(3).help(summary.title)
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 6) {
-                Text(verbatim: row.status).font(.astra(.callout, weight: .medium))
+                Text(verbatim: row.status).font(.astra(size: 12, weight: .semibold))
+                    .foregroundStyle(summary.state == .open ? Color.green : AstraStyle.text)
+                    .padding(.horizontal, 9).padding(.vertical, 3)
+                    .background((summary.state == .open ? Color.green : AstraStyle.muted).opacity(0.12), in: Capsule())
                 if !summary.author.isEmpty {
                     Text(verbatim: "@\(summary.author)").lineLimit(1).foregroundStyle(.secondary)
+                }
+                if wide {
+                    Text("·").foregroundStyle(.secondary)
+                    branches(summary)
                 }
                 Spacer(minLength: 0)
                 if let plus = summary.additions, let minus = summary.deletions {
@@ -113,16 +121,20 @@ struct GitPullRequestViewer: View {
                 }
             }
             .font(.astra(.callout))
-            HStack(spacing: 6) {
-                AstraIcon("git-branch", size: 13)
-                Text(verbatim: summary.source).truncationMode(.middle).help(summary.source)
-                AstraIcon("arrow-right", size: 12)
-                Text(verbatim: summary.destination).truncationMode(.middle).help(summary.destination)
-            }
-            .lineLimit(1).textSelection(.enabled)
-            .font(.astra(.subheadline)).foregroundStyle(.secondary)
+            if !wide { branches(summary) }
         }
         .help("Checked \(summary.observed.formatted())")
+    }
+
+    private func branches(_ summary: GitHubPullSummary) -> some View {
+        HStack(spacing: 6) {
+            AstraIcon("git-branch", size: 13)
+            Text(verbatim: summary.source).truncationMode(.middle).help(summary.source)
+            AstraIcon("arrow-right", size: 12)
+            Text(verbatim: summary.destination).truncationMode(.middle).help(summary.destination)
+        }
+        .lineLimit(1).textSelection(.enabled)
+        .font(.astra(.subheadline)).foregroundStyle(.secondary)
     }
 
     private var tabs: some View {
@@ -136,6 +148,9 @@ struct GitPullRequestViewer: View {
                     HStack(spacing: 5) {
                         AstraIcon(item.icon, size: 14)
                         Text(item.rawValue).lineLimit(1)
+                        if item == .files, let count = row.summary?.changedFiles {
+                            Text(verbatim: String(count)).font(.astra(.caption)).foregroundStyle(.secondary)
+                        }
                     }
                     .font(.astra(.callout, weight: .medium))
                     .frame(maxWidth: .infinity, minHeight: 28)
@@ -157,19 +172,18 @@ struct GitPullRequestViewer: View {
     }
 
     private func article(_ details: GitHubPullDetails, wide: Bool) -> some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: 36) {
             AstraScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if !wide { status(details) }
                     if !details.snapshot.warnings.isEmpty { warnings(details.snapshot.warnings) }
                     if tab == .summary {
                         if details.body.isEmpty {
                             Text("No description provided.").foregroundStyle(.secondary)
                         } else {
-                            Text(verbatim: details.body).textSelection(.enabled).lineSpacing(4)
-                                .font(.astra(size: wide ? 15 : 13))
-                                .fixedSize(horizontal: false, vertical: true)
+                            PullRequestMarkdown(text: details.body, size: wide ? 15 : 13).equatable()
                         }
-                        if !wide { status(details) }
+
                     } else {
                         timeline(details)
                     }
@@ -178,29 +192,23 @@ struct GitPullRequestViewer: View {
             }
             .id(tab)
             if wide {
-                Divider()
                 AstraScrollView {
-                    VStack(alignment: .leading, spacing: 14) { status(details) }
+                    VStack(alignment: .leading, spacing: 18) { status(details) }
+                        .padding(16)
+                        .background(AstraStyle.hover.opacity(0.65), in: RoundedRectangle(cornerRadius: 13))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: 290)
+                .frame(width: 302)
             }
         }
-        .frame(maxWidth: 1250, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .top)
     }
 
     @ViewBuilder private func status(_ details: GitHubPullDetails) -> some View {
         let summary = details.summary
-        let snapshot = details.snapshot
-        let reviews = snapshot.reviews.map { review in
-            let suffix = review.commit.map { $0 != summary.sha ? " · older commit" : "" } ?? " · unknown commit"
-            return "\(review.name) · \(review.state.lowercased().replacingOccurrences(of: "_", with: " "))\(suffix)"
-        }
-        group("Checks", snapshot.checks)
-        group("Commit statuses", snapshot.statuses)
-        group("Reviews", reviews)
-        Divider()
+        PullReviewPanel(details: details, login: login, perform: perform)
+            .id(details.snapshot.key)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Text(verbatim: String(summary.sha.prefix(10))).font(.system(.caption, design: .monospaced))
@@ -211,48 +219,21 @@ struct GitPullRequestViewer: View {
                 }
                 Spacer(minLength: 0)
                 if let count = summary.commits { Text(count == 1 ? "1 commit" : "\(count) commits") }
-                if let count = summary.changedFiles { Text(count == 1 ? "1 file" : "\(count) files") }
             }
             if !summary.updated.isEmpty { Text(verbatim: "Updated " + date(summary.updated)) }
             if row.stale { Text("Checked \(summary.observed.formatted())") }
         }.font(.astra(.subheadline)).foregroundStyle(.secondary)
     }
 
-    @ViewBuilder private func group(_ name: String, _ items: [String]) -> some View {
-        if !items.isEmpty {
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                Text(name).font(.astra(.callout, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                ForEach(AstraStringItem.rows(Array(items.prefix(4)))) { item in
-                    Text(verbatim: item.text).textSelection(.enabled)
-                }
-                if items.count > 4 {
-                    AstraDisclosure("\(items.count - 4) more") {
-                        ForEach(AstraStringItem.rows(Array(items.dropFirst(4)))) { item in
-                            Text(verbatim: item.text).textSelection(.enabled)
-                        }
-                    }
-                }
-            }.font(.astra(.callout))
-        }
-    }
-
     @ViewBuilder private func timeline(_ details: GitHubPullDetails) -> some View {
         if details.comments.isEmpty {
-            Text("No comments to show.").foregroundStyle(.secondary)
+            Text("No activity to show.").foregroundStyle(.secondary)
         } else {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(details.comments) { comment in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(verbatim: comment.author).font(.astra(.callout, weight: .semibold))
-                            Spacer(minLength: 0)
-                            Text(verbatim: date(comment.created)).font(.astra(.subheadline)).foregroundStyle(.secondary)
-                        }
-                        if let state = comment.reviewState {
-                            Text(verbatim: state.lowercased().replacingOccurrences(of: "_", with: " "))
-                                .font(.astra(.subheadline)).foregroundStyle(.secondary)
-                        }
+                    PullTimelineRow(item: comment, date: date(comment.created),
+                                    first: comment.id == details.comments.first?.id,
+                                    last: comment.id == details.comments.last?.id) {
                         if let path = comment.path {
                             let location = path + (comment.line.map { " · line \($0)" } ?? "")
                             if details.files.contains(where: { $0.path == path }) {
@@ -268,11 +249,9 @@ struct GitPullRequestViewer: View {
                             }
                         }
                         if !comment.body.isEmpty {
-                            Text(verbatim: comment.body).textSelection(.enabled).lineSpacing(2)
-                                .fixedSize(horizontal: false, vertical: true)
+                            PullRequestMarkdown(text: comment.body, size: 14).equatable()
                         }
                     }
-                    if comment.id != details.comments.last?.id { Divider() }
                 }
             }
         }
@@ -303,6 +282,7 @@ extension GitPullRequestViewer {
                         .padding(7).background(AstraStyle.hover, in: RoundedRectangle(cornerRadius: 7))
                     }
                     AstraScrollView {
+                        if !wide { status(details) }
                         if !details.snapshot.warnings.isEmpty { warnings(details.snapshot.warnings) }
                         if matches.isEmpty {
                             Text(details.files.isEmpty ? "No files to show." : "No matching files.")
@@ -312,10 +292,11 @@ extension GitPullRequestViewer {
                         }
                     }
                 }
-                .frame(maxWidth: wide ? 306 : .infinity, alignment: .topLeading)
+                .padding(wide ? 10 : 0)
+                .background(wide ? AstraStyle.hover.opacity(0.65) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: wide ? 304 : .infinity, alignment: .topLeading)
             }
             if let current {
-                if wide { Divider() }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 4) {
                         if !wide {
@@ -350,7 +331,7 @@ extension GitPullRequestViewer {
                                   action: { file = entry.path }) {
                     HStack(spacing: 8) {
                         AstraIcon("file-code", size: 15)
-                        fileLabel(entry)
+                        fileLabel(entry, compact: true)
                     }
                     .padding(7).frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -358,13 +339,15 @@ extension GitPullRequestViewer {
         }
     }
 
-    private func fileLabel(_ entry: GitHubPullFile) -> some View {
+    private func fileLabel(_ entry: GitHubPullFile, compact: Bool = false) -> some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: entry.path).font(.astra(.callout, weight: .medium))
+                let parts = entry.path.split(separator: "/")
+                Text(verbatim: compact ? String(parts.last ?? Substring(entry.path)) : entry.path).font(.astra(.callout, weight: .medium))
                     .lineLimit(2).truncationMode(.middle).help(entry.path)
                 let note = entry.previous.map { "From " + $0 } ?? entry.status.capitalized
-                Text(verbatim: note).font(.astra(.subheadline)).foregroundStyle(.secondary)
+                let folder = parts.dropLast().joined(separator: "/")
+                Text(verbatim: compact && !folder.isEmpty && entry.status == "modified" ? folder : note).font(.astra(.subheadline)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(note)
             }.multilineTextAlignment(.leading)
             Spacer(minLength: 0)

@@ -28,7 +28,7 @@ struct FilePreviewLinkActions: View {
                         .opacity(active ? 1 : 0)
                 }
                 .astraButtonStyle(.plain)
-                .focusable(enabled)
+                .focusable(enabled).astraKeyboardFocus()
                 .focused($focused, equals: action.url)
                 .onKeyPress(keys: [.space, .return], phases: .down) { key in
                     guard enabled, key.modifiers.isEmpty else { return .ignored }

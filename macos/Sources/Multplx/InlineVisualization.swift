@@ -124,6 +124,15 @@ private struct VisualizationDocument: Sendable {
     }
 }
 
+// Retain only geometry, never web views or source documents across visits.
+@MainActor private enum PreviewHeights {
+    static let values: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 128
+        return cache
+    }()
+}
+
 private struct VisualizationCard: View {
     let input: VisualizationInput
     let pasteboard: NSPasteboard
@@ -135,15 +144,13 @@ private struct VisualizationCard: View {
     @Environment(Workspace.self) private var workspace: Workspace?
     @State private var expandedPage: (id: UUID, source: PreviewSelectionOrigin.Source)?
     @State private var visible = false
-    @State private var collapsed = false
     @State private var showSource = false
     @State private var failed = false
     @State private var copied = false
     @State private var copyFailed = false
     @State private var document: VisualizationDocument?
 
-    private var rendering: Bool { visible && enabled && !collapsed }
-    private var title: String { copyFailed ? "Copy failed" : failed || showSource ? "Source" : input.title }
+    private var rendering: Bool { visible && enabled }
 
     @Environment(\.accessibilityEnabled) private var accessible
     @FocusState private var focused: Bool
@@ -151,30 +158,32 @@ private struct VisualizationCard: View {
     @State private var cap: CGFloat = 360
     @State private var width: CGFloat = 0
     @State private var measured: CGFloat?
+    private var measurementKey: NSString { "\(input.hashValue):\(width):\(cap)" as NSString }
 
     var body: some View {
-        let controls = collapsed || hovering || focused || accessible || failed
+        let controls = hovering || (focused && AstraInputMode.shared.keyboard)
         VStack(spacing: 0) {
-            if collapsed {
-                toolbar
-            } else {
-                VisualizationViewport(dimensions: document?.dimensions, measured: measured, cap: cap) {
-                    ZStack {
-                        if rendering {
-                            if failed || showSource {
-                                source
-                            } else if let document {
-                                ArtifactHTML(source: document.inline,
-                                    fit: input.language == "html" ? .init(width: width, cap: cap) : nil,
-                                    onHeight: { measured = $0 }) { failed = true }
-                            }
+            VisualizationViewport(dimensions: document?.dimensions, measured: measured, cap: cap) {
+                ZStack {
+                    if rendering {
+                        if failed || showSource {
+                            source
+                        } else if let document {
+                            ArtifactHTML(source: document.inline,
+                                fit: input.language == "html" ? .init(width: width, cap: cap) : nil,
+                                onHeight: { height in
+                                    guard height.isFinite, height > 0, width > 0 else { return }
+                                    PreviewHeights.values.setObject(NSNumber(value: Double(height)), forKey: measurementKey)
+                                    if measured != height { measured = height }
+                                }) { failed = true }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .overlay(alignment: .topTrailing) {
-                    toolbar.opacity(controls ? 1 : 0).allowsHitTesting(controls)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay(alignment: .topTrailing) {
+                toolbar.opacity(controls ? 1 : (accessible ? 0.001 : 0))
+                    .allowsHitTesting(controls || accessible)
             }
         }
         .foregroundStyle(palette?.text.color ?? AstraStyle.text)
@@ -188,14 +197,22 @@ private struct VisualizationCard: View {
             width = size.width
             cap = min(540, max(160, (size.height * 0.65).rounded()))
         }
+        .onChange(of: measurementKey) { _, key in
+            if let height = PreviewHeights.values.object(forKey: key) { measured = CGFloat(height.doubleValue) }
+        }
         // Keep only explicit reading choices when a recent reply moves
         // into lazy history. Visibility still owns the embedded view.
-        .preference(key: ChatRowInteraction.self, value: collapsed || showSource)
+        .preference(key: ChatRowInteraction.self, value: showSource)
         .preference(key: PreviewSelectionOrigin.self, value: selectionOrigin)
-        .onGeometryChange(for: Bool.self) { proxy in
-            guard let viewport = proxy.bounds(of: .scrollView) else { return true }
-            return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
-        } action: { visible = $0 }
+        .onGeometryChange(for: Int.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView) else { return 2 }
+            let frame = CGRect(origin: .zero, size: proxy.size)
+            if viewport.intersects(frame) { return 2 }
+            return viewport.insetBy(dx: 0, dy: -240).intersects(frame) ? 1 : 0
+        } action: { proximity in
+            // Keep nearby previews warm when the scroll direction reverses.
+            if proximity != 1 { visible = proximity == 2 }
+        }
         .task(id: rendering) {
             guard rendering, document == nil, !failed else { return }
             let result = await input.prepare()
@@ -219,36 +236,20 @@ private struct VisualizationCard: View {
 
     private var toolbar: some View {
         HStack(spacing: 3) {
-            Button { collapsed.toggle() } label: {
-                HStack(spacing: 7) {
-                    AstraIcon(collapsed ? "chevron-right" : "chevron-down", size: 13)
-                    Text(verbatim: title).font(.astra(size: 12, weight: .medium)).lineLimit(1)
-                }
-                .padding(.horizontal, 6).frame(height: 27).contentShape(Rectangle())
-            }
-            .astraButtonStyle(.plain)
-            .astraSelection(false)
-            .accessibilityIdentifier("inline-visualization-toggle")
-            .accessibilityLabel(collapsed ? "Show visualization" : "Collapse visualization")
-            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            .accessibilityHint(failed ? "Preview unavailable. Showing the original source." : "")
-            .help(collapsed ? "Show visualization" : "Collapse visualization")
-            .background(.regularMaterial, in: Capsule())
             Spacer(minLength: 0)
             HStack(spacing: 3) {
                 if !failed {
                     AstraIconButton(showSource ? "Show preview" : "Show source",
                                     icon: showSource ? "eye" : "file-code", size: 15) {
                         showSource.toggle()
-                        collapsed = false
                     }
                     .accessibilityIdentifier("inline-visualization-source")
                 }
-                AstraIconButton(copied ? "Source copied" : "Copy source", icon: copied ? "check" : "copy", size: 15) {
+                AstraIconButton(copyFailed ? "Copy failed" : copied ? "Source copied" : "Copy source", icon: copied ? "check" : "copy", size: 15) {
                     pasteboard.clearContents()
                     copied = pasteboard.setString(input.source, forType: .string)
                     copyFailed = !copied
-                    if copyFailed { collapsed = false; showSource = true }
+                    if copyFailed { showSource = true }
                 }
                 .accessibilityIdentifier("inline-visualization-copy")
                 if let previews, !failed {

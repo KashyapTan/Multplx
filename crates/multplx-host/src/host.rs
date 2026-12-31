@@ -159,6 +159,8 @@ struct Chat {
     pending_handoff: Option<handoff::Intent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<handoff::Transfer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    work_log: BTreeMap<String, crate::protocol::WorkDetail>,
     // Only canonical PR identifiers from matched creation results survive.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     created_pulls: BTreeMap<String, u64>,
@@ -335,6 +337,7 @@ impl State {
             has_pending_effects: None,
             turn_verification: None,
             question_account_matches: None,
+            work_log: Default::default(),
             sent_file_previews: Default::default(),
         };
         Chat {
@@ -342,6 +345,7 @@ impl State {
             title: None,
             pending_handoff: None,
             handoff: None,
+            work_log: Default::default(),
             created_pulls: Default::default(),
             references: Default::default(),
             usage_cache: None,
@@ -405,6 +409,7 @@ impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.prompt_suggestion = None;
+        agent.work_log.clear();
         agent.has_pending_effects = Some(self.has_pending_effects());
         let live = self.active_guidance_target();
         self.project_compaction(state, &mut agent);
@@ -750,6 +755,13 @@ impl Host {
             })
             .map(|chat| {
                 let mut agent = chat.project(state);
+                if include_history && !chat.work_log.is_empty() {
+                    for row in &agent.messages {
+                        if let Some(detail) = chat.work_log.get(&row.id) {
+                            agent.work_log.insert(row.id.clone(), detail.clone());
+                        }
+                    }
+                }
                 if agent.state == "uncertain" {
                     let run = self.runs.get(&agent.target.execution_id);
                     chat.project_verification(&mut agent, run.map(|r| &r.target));
@@ -889,6 +901,17 @@ impl Host {
                     self.fill_session_pulls(&mut snapshot, room);
                 }
                 break;
+            }
+            if snapshot
+                .agents
+                .iter()
+                .chain(&snapshot.side_chats)
+                .any(|a| !a.work_log.is_empty())
+            {
+                for agent in snapshot.agents.iter_mut().chain(&mut snapshot.side_chats) {
+                    agent.work_log.clear();
+                }
+                continue;
             }
             // Optional guidance cannot displace transcript rows or controls.
             if snapshot

@@ -221,8 +221,46 @@ struct GitPatchPreview: View {
         return (lines, clipped || source.count > lines.count)
     }
 
+    struct Position: Equatable {
+        let old, new: Int?
+    }
+
+    static func positions(_ lines: [String]) -> [Position] {
+        var old: Int?
+        var new: Int?
+        func start(_ value: Substring, _ sign: Character) -> Int? {
+            guard value.first == sign, let n = Int(value.dropFirst().prefix(while: { $0 != "," })),
+                  (0...Int(Int32.max)).contains(n) else { return nil }
+            return n
+        }
+        return lines.map { line in
+            if line.hasPrefix("@@") {
+                let parts = line.split(separator: " ", maxSplits: 4)
+                old = parts.count >= 4 ? start(parts[1], "-") : nil
+                new = parts.count >= 4 ? start(parts[2], "+") : nil
+                return Position(old: nil, new: nil)
+            }
+            guard let left = old, let right = new, !line.hasPrefix("\\") else {
+                return Position(old: nil, new: nil)
+            }
+            let added = line.hasPrefix("+")
+            let removed = line.hasPrefix("-")
+            if !added { old = left + 1 }
+            if !removed { new = right + 1 }
+            return Position(old: added ? nil : left, new: removed ? nil : right)
+        }
+    }
+
+    private func number(_ value: Int?) -> some View {
+        Text(verbatim: value.map(String.init) ?? "")
+            .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+            .lineLimit(1).minimumScaleFactor(0.65).frame(width: 39, alignment: .trailing)
+            .padding(.top, 1).accessibilityHidden(true)
+    }
+
     var body: some View {
         let rows = Self.rows(text)
+        let positions = remote ? Self.positions(rows.lines) : []
         if truncated || rows.clipped {
             Text(remote ? "Partial preview. Open on GitHub for the full patch."
                         : "Partial preview. Inspect the checkout for the full patch.").foregroundStyle(.orange)
@@ -230,19 +268,26 @@ struct GitPatchPreview: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(rows.lines.indices, id: \.self) { i in
                 let line = rows.lines[i]
-                Text(verbatim: line.isEmpty ? " " : line)
-                    .font(.system(remote ? .body : .caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(tint(line).opacity(0.13))
+                HStack(alignment: .top, spacing: 6) {
+                    if remote && !line.hasPrefix("@@") {
+                        number(positions[i].old)
+                        number(positions[i].new)
+                    }
+                    Text(verbatim: line.isEmpty ? " " : line)
+                        .font(.system(remote ? .body : .caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 6)
+                }
+                .padding(.vertical, remote ? 3 : 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(tint(line).opacity(0.13))
             }
         }
     }
 
     private func tint(_ line: String) -> Color {
-        if line.hasPrefix("@@") { return .blue }
+        if line.hasPrefix("@@") { return remote ? AstraStyle.muted : .blue }
         if line.hasPrefix("+") { return .green }
         if line.hasPrefix("-") { return .red }
         return .clear

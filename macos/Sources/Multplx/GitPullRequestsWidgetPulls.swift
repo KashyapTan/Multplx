@@ -136,7 +136,17 @@ enum GitWidgetSurface {
             let key = reader.liveKey(sessionID: scope.session, pulls: [pull], active: active)
             let readable = !workspace.demo && reader.canRead(pull)
             let row = GitPullRequestRow.read(pull, agent: nil, using: reader)
-            GitPullRequestViewer(row: row, details: readable ? reader.sessionDetails(pull) : nil,
+            let details = readable ? reader.sessionDetails(pull) : nil
+            let connection = reader.connection(for: pull.site)
+            let submit: ((PullAction) async throws -> Void)? = details.flatMap { value in
+                guard connection?.account.registration.usesCLI == true, !workspace.demo else { return nil }
+                return { action in
+                    try await reader.perform(action, key: value.snapshot.key, generation: key.generation) {
+                        !workspace.demo && scope.contains(pull, in: workspace)
+                    }
+                }
+            }
+            GitPullRequestViewer(row: row, details: details,
                                  canRead: readable, settings: {
                 guard scope.contains(pull, in: workspace) else { return }
                 close()
@@ -146,7 +156,7 @@ enum GitWidgetSurface {
                 reader.refreshSession([pull], focused: true)
             }, openExternal: {
                 if scope.contains(pull, in: workspace) { openURL(pull.url) }
-            }, close: close)
+            }, close: close, login: connection?.identity.user.login, perform: submit)
             .id(key.generation)
             .task(id: key) {
                 guard scope.contains(pull, in: workspace), key.account == reader.connection?.account else { return }

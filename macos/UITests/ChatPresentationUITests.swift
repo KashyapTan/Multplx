@@ -196,7 +196,8 @@ final class ChatUITests: WorkspaceUITestCase {
             let preview = element("inline-visualization", app)
             try requireSetup(preview.existsOrWait(timeout: 8), "Missing visualization")
             preview.hover()
-            let toggle = reply.buttons["inline-visualization-toggle"]
+            XCTAssertFalse(reply.buttons["inline-visualization-toggle"].exists)
+            let toggle = reply.buttons["inline-visualization-source"]
             try requireSetup(toggle.existsOrWait(timeout: 8), "Missing inline preview in " + name + " reply")
             // A paragraph with an app-owned link exposes its visible words as a
             // single accessible label. Ordinary prose is still a static text value.
@@ -210,17 +211,13 @@ final class ChatUITests: WorkspaceUITestCase {
                 // appears as text in XCTest, but its value is a numeric level.
                 try await requirePreviewText("<code>Example only</code>", in: reply, exact: true, timeout: .seconds(5))
             }
-            try requireSetup(app.buttons.matching(identifier: "inline-visualization-toggle").count == 1,
+            try requireSetup(app.buttons.matching(identifier: "inline-visualization-source").count == 1,
                              "Expected exactly one inline preview")
             try requireSetup(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5) && ownsForeground(app),
                              "Cannot interact with the inline preview")
             let expand = button("inline-visualization-expand", app)
             expect(expand, NSPredicate(format: "enabled == true"))
             reviewWindow(app, named: name + " inline preview with surrounding prose")
-            toggle.click()
-            expect(toggle, NSPredicate(format: "value == %@", "Collapsed"))
-            toggle.click()
-            expect(toggle, NSPredicate(format: "value == %@", "Expanded"))
             let switcher = button("inline-visualization-source", app)
             switcher.click()
             expect(switcher, NSPredicate(format: "label == %@", "Show preview"))
@@ -771,7 +768,10 @@ extension ChatUITests {
         let indicator = reduceMotion ? reduced : activity
         XCTAssertTrue(indicator.existsOrWait(timeout: 5))
         XCTAssertFalse((reduceMotion ? activity : reduced).exists)
-        XCTAssertEqual(indicator.value as? String ?? indicator.label, "Orchestrator is working")
+        // The animated element exposes its label even when AXValue is an empty string.
+        // Reduce Motion presents static text, which can expose the same words as its value.
+        let workingText = "Orchestrator is working"
+        expect(indicator, NSPredicate(format: "label == %@ OR value == %@", workingText, workingText))
         XCTAssertLessThan(indicator.frame.maxY, composer.frame.minY)
         XCTAssertEqual(indicator.frame.midX, composer.frame.midX, accuracy: 2)
         XCTAssertFalse(app.staticTexts["Accepted"].exists)

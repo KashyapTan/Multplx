@@ -63,7 +63,7 @@ struct PullRequestButton<Content: View>: View {
         }
         .astraButtonStyle(.plain)
         .astraSelection(selected)
-        .focusable(enabled)
+        .focusable(enabled).astraKeyboardFocus()
         .onKeyPress(keys: [.space, .return], phases: .down) { key in
             guard enabled, key.modifiers.isEmpty else { return .ignored }
             action()

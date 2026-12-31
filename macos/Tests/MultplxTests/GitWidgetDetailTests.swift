@@ -189,7 +189,8 @@ struct GitWidgetDetailTests {
             width: 318, height: 760)
         defer { view.close() }
         try await view.wait(for: "verified checks and reviews") {
-            view.displayedText("CI · skipped") != nil && view.displayedText("reviewer · dismissed · older commit") != nil
+            let labels = Set(view.widgetElements().flatMap { [$0.label, $0.value] })
+            return labels.contains("CI · skipped") && labels.contains("reviewer · dismissed · older commit")
         }
         func hasViewerCloseButton() -> Bool {
             view.widgetElements().contains {

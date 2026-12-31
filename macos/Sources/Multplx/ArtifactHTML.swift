@@ -29,6 +29,7 @@ struct ArtifactHTML: NSViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: Self.scheme)
         let view = Preview(frame: .zero, configuration: configuration)
+        view.underPageBackgroundColor = .clear
         view.allowsLinkPreview = false
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator

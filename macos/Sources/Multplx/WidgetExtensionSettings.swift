@@ -43,7 +43,7 @@ struct WidgetExtensionSettings: View {
         } options: {
             Button { presented.toggle() } label: { WidgetLayoutLabel() }
                 .astraButtonStyle(.plain)
-                .focusable()
+                .focusable().astraKeyboardFocus()
                 .disabled(!ready)
                 .help("Choose locations and manage " + item.name)
                 .accessibilityLabel(Text(verbatim: "Manage " + item.name))

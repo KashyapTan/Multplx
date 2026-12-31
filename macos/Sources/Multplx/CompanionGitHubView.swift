@@ -255,10 +255,10 @@ struct CompanionGitHubView: View {
                     .disabled(workspace.demo)
             }
         }
-        Text("Read-only pull requests, checks, commit statuses and metadata. PR links work without signing in.")
+        Text("PR links work without signing in. GitHub App connections are read-only. CLI accounts can approve, update or merge after confirmation.")
             .foregroundStyle(AstraStyle.muted)
         if !reader.cliMissing, let site, reader.issue == .cliLogin || reader.issue == .cliFailed {
-            Text("Signing in changes the active GitHub CLI account on \(site.host). GitHub CLI requests its standard repository, organization and gist permissions, including write access. Multplx only reads data.")
+            Text("Signing in changes the active GitHub CLI account on \(site.host). GitHub CLI requests its standard repository, organization and gist permissions, including write access. Each review, branch update or merge requires confirmation.")
             Text("GitHub CLI saves the login and may use a plain text file if secure storage is unavailable.")
                 .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
             Button("Continue in browser") { reader.signIn(.init(cli: site), login: true) }

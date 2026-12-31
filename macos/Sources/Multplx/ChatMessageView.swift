@@ -402,7 +402,7 @@ struct ChatMessageView<Actions: View>: View {
             } else {
                 target
                     .astraControlHover()
-                    .focusable(enabled)
+                    .focusable(enabled).astraKeyboardFocus()
                     .onKeyPress(keys: [.return, .space]) { _ in toggle(); return .handled }
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(.isButton)

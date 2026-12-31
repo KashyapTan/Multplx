@@ -30,6 +30,20 @@ struct ComposerPromptSuggestionTests {
         return snapshot
     }
 
+    @Test func onDemandEligibilityUsesLastAnswerAndExpiresAfterTwoDays() throws {
+        let now = Date(timeIntervalSince1970: 200000)
+        for role in ["orchestrator", "worker", "researcher"] {
+            var agent = recipient(role)
+            agent.promptSuggestion = nil
+            agent.messages = [.init(id: "done", role: "assistant", text: "Done", status: "completed", timestampMs: 27200000)]
+            let key = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now)
+            #expect((key != nil) == (role != "orchestrator"))
+            #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now.addingTimeInterval(1)) == nil)
+            agent.messages.append(.init(id: "next", role: "user", text: "Again", status: "sent"))
+            #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now) == nil)
+        }
+    }
+
     @Test func optionalWireValueRequiresOptInAndTheExactConversation() throws {
         let agent = recipient("researcher")
         let snapshot = projection(agent)
@@ -61,9 +75,7 @@ struct ComposerPromptSuggestionTests {
         var active = ChatFixture.agent("worker")
         active.promptSuggestion = suggestion
         active.hasPendingEffects = true
-        let live = try #require(ComposerPromptSuggestion(agent: active, snapshot: projection(active)))
-        #expect(live != hint)
-        #expect(ComposerPromptSuggestion.Execution(live.target) == .init(hint.target))
+        #expect(ComposerPromptSuggestion(agent: active, snapshot: projection(active)) == nil)
         changed = snapshot
         changed.agents[1].hasPendingEffects = true
         #expect(ComposerPromptSuggestion(agent: agent, snapshot: changed) == nil)
@@ -118,6 +130,10 @@ struct ComposerPromptSuggestionTests {
             .environment(host).environment(\.accessibilityEnabled, true), width: 424, height: 150)
         defer { view.close() }
         let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        if working {
+            #expect(field.accessibilityHelp()?.contains(suggestion.text) != true)
+            return
+        }
         try await view.wait(for: "optional suggestion") { field.accessibilityHelp()?.contains(suggestion.text) == true }
         #expect(field.string.isEmpty && !drafts.draft.hasContent)
         #expect(view.window.makeFirstResponder(field))
@@ -125,8 +141,7 @@ struct ComposerPromptSuggestionTests {
         if surface == "worker" { #expect(agent.isIndividual) }
         view.window.simulatesKeyWindow = true
         let key = try tabKey(in: view.window)
-        if working { field.keyDown(with: key) }
-        else { view.window.sendEvent(key) }
+        view.window.sendEvent(key)
         field.keyDown(with: try tabKey(in: view.window, repeated: true))
         #expect(field.string == suggestion.text)
         #expect(field.selectedRange() == NSRange(location: suggestion.text.utf16.count, length: 0))
@@ -135,11 +150,11 @@ struct ComposerPromptSuggestionTests {
         field.insertText("!", replacementRange: field.selectedRange())
         #expect(drafts.draft.text == suggestion.text + "!")
         field.insertText("", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
-        try await view.wait(for: "cleared draft without duplicate") {
-            field.string.isEmpty && field.accessibilityHelp()?.contains(suggestion.text) != true
+        try await view.wait(for: "clear restores the same suggestion") {
+            field.string.isEmpty && field.accessibilityHelp()?.contains(suggestion.text) == true
         }
-        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
-        #expect(drafts.deliveries.isEmpty && drafts.draft.text.isEmpty)
+        field.doCommand(by: tab)
+        #expect(drafts.deliveries.isEmpty && drafts.draft.text == suggestion.text)
         #expect(await peer.writes.isEmpty)
     }
 
@@ -233,7 +248,7 @@ struct ComposerPromptSuggestionTests {
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
         let escape = #selector(NSResponder.cancelOperation(_:))
         #expect(field.delegate?.textView?(field, doCommandBy: escape) == false)
-        #expect(field.string == "仮" && draft.dismissedPrompt == nil)
+        #expect(field.string == "仮")
         field.unmarkText()
         #expect(await peer.writes.isEmpty)
     }
@@ -278,10 +293,10 @@ struct ComposerPromptSuggestionTests {
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
         #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         #expect(AstraModalMonitor.route(escape))
-        #expect(draft.dismissedPrompt == nil)
+        #expect(field.accessibilityHelp()?.contains(suggestion.text) == true)
         menu.attach(to: nil)
         #expect(AstraModalMonitor.route(escape))
-        #expect(closes == 0 && draft.dismissedPrompt == ComposerPromptSuggestion.Execution(agent.target))
+        #expect(closes == 0)
         #expect(AstraModalMonitor.route(escape))
         #expect(closes == 1)
         #expect(field.string.isEmpty && !draft.hasContent)
@@ -383,12 +398,16 @@ extension ComposerPromptSuggestionTests {
         }
         #expect(!offered())
         if action == "late" { field.insertText("NEW", replacementRange: field.selectedRange()) }
-        await peer.reveal(settled: action == "settled" ? recipient("orchestrator") : nil)
+        await peer.reveal()
         await host.refresh()
         try await view.wait(for: "provider hint received") { controller.main?.promptSuggestion == suggestion }
+        #expect(!offered())
+        await peer.reveal(settled: recipient("orchestrator"))
+        await host.refresh()
+        try await view.wait(for: "verified completion") { controller.main?.target.turnID == nil }
         let tab = #selector(NSResponder.insertTab(_:))
         if action != "late" {
-            try await view.wait(for: "live suggestion before exit") { offered() }
+            try await view.wait(for: "suggestion after exit") { offered() }
             #expect(field.string.isEmpty && !drafts.draft.hasContent)
         }
         switch action {
@@ -410,9 +429,9 @@ extension ComposerPromptSuggestionTests {
             !offered() && field.string == expected && drafts.draft.text == expected
         }
         field.insertText("", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
-        #expect(drafts.draft.dismissedPrompt == ComposerPromptSuggestion.Execution(agent.target))
-        #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
-        #expect(!offered() && field.string.isEmpty)
+        try await view.wait(for: "restored hint") { offered() && field.string.isEmpty }
+        field.doCommand(by: tab)
+        #expect(field.string == suggestion.text)
         #expect(await peer.sends.map(\.text) == ["Review this"])
     }
 
