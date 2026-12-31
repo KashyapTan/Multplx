@@ -158,7 +158,11 @@ struct PullReviewPanel: View {
                     Spacer()
                     Text(verbatim: review.commit == summary.sha ? review.state.lowercased().replacingOccurrences(of: "_", with: " ") : "Earlier")
                         .font(.astra(.caption)).foregroundStyle(.secondary)
-                }.help(review.state + " · " + (review.commit ?? "Unknown revision"))
+                }
+                .help(review.state + " · " + (review.commit ?? "Unknown revision"))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: review.name + " · " + review.state.lowercased().replacingOccurrences(of: "_", with: " ")
+                    + (review.commit == summary.sha ? "" : " · older commit")))
             }
         }
     }
