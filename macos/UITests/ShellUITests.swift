@@ -189,13 +189,16 @@ extension WorkspaceUITestCase {
     func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
         let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
             .withOffset(CGVector(dx: -1, dy: 0))
-        // Let AppKit process the last live-resize event before mouse-up.
+        // Live resize can coalesce the last drag events. Even XCUI's slow
+        // preset moves up to six points between samples under load.
         let destination = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-        edge.click(forDuration: 0.2, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
+        edge.click(forDuration: 0.2, thenDragTo: destination,
+                   withVelocity: XCUIGestureVelocity(rawValue: 75), thenHoldForDuration: 0.2)
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             abs(window.frame.width - width) < 6
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed,
+                       "Requested width \(width), measured \(window.frame.width)")
     }
 
     @MainActor
