@@ -133,7 +133,7 @@ private struct VisualizationDocument: Sendable {
     }()
 }
 
-// A small bitmap bridges fast jumps while WebKit reloads. Keys belong to
+// A small bitmap bridges fast jumps while the preview reloads. Keys belong to
 // a single card lifetime (including its content and palette via .id(input)).
 @MainActor private enum PreviewFrames {
     static let values: NSCache<NSUUID, NSImage> = {
@@ -238,7 +238,7 @@ private struct VisualizationCard: View {
             return viewport.insetBy(dx: 0, dy: -margin).intersects(frame) ? 1 : 0
         } action: { proximity in
             // On first visit load only visible cards. On the return trip start
-            // WebKit before re-entry, and release it again beyond the margin.
+            // rendering before re-entry, and release it again beyond the margin.
             visible = proximity == 2 || (proximity == 1 && (visible || document != nil))
         }
         .task(id: rendering) {
