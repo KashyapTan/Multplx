@@ -768,7 +768,10 @@ extension ChatUITests {
         let indicator = reduceMotion ? reduced : activity
         XCTAssertTrue(indicator.existsOrWait(timeout: 5))
         XCTAssertFalse((reduceMotion ? activity : reduced).exists)
-        XCTAssertEqual(indicator.value as? String ?? indicator.label, "Orchestrator is working")
+        // The animated element exposes its label even when AXValue is an empty string.
+        // Reduce Motion presents static text, which can expose the same words as its value.
+        let workingText = "Orchestrator is working"
+        expect(indicator, NSPredicate(format: "label == %@ OR value == %@", workingText, workingText))
         XCTAssertLessThan(indicator.frame.maxY, composer.frame.minY)
         XCTAssertEqual(indicator.frame.midX, composer.frame.midX, accuracy: 2)
         XCTAssertFalse(app.staticTexts["Accepted"].exists)
