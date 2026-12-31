@@ -114,7 +114,10 @@ Open a draft, review the checkout and run the following from its clean root. Rep
 - Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.
 
 The local run covers Mac Rust checks, CLI packaging and relinking, command contracts, host recovery, distribution bundle verification, Swift lint, SwiftPM tests, all three UI suites and the combined 85% Swift line coverage gate.
-It reuses one instrumented app across SwiftPM and UI checks. The distribution build exercises a different configuration.
+On Macs with at least ten logical CPUs, app checks, distribution and host tests, and Rust and CLI checks run in three parallel groups. Smaller machines use one or two groups.
+Each group has a dedicated checkout and compiler products under `~/Library/Caches/Multplx/verification`. Only use this cache for reviewed changes.
+Every invocation runs the tests again, even with a warm build cache. The runner refuses overlapping runs in the same cache and refuses dirty checkouts.
+The Swift and UI tests share one instrumented app and use the foreground one at a time. The separate distribution build supplies host recovery tests.
 For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
 
 This is a contribution requirement. The automatic GitHub gate checks Linux results and reports native evidence status. It does not enforce this requirement or authenticate unsigned reports.

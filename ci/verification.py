@@ -15,6 +15,16 @@ STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "ma
           "mac-app", "swift-tests", "ui-workspace-1", "ui-chat", "ui-workspace-2", "swift-coverage")
 
 
+# Each worker uses its own source, Cargo/SwiftPM products and test home.
+# Every stage belongs to exactly one worker. Keep the foreground exclusive.
+MAC_LANES = {
+    "app": ("swift-lint", "ui-guards", "coverage-guards", "mac-app", "swift-tests",
+            "ui-workspace-1", "ui-chat", "ui-workspace-2", "swift-coverage"),
+    "host": ("mac-distribution", "host-e2e"),
+    "cli": ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink"),
+}
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 

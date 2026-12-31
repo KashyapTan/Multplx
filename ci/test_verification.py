@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import runpy
+import threading
 import subprocess
 import tempfile
 import unittest
@@ -10,6 +12,23 @@ import verification as v
 
 
 class Evidence(unittest.TestCase):
+    def test_mac_workers_overlap_and_any_failure_blocks_publication(self):
+        api = runpy.run_path(str(Path(__file__).with_name("mac-evidence")))
+        verify = api["parallel_checks"]
+        barrier = threading.Barrier(3, timeout=10)
+
+        def run(root, head, lane, jobs):
+            barrier.wait()
+            if lane == "host" and head == "broken":
+                raise RuntimeError("fixture failure")
+            return jobs
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(verify.__globals__, verify_lane=run):
+            root = Path(temp) / "private"
+            self.assertEqual(verify(root, "ok", 14), {"app": 3, "host": 3, "cli": 3})
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                verify(root, "broken", 14)
+
     def test_evidence_preserves_review_text(self):
         body = v.update_body("An existing description", "first") + "\nReview notes"
         replacement = v.update_body(body, "new result")
