@@ -47,6 +47,9 @@ impl Peer {
 
     pub(super) fn sample_request(&mut self, id: &Value, p: &Value) {
         assert_eq!(p["threadId"], self.session);
+        if id == "multplx-hint" {
+            self.turn = self.history[0]["id"].as_str().unwrap().to_owned();
+        }
         assert_eq!(p["expectedTurnId"], self.turn);
         assert_eq!(p["allowInProgressTurn"], false);
         assert_eq!(p["disableMcp"], true);

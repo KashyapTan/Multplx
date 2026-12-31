@@ -88,7 +88,8 @@ struct ChatQueueComposer: View {
         let main = agent?.target.taskID == "main" || agent == nil
         let side = agent?.role == "side_chat"
         let key = agent.flatMap { agent -> ThreadSuggestions.Key? in
-            guard !compact, !editing, canSend, controller.hasLiveSnapshot, let snapshot = controller.snapshot else { return nil }
+            guard main || !compact, !editing, canSend, controller.hasLiveSnapshot,
+                  let snapshot = controller.snapshot else { return nil }
             return ThreadSuggestions.Key(agent, snapshot: snapshot)
         }
         let cancel: (() -> Void)? = held.map { item in
@@ -134,7 +135,7 @@ struct ChatQueueComposer: View {
                     return canSend
                 },
                 retainedDraft: message, recipient: side ? nil : agent, sideChat: side ? agent : nil, compact: compact,
-                localSuggestion: key.flatMap { controller.threadSuggestions.values[$0] },
+                providerPrediction: key.flatMap { controller.threadSuggestions.values[$0] },
                 canSuggest: {
                     guard !editing, drafts.edit == nil, !drafts.managing, drafts.draft === message,
                           canSend, let agent else { return false }
@@ -163,8 +164,8 @@ struct ChatQueueComposer: View {
             .id(ObjectIdentifier(message))
             .disabled(drafts.managing && editing)
             .task(id: key) {
-                guard let key, let answer = agent?.messages.last(where: { $0.id == key.answer }) else { return }
-                await controller.threadSuggestions.load(key, answer: answer.text)
+                guard let key, let host = controller.host else { return }
+                await controller.threadSuggestions.load(key, host: host)
             }
         }
         .font(.astra(.callout))

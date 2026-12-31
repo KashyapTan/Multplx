@@ -1,10 +1,13 @@
 //! Provider hints belong to the foreground client only. Keeping them outside
 //! State and Run means no transcript, disk image, receipt or extra execution.
 use super::*;
+mod prediction;
 
 #[derive(Default)]
 pub(super) struct Offers {
     entries: BTreeMap<String, Offer>,
+    pub(super) attempted: BTreeMap<String, String>,
+    predicting: BTreeMap<String, Arc<Target>>,
     pub(super) refresh: bool,
 }
 
@@ -215,6 +218,27 @@ impl Host {
 
     pub(super) fn prune_suggestions(&mut self) {
         let state = self.store.state();
+        self.suggestions.predicting.retain(|cid, target| {
+            !self.quitting
+                && self.connected
+                && state.prompt_suggestions_enabled
+                && Arc::weak_count(target) > 0
+                && state.in_selected_session(cid)
+                && state.chats.get(cid).is_some_and(|chat| {
+                    chat.agent.target == **target
+                        && !chat.agent.archived
+                        && chat.no_execution_effects()
+                        && !chat.queue.has_pending()
+                        && !chat.queue.paused()
+                        && chat.launch_account(state).is_ok()
+                })
+        });
+        self.suggestions.attempted.retain(|cid, execution| {
+            state
+                .chats
+                .get(cid)
+                .is_some_and(|chat| chat.agent.target.execution_id == *execution)
+        });
         self.suggestions.entries.retain(|cid, hint| {
             !self.quitting
                 && state

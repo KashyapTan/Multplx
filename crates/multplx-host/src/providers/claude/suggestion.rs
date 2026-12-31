@@ -12,6 +12,7 @@ fn enabled(value: &str) -> bool {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) enabled: bool,
+    pub(super) disabled_by_user: bool,
     candidate: Option<Output>,
     pub(super) waiting: bool,
 }
@@ -20,6 +21,8 @@ impl State {
     pub(super) fn new(config: &Config) -> Self {
         // The guarded CLI does not inherit arbitrary environment variables.
         // Respect an explicit opt-out without forwarding an enabling override.
+        let disabled_by_user = std::env::var_os("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION")
+            .is_some_and(|s| !s.to_str().is_some_and(enabled));
         let enabled = config.prompt_suggestions
             && !config.probe
             && !config.verify_checkpoint
@@ -27,10 +30,10 @@ impl State {
                 .native_command_message
                 .as_ref()
                 .is_some_and(|id| !id.is_empty())
-            && std::env::var_os("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION")
-                .is_none_or(|s| s.to_str().is_some_and(enabled));
+            && !disabled_by_user;
         Self {
             enabled,
+            disabled_by_user,
             ..Self::default()
         }
     }
@@ -50,6 +53,7 @@ impl State {
                     .as_str()
                     .is_some_and(|s| !enabled(s))
             {
+                self.disabled_by_user = true;
                 self.enabled = false;
             }
         }

@@ -139,7 +139,7 @@ fn local_title(text: &str) -> String {
 }
 
 fn generated_title<'a>(text: &'a str, source: &str) -> Option<&'a str> {
-    let text = crate::providers::suggestion_text(text)?;
+    let text = crate::providers::title_text(text)?;
     if !safe(text) || text.chars().count() > MAX_TITLE {
         return None;
     }

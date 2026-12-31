@@ -229,6 +229,23 @@ fn scoped_permission(name: &str) {
         .map(|e| e["data"].clone())
         .collect();
     assert_eq!(requests, [true, true]);
+    if name == "cursor" {
+        let grants: Vec<_> = lab
+            .events()
+            .into_iter()
+            .filter(|event| event["event"] == "trusted")
+            .collect();
+        assert_eq!(
+            grants.len(),
+            1,
+            "resuming must reuse the initial folder grant"
+        );
+        let path = std::path::Path::new(grants[0]["data"].as_str().unwrap());
+        assert_eq!(
+            path.parent().unwrap(),
+            lab.path.join("Workspace/artifacts/scratch")
+        );
+    }
     h.quit();
     lab.no_children();
 }

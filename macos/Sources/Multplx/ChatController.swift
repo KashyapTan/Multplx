@@ -108,7 +108,7 @@ struct ChatActionScope: Hashable {
             // Always advance the authoritative cursor. A clock tick, unrelated
             // project or evidence update alone does not invalidate every chat.
             let before = self.snapshot
-            if before?.workspaceSessionID != snapshot.workspaceSessionID || snapshot.promptSuggestionsEnabled != true {
+            if before?.ownerID != snapshot.ownerID || snapshot.promptSuggestionsEnabled != true {
                 self.threadSuggestions.reset()
             }
             let changed = before?.promptSuggestionsEnabled != snapshot.promptSuggestionsEnabled

@@ -3,9 +3,9 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-const PROMPT: &str = "Predict one natural follow-up the user might type, in their language and style. Reply in 2–6 words on one line, or stay silent if unclear. No tools or explanation.";
+const PROMPT: &str = PREDICT;
 const TITLE: &str = r#"Return only JSON {"title":"..."}. Name the subject of the first user message in their language in 2–6 short words. Use topic words from their message only. Do not repeat their prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
-const BOTH: &str = r#"Return only JSON {"title":"...","suggestion":"..."}, in the user's language. Title: name the subject of the first user message in 2–6 short words using only its topic words. Suggestion: predict a natural follow-up they might type in 2–6 words, or null if unclear. Never repeat the prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
+const BOTH: &str = r#"Return only JSON {"title":"...","suggestion":"..."}, in the user's language. Title: name the subject of the first user message in 2–6 short words using only its topic words. Suggestion: predict what the human user would type next in their own voice after the final answer. Be specific and concise, at most three sentences on one line. Never imitate automatic updates or guess a missing fact, preference or approval. Ask a specific question if a decision needs more information. Return null if unclear. Never repeat the prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
 
 #[derive(serde::Deserialize)]
 struct Fields {
@@ -201,7 +201,7 @@ impl Adapter {
                 || matches!(self.phase, Phase::Settling | Phase::Done)
                     && self.end == Some(End::Completed))
             && self.settled()
-            && let Some(text) = result["text"].as_str().filter(|s| s.len() <= 1024)
+            && let Some(text) = result["text"].as_str().filter(|s| s.len() <= 2048)
         {
             // Never feed a title or an unparsed envelope to the composer.
             // Each requested field is usable independently of the other.
@@ -221,7 +221,7 @@ impl Adapter {
                 .and_then(|f| f.title.as_ref())
                 .and_then(Value::as_str);
             if let Some(title) = requested_title
-                && let Some(title) = suggestion_text(title)
+                && let Some(title) = title_text(title)
                 && self.assigned_skill(title).is_none()
             {
                 out.push(event(Event::ThreadTitle {

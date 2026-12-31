@@ -440,21 +440,23 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
 Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
-After the orchestrator finishes a turn, Home and Chat share one follow-up suggestion from Codex or Claude Code.
-Multplx skips skill commands and messages with attachments.
-Claude Code can skip suggestions in new sessions or when its own settings disable them.
-Cursor does not provide orchestrator suggestions.
-Opening an individual or delegated chat with a completed reply from the last 48 hours generates a follow-up on this Mac.
-Multplx uses the on-device language model when available and simple follow-up questions otherwise.
-It keeps the result in memory for that turn and requests a new one when the next reply finishes while the chat is open.
+Home and Chat share one suggestion for the orchestrator’s latest completed turn.
+Codex samples the conversation at low effort and can combine the first suggestion with the chat title.
+Claude Code can supply its own prompt suggestion on direct turns.
+A provider can return no suggestion. Multplx never substitutes a canned question or an on-device model.
 
-In the composer, press Tab or click the Tab key beside the suggestion to insert an editable draft without sending it.
+When you open an individual or delegated chat, Multplx requests a prediction for the latest completed reply if it is less than 48 hours old.
+This also works for an orchestrator response completed after an automatic report.
+For these requests Codex loads the verified thread in a separate process to sample it without sending a message or starting a turn. Claude and Cursor use a separate read-only request with excerpts from the same conversation on its assigned model.
+Suggestions are held in memory. Reopening the app can generate a new prediction.
+Some turns are ineligible, including pending approvals, sensitive prompts and uploads.
+
+Press Tab or click the Tab key beside a suggestion to insert it as an editable draft without sending it.
 Clearing the draft brings the suggestion back. Escape dismisses it in the current view.
+Suggestions can be up to three sentences long.
 
-Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
-Codex makes at most one low-effort request on the conversation’s model per eligible turn, including any [chat title](#chat-titles). Either provider may return no suggestion.
-Cached input can still incur charges, so savings are not guaranteed.
-The **Usage** widget can undercount tokens because Claude Code may omit suggestion usage.
+Predictions can count toward plan limits or incur charges even if you ignore them.
+The **Usage** widget can undercount costs for provider-generated suggestions and on-demand reads.
 
 ### Start or revisit a session
 
@@ -826,6 +828,9 @@ Decline if you cannot verify what the action will do.
 Multplx rejects requests marked as destructive or potentially writing data in this mode.
 See [Approving server access](#approving-server-access) for review options and permission limits.
 
+With **Full access**, Multplx requests Cursor trust automatically for the exact scratch folder or project checkout assigned to the conversation on first use.
+This can enable project settings, including hooks and MCP servers. Cursor can retain this trust across accounts and after disconnecting.
+Restricted sessions require review for new folders.
 If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open the Cursor Agent account details in **Models & accounts** and look for **Workspace trust**.
 Select the conversation, choose **Review folder…** and check the exact assigned worktree or Multplx working directory.
 Choose **Trust this folder** only if you trust its contents.

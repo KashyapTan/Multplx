@@ -217,7 +217,10 @@ extension MultplxUITests {
         for filter in filters { XCTAssertEqual(filter.value as? String, "0") }
         XCTAssertEqual(rows.count, 0)
         let after = try await observed(inputs.compactMap(\.text))
-        XCTAssertFalse(after.contains { ["thread/resume", "turn/interrupt"].contains($0.name) })
+        let writer = try XCTUnwrap(inputs.first { $0.text?.hasSuffix("/pull/2") == true })
+        assertPredictionLoad(after, worker: writer.session)
+        XCTAssertEqual(after.filter { $0.name == "turn/start" }.count, inputs.count)
+        XCTAssertFalse(after.contains { $0.name == "turn/interrupt" })
     }
 
     @MainActor

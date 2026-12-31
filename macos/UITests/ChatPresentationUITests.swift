@@ -858,7 +858,10 @@ extension ChatUITests {
         closeSheet(app)
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", "main draft"))
         let events = try await observed([assignment("private note", name: "Writer"), "private note"])
-        XCTAssertFalse(events.contains { $0.name == "thread/resume" })
+        let worker = try XCTUnwrap(events.first { $0.name == "input" && $0.text == "private note" })
+        assertPredictionLoad(events, worker: worker.session)
+        XCTAssertEqual(events.filter { $0.name == "turn/start" }.count, 2)
+        XCTAssertFalse(events.contains { $0.name == "turn/interrupt" })
     }
 
     @MainActor @objc

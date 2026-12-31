@@ -281,9 +281,10 @@ impl AdapterProtocol for Adapter {
         if !self.config.probe && !self.full_access() {
             args.extend(["--setting-sources", "user"]);
         }
-        if self.config.probe {
+        if self.config.probe || self.config.prediction_only {
             args.push("--no-session-persistence");
-        } else {
+        }
+        if !self.config.probe {
             args.extend([
                 if self.config.resume.is_some() {
                     "--resume"
@@ -441,7 +442,7 @@ impl Adapter {
     }
 
     fn file_tools(&self) -> &'static [&'static str] {
-        if self.config.probe || self.config.verify_checkpoint {
+        if self.config.probe || self.config.verify_checkpoint || self.config.prediction_only {
             &[]
         } else if self.full_access() {
             &["Read", "Glob", "Grep", "Edit", "Write", "Bash"]
@@ -598,6 +599,9 @@ impl Adapter {
             self.checks.settings(r, &expected);
         }
         self.suggestion.settings(r);
+        if self.config.prediction_only && self.suggestion.disabled_by_user {
+            return Err(Error::Policy);
+        }
         self.native.settings(r);
         self.phase = Phase::Hooks;
         Ok(vec![rpc("hooks", json!({"subtype":"get_hooks_listing"}))])

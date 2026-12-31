@@ -16,6 +16,43 @@ struct GitPullRequestViewerTests {
                                  issue: nil, loading: false)
     }
 
+    @Test func mixedHeightTimelineKeepsItsExtentWhileScrolling() async throws {
+        let item = try row(17, .open)
+        let summary = try #require(item.summary)
+        let account = GitHubAccount(registration: GitHubRegistration(cli: item.id.site), id: 1)
+        let snapshot = summary.snapshot(account: account, checks: [], statuses: [], reviews: [], warnings: [])
+        let longReview = String(repeating: "## Review\n\n- **Test** a case.\n\n", count: 10)
+        let comments = (0..<43).map { index in
+            GitHubPullComment(id: "comment-\(index)", author: "reviewer",
+                              body: index % 9 == 0 ? longReview : "Comment \(index)",
+                              created: summary.updated, path: nil, line: nil, reviewState: nil)
+        }
+        let details = GitHubPullDetails(summary: summary, snapshot: snapshot, body: "", files: [], comments: comments)
+        let viewer = GitPullRequestViewer(row: item, details: details, canRead: true, settings: {},
+                                          refresh: {}, openExternal: {}, close: {}, tab: .timeline)
+        let view = HostedView(viewer.environment(\.accessibilityEnabled, true), width: 1220, height: 820)
+        defer { view.close() }
+        try await view.wait(for: "timeline") { view.views(NSScrollView.self).contains { ($0.documentView?.frame.height ?? 0) > 3000 } }
+        let scroll = try #require(view.views(NSScrollView.self).first { ($0.documentView?.frame.height ?? 0) > 3000 })
+        let document = try #require(scroll.documentView)
+        let height = document.frame.height
+        view.window.simulatesKeyWindow = true
+        let event = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: 405, y: 252),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: view.window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
+        for step in [4, 7, 2, 8, 5, 9, 1, 10] {
+            let y = (height - scroll.contentView.bounds.height) * CGFloat(step) / 10
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            view.host.mouseMoved(with: event)
+            try await Task.sleep(for: .milliseconds(40))
+            view.host.layoutSubtreeIfNeeded()
+            #expect(abs(document.frame.height - height) < 1)
+        }
+        try await view.pressWidget("Show more activity")
+        try await view.wait(for: "remaining activity") { document.frame.height > height }
+    }
+
     @Test func timelineCopiesTheFullCommitFromTheShortID() async throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

@@ -153,13 +153,11 @@ fn live_flag_rule_must_not_shadow_an_identical_user_or_organization_rule() {
             Some((server, None)),
         );
         let args = json!({"query":"fixture"});
-        let out = request(
-            &mut a,
-            "lookup",
-            "mcp__Example__find",
-            &args,
-            host_rule("Example", "plugin"),
-        );
+        let out = request(&mut a, "lookup", "mcp__Example__find", &args, {
+            let mut rule = host_rule("Example", "plugin");
+            rule["ask_only_false_cause"] = json!("other");
+            rule
+        });
         match expected {
             None => authorized(&out, &args),
             Some(reason) => assert!(
@@ -173,6 +171,9 @@ fn live_flag_rule_must_not_shadow_an_identical_user_or_organization_rule() {
 fn only_the_complete_attested_rule_is_an_ordinary_sdk_check() {
     for patch in [
         json!({}),
+        json!({"ask_only_false_cause":"other"}),
+        json!({"ask_only_false_cause":"unknown"}),
+        json!({"ask_only_false_cause":"other","server_policy_ask_only":true}),
         json!({"decision_reason_type":"safetyCheck"}),
         json!({"decision_reason_rule_source":"userSettings"}),
         json!({"decision_reason_rule_source":null}),
@@ -203,7 +204,7 @@ fn only_the_complete_attested_rule_is_an_ordinary_sdk_check() {
             &args,
             rule,
         );
-        if patch == json!({}) {
+        if patch == json!({}) || patch == json!({"ask_only_false_cause":"other"}) {
             authorized(&out, &args);
         } else {
             assert!(

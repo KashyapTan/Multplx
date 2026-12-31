@@ -617,3 +617,18 @@ fn provider_settings_keep_native_choices_and_reject_ambiguous_identifiers() {
     );
     assert!(decode(input).is_err());
 }
+
+#[test]
+fn prediction_read_accepts_only_a_target_and_bounded_answer_id() {
+    let mut wire = request("read_work");
+    wire["op"] = json!("read_prompt_suggestion");
+    wire["answer_id"] = json!("answer");
+    assert!(decode(wire.clone()).is_ok());
+    for bad in [json!(""), json!("a\nb"), json!("x".repeat(1025))] {
+        wire["answer_id"] = bad;
+        assert!(decode(wire.clone()).is_err());
+    }
+    wire["answer_id"] = json!("answer");
+    wire["prompt"] = json!("not a chat command");
+    assert!(decode(wire).is_err());
+}

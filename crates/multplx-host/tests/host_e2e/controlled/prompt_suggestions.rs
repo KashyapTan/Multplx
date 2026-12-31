@@ -269,6 +269,18 @@ fn worker_messages_wait_for_the_visible_composer() {
     let worker = h.until(|s| peers::idle(s, "leaf") && count(&lab, "turn/start") == 2);
     assert!(agent(&worker, "leaf")["prompt_suggestion"].is_null());
     assert_eq!(count(&lab, "thread/sample"), 0);
+    let a = agent(&worker, "leaf");
+    let answer = a["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    let read = h
+        .ask(json!({"op":"read_prompt_suggestion", "target":a["target"],"answer_id":answer["id"]}));
+    assert_eq!(read["value"]["text"], SAMPLE);
+    assert_eq!(count(&lab, "thread/sample"), 1);
     let fresh = sessions::create(&mut h, &worker);
     assert!(offer(&fresh).is_null());
     h.accept(
@@ -480,4 +492,93 @@ fn explicit_stop_of_an_active_turn_with_a_sample_never_becomes_idle() {
     assert_eq!(count(&lab, "sample-replied"), 0);
     h.quit();
     lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn opened_worker_samples_the_completed_thread_once_without_a_turn() {
+    let lab = Lab::new();
+    let mut h = lab.connected();
+    let owner = individual::independent(&mut h, "worker");
+    individual::send(&mut h, &owner, "suggestion fixture");
+    let first = h.until(|s| peers::idle(s, &owner));
+    let a = agent(&first, &owner);
+    let answer = a["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    let request =
+        json!({"op":"read_prompt_suggestion","target":a["target"],"answer_id":answer["id"]});
+    let mut stale = request.clone();
+    stale["answer_id"] = json!("superseded");
+    assert!(h.ask(stale)["value"]["text"].is_null());
+    assert_eq!(count(&lab, "thread/sample"), 1); // title only
+    let response = h.ask(request.clone());
+    assert_eq!(
+        response["value"]["text"],
+        SAMPLE,
+        "{response} {:?}",
+        lab.events().iter().map(|e| &e["event"]).collect::<Vec<_>>()
+    );
+    assert!(h.ask(request)["value"]["text"].is_null());
+    assert_eq!(count(&lab, "thread/sample"), 2);
+    assert_eq!(count(&lab, "turn/start"), 1);
+    assert_eq!(
+        agent(&h.read("snapshot"), &owner)["messages"],
+        a["messages"]
+    );
+    h.quit();
+    lab.no_children();
+}
+
+fn opened_prediction(provider: &str) {
+    let lab = Lab::new();
+    let mut h = accounts::adopt(&lab, provider);
+    let setup = accounts::verified(&mut h, &lab, provider);
+    h.accept(accounts::select(&setup, provider));
+    toggle(&mut h, false);
+    h.queue("invoice testing");
+    let first = h.idle();
+    let a = agent(&first, "main");
+    let answer = a["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    let request =
+        json!({"op":"read_prompt_suggestion","target":a["target"],"answer_id":answer["id"]});
+    assert!(h.ask(request.clone())["value"]["text"].is_null());
+    toggle(&mut h, true);
+    lab.mark("predict-only");
+    let response = h.ask(request.clone());
+    assert_eq!(
+        response["value"]["text"],
+        "How should we test the invoice totals?",
+        "{response} {:?}",
+        lab.events().iter().map(|e| &e["event"]).collect::<Vec<_>>()
+    );
+    assert!(h.ask(request)["value"]["text"].is_null());
+    assert_eq!(
+        agent(&h.read("snapshot"), "main")["messages"],
+        a["messages"]
+    );
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn opened_claude_prediction() {
+    opened_prediction("claude");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn opened_cursor_prediction() {
+    opened_prediction("cursor");
 }

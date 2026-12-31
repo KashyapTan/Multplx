@@ -199,7 +199,12 @@ fn main() {
     };
     assert!(!args.iter().any(|arg| arg == "--force"));
     if args.get(3).is_some_and(|arg| arg == "--trust") {
-        assert!(trace.controls.join("trust-requested").exists());
+        // Full Access binds trust to a verified assignment on first launch.
+        // In restricted mode only the explicit review fixture may request it.
+        assert!(
+            trace.controls.join("trust-requested").exists()
+                || args[1..3] == ["--sandbox", "disabled"]
+        );
         assert!(!verify);
         trace.record("trusted", json!(env::current_dir().unwrap()));
         args.remove(3);
@@ -304,7 +309,8 @@ fn main() {
                     fs::write(trace.controls.join(&trace.session), cwd.to_str().unwrap()).unwrap();
                     trace.record("open", json!(mode));
                 }
-                if verify {
+                if verify || trace.controls.join("predict-only").exists() {
+                    assert!(!full_access || verify);
                     assert_eq!(p["mcpServers"], json!([]));
                 } else {
                     assert_eq!(p["mcpServers"].as_array().unwrap().len(), 1);
@@ -384,7 +390,16 @@ fn main() {
                             .unwrap(),
                     )
                 })
-                .unwrap_or_else(|| format!("Received: {text}"));
+                .unwrap_or_else(|| {
+                    if text.contains("Predict the next message")
+                        && text.contains("completed_answer")
+                        && text.contains("invoice testing")
+                    {
+                        "How should we test the invoice totals?".to_string()
+                    } else {
+                        format!("Received: {text}")
+                    }
+                });
                 update(
                     &trace,
                     json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":answer}}),

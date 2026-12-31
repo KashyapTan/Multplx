@@ -26,6 +26,7 @@ struct GitPullRequestViewer: View {
     @State var tab = PullRequestTab.summary
     @State var file: String?
     @State private var search = ""
+    @State private var timelineLimit = 40
 
     private var pull: GitHubPull { row.id }
     private var selected: GitHubPullFile? { details?.files.first { $0.path == file } }
@@ -41,7 +42,7 @@ struct GitPullRequestViewer: View {
         .foregroundStyle(AstraStyle.text, AstraStyle.muted)
         // A metadata refresh can temporarily discard the heavyweight details
         // while a reader is viewing a patch on the same commit.
-        .onChange(of: row.summary?.sha) { _, _ in file = nil; search = "" }
+        .onChange(of: row.summary?.sha) { _, _ in file = nil; search = ""; timelineLimit = 40 }
     }
 
     private func content(wide: Bool) -> some View {
@@ -229,8 +230,11 @@ struct GitPullRequestViewer: View {
         if details.comments.isEmpty {
             Text("No activity to show.").foregroundStyle(.secondary)
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(details.comments) { comment in
+            // LazyVStack re-estimates the height of offscreen Markdown on each
+            // scroll. A changing visible range can invalidate its own layout
+            // indefinitely. Mount a bounded initial batch with exact geometry.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(details.comments.prefix(timelineLimit)) { comment in
                     PullTimelineRow(item: comment, date: date(comment.created),
                                     first: comment.id == details.comments.first?.id,
                                     last: comment.id == details.comments.last?.id) {
@@ -252,6 +256,11 @@ struct GitPullRequestViewer: View {
                             PullRequestMarkdown(text: comment.body, size: 14).equatable()
                         }
                     }
+                }
+                if details.comments.count > timelineLimit {
+                    Button("Show more activity") { timelineLimit += 40 }
+                        .astraButtonStyle(.link)
+                        .accessibilityIdentifier("pr-viewer-more-activity")
                 }
             }
         }

@@ -525,6 +525,11 @@ pub enum Command {
     Quit {
         target: Target,
     },
+    /// Only the host may choose a prediction source and provider.
+    ReadPromptSuggestion {
+        target: Target,
+        answer_id: String,
+    },
     /// Project checkout preview. The owner returns an Artifact with evidence_id "work".
     ReadWork {
         target: Target,
@@ -960,6 +965,7 @@ impl Command {
             | Self::EndSession { target }
             | Self::Transfer { target, .. }
             | Self::Quit { target }
+            | Self::ReadPromptSuggestion { target, .. }
             | Self::ReadWork { target }
             | Self::ReadChanges { target, .. }
             | Self::SetCommitIdentity { target, .. }
@@ -1772,6 +1778,14 @@ impl Request {
             target.validate()?;
         }
         match &self.command {
+            Command::ReadPromptSuggestion { answer_id, .. } => {
+                if answer_id.trim().is_empty()
+                    || answer_id.len() > 1024
+                    || answer_id.chars().any(char::is_control)
+                {
+                    return Err("Invalid answer ID.".into());
+                }
+            }
             Command::PrivateHttpsExecute {
                 target,
                 request,
