@@ -1721,6 +1721,20 @@ class WorkspaceUITestCase: XCTestCase {
 }
 
 extension WorkspaceUITestCase {
+    // Codex requires a loaded source for thread/sample. In the fixture each
+    // peer has a distinct turn key, including peers that only load a snapshot.
+    func assertPredictionLoad(_ events: [Event], worker: String,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let loads = events.filter { $0.name == "thread/resume" }
+        XCTAssertEqual(loads.map(\.session), [worker], file: file, line: line)
+        guard let load = loads.first else { return }
+        let peer = events.filter { $0.turn == load.turn }
+        let actions = ["thread/resume", "thread/sample", "turn/start", "turn/interrupt", "input"]
+        XCTAssertEqual(peer.filter { actions.contains($0.name) }.map(\.name),
+                       ["thread/resume", "thread/sample"], file: file, line: line)
+        XCTAssertEqual(peer.first { $0.name == "thread/sample" }?.session, worker, file: file, line: line)
+    }
+
     func waitForEvent(_ name: String, count: Int = 1, file: StaticString = #filePath,
                       line: UInt = #line) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))

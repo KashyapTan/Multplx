@@ -447,7 +447,7 @@ A provider can return no suggestion. Multplx never substitutes a canned question
 
 When you open an individual or delegated chat, Multplx requests a prediction for the latest completed reply if it is less than 48 hours old.
 This also works for an orchestrator response completed after an automatic report.
-For these requests Codex samples the verified thread. Claude and Cursor use a separate read-only request with excerpts from the same conversation on its assigned model.
+For these requests Codex loads the verified thread in a separate process to sample it without sending a message or starting a turn. Claude and Cursor use a separate read-only request with excerpts from the same conversation on its assigned model.
 Suggestions are held in memory. Reopening the app can generate a new prediction.
 Some turns are ineligible, including pending approvals, sensitive prompts and uploads.
 

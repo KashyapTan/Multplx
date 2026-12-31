@@ -1861,6 +1861,7 @@ extension MultplxUITests {
         try createTask("original", name: "Writer", in: app)
         selectWorker("Writer", in: app)
         try received("original", in: app)
+        try await waitForEvent("thread/sample")
         inspectTask(app)
         button("task-view-agent", app).click()
         openTaskActions(in: app)
@@ -1879,10 +1880,19 @@ extension MultplxUITests {
         try await observed([assignment("original", name: "Writer"), "original"])
         send.click()
         try received("next instruction", in: app)
+        try await waitForEvent("thread/sample", count: 2)
         let events = try await observed([assignment("original", name: "Writer"), "original", "next instruction"])
         let starts = events.filter { $0.name == "input" }
         XCTAssertEqual(Set(starts.dropFirst().map(\.session)).count, 1)
         XCTAssertNotEqual(starts.first?.session, starts.last?.session)
-        XCTAssertEqual(events.filter { $0.name == "thread/resume" }.count, 1)
+        let sent = try XCTUnwrap(starts.last)
+        let resumed = events.filter { $0.name == "thread/resume" && $0.turn == sent.turn }
+        XCTAssertEqual(resumed.map(\.session), [sent.session])
+        // One prediction per completed worker turn, separated by the explicit send.
+        let index = try XCTUnwrap(events.firstIndex(of: sent))
+        assertPredictionLoad(events[..<index].filter { $0.turn != sent.turn }, worker: sent.session)
+        assertPredictionLoad(Array(events[index...]), worker: sent.session)
+        XCTAssertEqual(events.filter { $0.name == "turn/start" }.count, starts.count)
+        XCTAssertFalse(events.contains { $0.name == "turn/interrupt" })
     }
 }
