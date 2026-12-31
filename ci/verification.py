@@ -96,7 +96,10 @@ def plan():
     keys = os.environ.get("MAC_SIGNERS", "")
     tree = git("rev-parse", "HEAD^{tree}")
     parents = git("show", "-s", "--format=%P").split()
-    out = dict(reuse=False, local=False, package=False, label="Verified main")
+    event_name = os.environ["GITHUB_EVENT_NAME"]
+    manual = event_name == "workflow_dispatch"
+    out = dict(reuse=False, swift=True, label="Verified manual run" if manual else "Verified main")
+    summary = ["Full native suite requested." if manual else "Automated regression tests use Linux only."]
     canonical = os.environ["GITHUB_REPOSITORY"] == REPO
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
         pr = event["pull_request"]
@@ -105,18 +108,23 @@ def plan():
             raise ValueError("Unexpected pull request merge checkout")
         paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
                                         text=True, errors="replace").split("\0")
-        out["package"] = any(path.startswith(("packaging/", ".github/", "ci/", "macos/Packaging/",
-                                               "macos/build", "install", "Cargo.", "rust-toolchain",
-                                               "crates/multplx-cli/src/launcher")) for path in paths)
-        if canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main":
-            out["local"] = valid_mac(pr.get("body") or "", keys, tree, head)
+        out["swift"] = any(path.startswith(("macos/", ".github/", "ci/")) for path in paths)
+        attested = (canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main"
+                    and valid_mac(pr.get("body") or "", keys, tree, head))
+        summary.append("Verified signed native test result." if attested else
+                       "Native Mac tests unverified. Use local preflight or manually run CI for the full Mac suite.")
         out["label"] = "Verified PR " + proof(event["number"], tree, base, head, keys)
-    elif canonical:
+    elif event_name == "push" and canonical:
         try:
             out["reuse"] = reusable(event, tree, parents, keys)
         except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
-            print("No verifiable PR result. Running all checks.")
-    out["hosts"] = ["ubuntu-latest"] if out["local"] else ["ubuntu-latest", "macos-latest"]
+            print("No verifiable PR result. Running Linux regression checks.")
+    out["hosts"] = ["ubuntu-latest", "macos-latest"] if manual else ["ubuntu-latest"]
+    if out["reuse"]:
+        summary.append("Reusing exact PR verification. Building release packages.")
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            print("\n\n".join(summary), file=report)
     print(out)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         for key, value in out.items():

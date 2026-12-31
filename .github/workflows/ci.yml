@@ -4,14 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   # Let every merge finish. Pull requests still cancel superseded runs.
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -24,8 +25,7 @@ jobs:
       pull-requests: read
     outputs:
       reuse: ${{ steps.check.outputs.reuse }}
-      local: ${{ steps.check.outputs.local }}
-      package: ${{ steps.check.outputs.package }}
+      swift: ${{ steps.check.outputs.swift }}
       hosts: ${{ steps.check.outputs.hosts }}
       label: ${{ steps.check.outputs.label }}
     steps:
@@ -41,9 +41,8 @@ jobs:
 
   mac-app:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.local == 'false'
-    # Five Mac runners started together in runs 51882256537 and 51887194992.
-    # Admit both longer native shards, the PR bottle and both Rust jobs first.
+    if: github.event_name == 'workflow_dispatch'
+    # Only a manual run allocates native test desktops.
     name: Native Mac app (${{ matrix.ui == 'workspace-1' && 'workspace' || matrix.ui }})
     runs-on: macos-latest
     # Each runner builds its own signed bundle. UI tests share a desktop only
@@ -86,7 +85,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
         run: ./macos/build.sh --ui-coverage
       - name: Save native build dependencies
-        if: ${{ github.event_name == 'push' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && matrix.ui == 'workspace-1' && steps.native_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ env.NATIVE_BUILD_CACHE_PATHS }}
@@ -164,7 +163,7 @@ jobs:
     # Give the longer host job a head start in the queue. A failed
     # partition check must not suppress the independent UI tests.
     needs: [plan, test-coverage]
-    if: ${{ !cancelled() && needs.plan.outputs.reuse == 'false' && needs.plan.outputs.local == 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
@@ -211,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v6
         id: source
@@ -259,7 +258,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.plan.outputs.hosts) }}
     steps:
       - uses: actions/checkout@v6
         id: source
@@ -726,6 +725,13 @@ jobs:
           python3 -B ci/test_verification.py
           bash ci/test-mac-build
           python3 -B macos/test_ui_harness.py SelectionTests
+      - name: Check Swift syntax and safety rules without a Mac
+        if: needs.plan.outputs.swift == 'true'
+        run: |
+          swiftc --version
+          find macos/Sources macos/Tests macos/UITests -name '*.swift' -print0 | xargs -0 -n 40 swiftc -frontend -parse
+          ./macos/lint.sh
+          python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'
       - name: Symlinks must stay intact
         run: |
           set -eu
@@ -740,12 +746,12 @@ jobs:
             exit 1
           fi
 
-  # PRs run the same checks in parallel, with no distributable upload.
+  # Manual installation exercise without any distributable upload.
   # Two source builds can take 35 minutes before the install and upgrade tests.
   homebrew-pr:
     name: Homebrew full installation
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.package == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

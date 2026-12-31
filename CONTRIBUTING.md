@@ -88,7 +88,19 @@ Use `./ci/preflight full --scratch-install` to include CLI archive verification 
 Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
 No mode publishes, installs a Git hook or opts into live accounts.
 
-### Optional native verification on a trusted Mac
+### Native verification
+
+Automatic pull request checks run on Ubuntu.
+Changes to macOS, workflows or CI scripts also get Swift parsing, safety lint and coverage tooling tests on Ubuntu.
+These do not type-check SwiftUI or exercise the app.
+For native changes, run the Mac tests locally and include the results in your PR.
+Use `./macos/test.sh` for Swift tests with Command Line Tools.
+For the complete native suite, run `./ci/preflight full --disposable-mac --native-only` on an isolated Mac with Xcode and a graphical login.
+Alternatively, choose **Actions → CI → Run workflow** on the branch after this workflow reaches main.
+A manual run adds macOS platform tests, desktop UI, coverage and Homebrew installation. It cannot publish.
+Neither a native run nor signed results are enforced by the automatic merge gate.
+
+#### Optional signed evidence
 
 On a dedicated disposable Apple Silicon Mac with full Xcode, a graphical login and no open Multplx app, review the code and run `./ci/mac-evidence --disposable-mac --signing-key /path/to/dedicated/key` from a clean branch based on current main.
 Keep the private key outside the checkout and use a separate signing identity with user confirmation.
@@ -99,8 +111,7 @@ Only add public keys from trusted reviewers.
 Remove a line to revoke that machine.
 The signature identifies the reviewer who vouches for the run, without proving hardware isolation.
 The PR planner checks the signature, age (under 24 hours), source tree, head, inventory, toolchain record and complete stage list.
-Absent, invalid or stale evidence and forks use hosted Mac runners.
-Both paths retain Linux checks, Rust platform tests and package verification.
+The plan summary marks missing or invalid native evidence as unverified. It never schedules Mac jobs for a PR.
 A changed PR body takes effect at the next PR event.
 The required UI methods are balanced using recent measured XCTest seconds in `macos/ui-seconds.json`.
 Refresh those estimates from successful native run logs when durations shift.
@@ -185,7 +196,7 @@ Its private host uses typed requests and a signed resource envelope.
 Keep global configuration, CLI assets and test peers out of distribution builds.
 Keep [the private assignment contract](macos/Runtime/AGENTS.md) aligned with the host's role-specific tool inventory.
 
-CI builds a fresh signed test app on each native UI runner and runs XCTest serially per desktop.
+Manual CI builds a fresh signed test app on each native UI runner and runs XCTest serially per desktop.
 The Mac private host job first builds and checks a separate standalone app in a clean clone.
 It runs the host tests in that clone with the same macOS 14 deployment target so Cargo can reuse the release host build.
 The Mac Rust release job tests both Pi CLI versions with the freshly rebuilt CLI after the byte comparison with the packaged binary.
@@ -194,9 +205,8 @@ Run `bash ci/test-mac-build` to check overlapping compiler groups, host staging 
 Only the Mac jobs exercise real compilation, signatures and installation.
 Use `python3 macos/check-ui-results.py --inventory` to see the current partitions.
 The chat shard runs SwiftPM once.
-On pull requests, CI queues the Mac private host job and shorter second workspace shard behind the first five Mac builds.
-Push builds can start the second workspace shard sooner, so they assign it more cases.
-Local runs use the pull request split by default.
+Manual hosted runs use measured test durations with a scheduling offset for the second workspace shard.
+Local runs omit that offset.
 Both workspace shards use complementary selectors so newly discovered methods must still pass the inventory check.
 The 85 percent Swift gate combines executable lines from all three UI shards and SwiftPM for the same commit and toolchain.
 
@@ -228,9 +238,9 @@ Keep `HOMEBREW_TAP_DEPLOY_KEY` there as a write-enabled SSH deploy key for the t
 Rotate that key in the tap’s Deploy keys settings and replace the environment secret together.
 Review changes to the [GitHub SSH host key fingerprint](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before changing the pin.
 
-[CI](.github/workflows/ci.yml) runs full Homebrew installation for packaging-sensitive PRs and every main release.
+[CI](.github/workflows/ci.yml) runs full Homebrew installation for manual checks and every main release.
 For an ordinary two-parent main merge, the planner checks the merged PR identity and a successful CI run whose final job binds the exact tree, both parents, PR number and trusted signer configuration.
-Direct pushes, changed trees, unavailable proof and forks run hosted regression checks.
+Direct pushes, changed trees, unavailable proof and forks run the Linux regression checks.
 The verification gate checks every job against the selected plan, including exactly which jobs can be skipped.
 Add test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
 After verification, the exact main commit builds the Homebrew candidate and verified CLI archives in parallel.

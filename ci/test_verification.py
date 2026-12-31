@@ -10,6 +10,29 @@ import verification as v
 
 
 class Evidence(unittest.TestCase):
+    def test_only_manual_tests_allocate_macs(self):
+        pr = dict(head=dict(sha="head", repo=dict(full_name=v.REPO)), base=dict(sha="base", ref="main"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "event"
+            output = root / "output"
+            payload.write_text(json.dumps(dict(number=42, pull_request=pr, before="base", after="merge")))
+            for event in ("pull_request", "push", "workflow_dispatch"):
+                output.write_text("")
+                env = dict(GITHUB_EVENT_NAME=event, GITHUB_SHA="merge", GITHUB_REPOSITORY=v.REPO,
+                           GITHUB_EVENT_PATH=str(payload), GITHUB_OUTPUT=str(output))
+                with patch.dict(os.environ, env, clear=True), patch.object(v, "api", return_value=[]), \
+                        patch.object(v, "git", side_effect=["tree", "base head", "merge"]), \
+                        patch.object(subprocess, "check_output", return_value="macos/Package.swift\0"):
+                    v.plan()
+                plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                expected = ["ubuntu-latest"]
+                if event == "workflow_dispatch":
+                    expected.append("macos-latest")
+                self.assertEqual(json.loads(plan["hosts"]), expected)
+                self.assertEqual(plan["swift"], "true")
+                self.assertEqual(plan["reuse"], "false")
+
     def test_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             key = str(Path(directory) / "fixture")

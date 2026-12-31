@@ -7,7 +7,7 @@ jobs = workflow.fetch("jobs")
 abort "CI must default to read-only" unless workflow["permissions"] == { "contents" => "read" }
 # Psych in YAML 1.1 mode parses the plain "on" key as true.
 triggers = workflow.fetch("on") { workflow.fetch(true) }
-abort "Unexpected CI trigger" unless triggers == { "push" => { "branches" => ["main"] }, "pull_request" => nil }
+abort "Unexpected CI trigger" unless triggers == { "push" => { "branches" => ["main"] }, "pull_request" => nil, "workflow_dispatch" => nil }
 publication = %w[homebrew publish-platform release-homebrew publish-homebrew]
 tests = jobs.keys - publication - ["verified"]
 main = jobs.fetch("homebrew")
@@ -20,7 +20,7 @@ required = %w[
   tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate
 ]
 abort "Missing checks: #{required - tests}" unless (required - tests).empty?
-abort "Compatibility package must run on PRs" unless jobs.fetch("homebrew-pr")["if"] == "github.event_name == 'pull_request' && needs.plan.outputs.package == 'true'"
+abort "Compatibility package must be manual" unless jobs.fetch("homebrew-pr")["if"] == "github.event_name == 'workflow_dispatch'"
 jobs.each do |name, job|
   abort "Failure ignored in #{name}" if job["continue-on-error"] || job.fetch("steps").any? { |step| step["continue-on-error"] }
   if name == "plan"
@@ -44,7 +44,7 @@ end
 %w[rust rust-release host-e2e publish-platform].each do |name|
   abort "Missing platform in #{name}" unless jobs[name]["runs-on"] == '${{ matrix.os }}' &&
     jobs[name].dig("strategy", "fail-fast") == false &&
-    jobs[name].dig("strategy", "matrix") == { "os" => (name == "host-e2e" ? '${{ fromJSON(needs.plan.outputs.hosts) }}' : %w[ubuntu-latest macos-latest]) }
+    jobs[name].dig("strategy", "matrix") == { "os" => (name != "publish-platform" ? '${{ fromJSON(needs.plan.outputs.hosts) }}' : %w[ubuntu-latest macos-latest]) }
 end
 debug = jobs.fetch("rust").fetch("steps")
 release = jobs.fetch("rust-release").fetch("steps")
@@ -120,8 +120,9 @@ abort "Missing private host proof" unless
 # Both matrix groups must run identical checks on every signed shard.
 native = jobs.fetch("mac-app")
 tail = jobs.fetch("mac-app-tail")
-abort "Incomplete native UI gate" unless native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 chat] } &&
-  tail.dig("strategy", "matrix") == { "ui" => %w[workspace-2] } && tail["if"] == "${{ !cancelled() && needs.plan.outputs.reuse == 'false' && needs.plan.outputs.local == 'false' }}" &&
+abort "Incomplete native UI gate" unless native["if"] == "github.event_name == 'workflow_dispatch'" &&
+  native.dig("strategy", "matrix") == { "ui" => %w[workspace-1 chat] } &&
+  tail.dig("strategy", "matrix") == { "ui" => %w[workspace-2] } && tail["if"] == "${{ !cancelled() && github.event_name == 'workflow_dispatch' }}" &&
   [native, tail].all? { |job| job["runs-on"] == "macos-latest" && job.dig("strategy", "fail-fast") == false } &&
   tail["steps"] == native["steps"] && tail["env"] == native["env"] &&
   !native["continue-on-error"] && native.fetch("steps").any? { |step|
@@ -227,29 +228,26 @@ abort "Each CLI archive must be verified before upload" unless cli[1]["run"].lin
 def green?(tests, needs, event)
   return false unless needs.keys.sort == tests.sort && needs.dig("plan", "result") == "success"
   plan = needs.fetch("plan").fetch("outputs")
-  return false unless %w[reuse local package].all? { |key| %w[true false].include?(plan[key]) }
+  return false unless %w[reuse swift].all? { |key| %w[true false].include?(plan[key]) }
   reuse = plan["reuse"] == "true"
-  local = plan["local"] == "true"
-  package = plan["package"] == "true"
-  return false if (reuse && event != "push") || ((local || package) && event != "pull_request")
-  hosts = local ? ["ubuntu-latest"] : %w[ubuntu-latest macos-latest]
+  return false if reuse && event != "push"
+  manual = event == "workflow_dispatch"
+  hosts = manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]
   return false unless JSON.parse(plan.fetch("hosts")) == hosts
-  skipped = reuse ? tests - ["plan"] : []
-  skipped += %w[mac-app mac-app-tail swift-coverage] if local
-  skipped << "homebrew-pr" unless package
+  skipped = manual ? [] : %w[homebrew-pr mac-app mac-app-tail swift-coverage]
+  skipped = tests - ["plan"] if reuse
   needs.all? { |key, job| job["result"] == (skipped.include?(key) ? "skipped" : "success") }
 end
 if ARGV == ["--check-results"]
   abort "Missing or unsuccessful CI lane" unless green?(tests, JSON.parse(ENV.fetch("REQUIRED_RESULTS")), ENV.fetch("GITHUB_EVENT_NAME"))
 else
-  [[false, false, false], [true, false, false], [false, false, true], [false, true, false], [false, true, true]].each do |reuse, local, package|
-    event = local || package ? "pull_request" : "push"
+  [["push", false], ["push", true], ["pull_request", false], ["workflow_dispatch", false]].each do |event, reuse|
+    manual = event == "workflow_dispatch"
     results = tests.to_h { |name| [name, { "result" => "success" }] }
-    results["plan"]["outputs"] = { "local" => local.to_s, "reuse" => reuse.to_s, "package" => package.to_s,
-      "hosts" => (local ? ["ubuntu-latest"] : %w[ubuntu-latest macos-latest]).to_json }
-    results["homebrew-pr"]["result"] = "skipped" unless package
+    results["plan"]["outputs"] = { "reuse" => reuse.to_s, "swift" => "true",
+      "hosts" => (manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]).to_json }
+    %w[homebrew-pr mac-app mac-app-tail swift-coverage].each { |name| results[name]["result"] = "skipped" } unless manual
     tests.each { |name| results[name]["result"] = "skipped" if reuse && name != "plan" }
-    %w[mac-app mac-app-tail swift-coverage].each { |name| results[name]["result"] = "skipped" if local }
     abort "Valid plan rejected" unless green?(tests, results, event)
     tests.each do |name|
       abort "Missing #{name} allowed" if green?(tests, results.reject { |key, _| key == name }, event)
