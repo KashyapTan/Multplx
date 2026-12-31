@@ -144,7 +144,7 @@ The Swift and UI tests share one instrumented app and use the foreground one at 
 For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
 
 The separate [Native Mac verification check](.github/workflows/native-mac-verification.yml) looks for the generated report in the PR body.
-It checks the head commit and, for focused runs or no native changes, the comparison base.
+It compares the marked report with the PR commit, tree and expected stages. For focused runs it also checks the base and exact UI test list. A no-change report must match an empty native plan.
 Editing the PR body reruns this small Ubuntu check independently of the build.
 An unsigned report records the contributor’s result without authenticating it.
 Repository rules determine whether GitHub blocks merging on this check.

@@ -5,7 +5,8 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 # A body edit should recheck the evidence without restarting the build.
-permissions: {}
+permissions:
+  contents: read
 concurrency:
   group: native-mac-verification-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -16,28 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check the report for this revision
-        # Treat the body as data. No checkout, credentials or PR code needed.
-        shell: python3 {0}
-        run: |
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
-          base, head = pr["base"]["sha"], pr["head"]["sha"]
-          sections = re.split(r"(?m)^### Native Mac verification[ \t]*$", (pr["body"] or "").replace("\r\n", "\n"))
-          if len(sections) != 2:
-              raise SystemExit("Expected one Native Mac verification section. Run ./ci/mac-evidence --disposable-mac --pr NUMBER.")
-
-          report = re.split(r"(?m)^#{1,3} ", sections[1], maxsplit=1)[0].strip()
-          if report.startswith(f"No native changes in `{base}` → `{head}`. Linux checks apply."):
-              print("The report identifies no native changes for this comparison.")
-          else:
-              passed = re.match(r"Passed [1-9][0-9]* (affected|full) stages?\b", report)
-              if not passed or f"Commit `{head}`" not in report:
-                  raise SystemExit("Missing or stale result. Run ./ci/mac-evidence --disposable-mac --pr NUMBER on this commit.")
-              if passed[1] == "affected" and f"Base `{base}`" not in report:
-                  raise SystemExit("The comparison base changed. Update the branch and rerun local Mac verification.")
-              print("The PR includes a local Mac result for this revision.")
+        run: python3 -B ci/native_report.py

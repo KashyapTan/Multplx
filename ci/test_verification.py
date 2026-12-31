@@ -21,29 +21,57 @@ class Evidence(unittest.TestCase):
         triggers = workflow.get("on", workflow.get("true"))
         self.assertTrue({"opened", "reopened", "synchronize", "edited", "ready_for_review"}
                         <= set(triggers["pull_request"]["types"]))
-        self.assertEqual(workflow["permissions"], {})
-        step, = workflow["jobs"]["evidence"]["steps"]
-        self.assertNotIn("${{", step["run"])
-        head, base = "a" * 40, "b" * 40
-        heading = "### Native Mac verification\n\n"
-        focused = heading + f"Passed 3 affected stages in 1m 0s.\n\nCommit `{head}` · tree `{'c' * 40}`\n\nBase `{base}`."
-        full = heading + f"Passed 17 full stages in 5m 0s.\n\nCommit `{head}` · tree `{'c' * 40}`"
-        skipped = heading + f"No native changes in `{base}` → `{head}`. Linux checks apply."
-        with tempfile.TemporaryDirectory() as folder:
-            event = Path(folder) / "event.json"
-            for report, ok in [
-                ("", False), (heading + "Pending", False), (focused, True), (full, True), (skipped, True),
-                (focused.replace(head, "d" * 40), False), (full.replace(head, "d" * 40), False),
-                (focused.replace(base, "e" * 40), False), (skipped.replace(base, "e" * 40), False),
-                (focused + "\n" + skipped, False), (full.replace("Passed", "Failed"), False),
-                (heading + "Pending\n## Other\n" + full.removeprefix(heading), False),
-            ]:
-                with self.subTest(report=report):
-                    body = v.update_body("## Summary\n\n`$(false)`", report).replace("\n", "\r\n")
-                    event.write_text(json.dumps(dict(pull_request=dict(body=body, head=dict(sha=head), base=dict(sha=base)))))
-                    result = subprocess.run([os.sys.executable, "-c", step["run"]], capture_output=True,
-                                            env=dict(os.environ, GITHUB_EVENT_PATH=str(event)))
-                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        checkout, check = workflow["jobs"]["evidence"]["steps"]
+        self.assertIn("pull_request.head.sha", checkout["with"]["ref"])
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        self.assertEqual(check["run"], "python3 -B ci/native_report.py")
+
+    def test_only_current_complete_native_report_matches_the_plan(self):
+        import native_report as report
+        head, base, tree = "a" * 40, "b" * 40, "c" * 40
+        plans = ({"app": ["ui-guards", "ui-selected"], "cli": ["contracts"]}, ["testA", "testB"])
+        def format_for(scope):
+            groups, methods = (v.MAC_LANES, []) if scope == "full" else plans
+            return report.render(head, tree, base if scope != "full" else None, groups, methods,
+                                 121, {"macos": "27.2.1", "arch": "arm64", "xcode": "Xcode 27.3\nBuild 1"},
+                                 dict.fromkeys(groups, 23))
+        focused = format_for("affected")
+        full = format_for("full")
+        skipped = report.no_changes(base, head)
+        def body(section):
+            return v.update_body("## Summary\n\n`$(false)`", section)
+        for result, plan in [(full, plans), (focused, plans), (skipped, ({}, [])),
+                             (full.replace("Local result, unsigned.", "```text\nmx-mac-v1 YQ== Yg==\n```"), plans)]:
+            report.validate((body(result) + "\nReview notes").replace("\n", "\r\n"), head, tree, base, plan)
+        for invalid in [
+            "", full, body("Pending"), body(full) + body(full), body(focused + "\n" + skipped),
+            f"{v.MAC_END}\n{v.MAC_BEGIN}\n{full}\n", body(full).replace(v.MAC_END, "note " + v.MAC_END),
+            body(full.replace(head, base)) + f"\nCommit `{head}` still pending",
+            body(focused.replace(base, head)) + f"\nBase `{base}`",
+            body(full.replace(tree, head)), body(focused.replace("testA", "testC")),
+            body(focused.replace("testB", "testA")), body(focused.replace("ui-guards, ui-selected, contracts", "none")),
+            body(full.replace("Passed", "Failed")), body(full.replace("17 full", "1 full")),
+            body(f"### Native Mac verification\n\nPassed 1 full stage\nCommit `{head}`"),
+            body(skipped), body(full + f"\nCommit `{head}`"), body(full) + "\n### Native Mac verification",
+        ]:
+            with self.subTest(report=invalid), self.assertRaises(ValueError):
+                report.validate(invalid, head, tree, base, plans)
+
+    def test_impact_follows_shared_xctest_helpers_across_files(self):
+        helper = "    func resizeWorkspace() {\n        resize()\n    }"
+        sources = [helper, "    func useHelper() {\n        resizeWorkspace()\n    }",
+                   "    func testA() {\n        useHelper()\n    }\n    func testB() { resizeWorkspace() }",
+                   "    func testUnrelated() { unrelated() }"]
+        changed = native.changed_methods(helper, [(2, 3)])
+        self.assertEqual(native.test_callers(changed, sources), {"testA", "testB"})
+        with self.assertRaisesRegex(ValueError, "Missing selected UI tests"):
+            native.select(["macos/UITests/ShellUITests.swift"], {native.SMOKE, "testA"},
+                          native.test_callers(changed, sources))
+        folder = Path(__file__).resolve().parents[1] / "macos/UITests"
+        callers = native.test_callers(changed, [p.read_text() for p in folder.rglob("*.swift")])
+        self.assertIn("testNarrowTitleBarButtonsRemainClickableAfterClosingSheets", callers)
+        self.assertGreaterEqual(len(callers), 8)
 
     def test_native_impact_covers_unedited_consumers(self):
         available = {native.SMOKE, "testSessionPullRequestsFixture", "testGitHubCLIAccountsFixture",
@@ -54,7 +82,8 @@ class Evidence(unittest.TestCase):
         self.assertIn("swift-tests", groups["app"])
         self.assertEqual(set(ui), available)
         self.assertEqual(native.select(["docs/help.md"], available, set()), ({}, []))
-        for asset in ("cli/Runtime/AGENTS.md", "cli/Runtime/.codex/hooks.json", "bin/mx-release-package.sh"):
+        for asset in ("cli/Runtime/AGENTS.md", "cli/Runtime/.codex/hooks.json", "bin/mx-release-package.sh",
+                      "bin/mx-session-start.sh"):
             self.assertEqual(native.select([asset], available, set()),
                              ({"cli": ["platform-package", "contracts"]}, []))
         groups, _ = native.select(["cli/Runtime/AGENTS.md", "crates/multplx-cli/src/launcher.rs"], available, set())

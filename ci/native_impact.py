@@ -31,21 +31,39 @@ JOURNEYS = (
 )
 
 
-def changed_methods(source, ranges):
-    # Use new-side hunk positions. Changes to a shared helper are covered by
-    # the packaged smoke and feature journeys, never an empty XCTest filter.
-    tests = set()
+def method_lines(source):
+    # XCTest methods and extension helpers use one indentation level.
+    # Nested local functions belong to their enclosing method.
     current = None
     for i, line in enumerate(source.splitlines(), 1):
         declaration = re.match(r'^    (?:[\w@]+ )*func (\w+)\(', line)
         if declaration:
-            name = declaration[1]
-            current = name if name.startswith("test") else None
-        if current and any(lo <= i < hi for lo, hi in ranges):
-            tests.add(current)
-        if line == "    }":
+            current = declaration[1]
+        if current:
+            yield i, current, line
+        if line == "    }" or (declaration and line.rstrip().endswith("}")):
             current = None
-    return tests
+
+
+def changed_methods(source, ranges):
+    return {name for i, name, _ in method_lines(source) if any(lo <= i < hi for lo, hi in ranges)}
+
+
+def test_callers(changed, sources):
+    # Follow callers across test extensions. Treat overloads conservatively.
+    callers = {}
+    for source in sources:
+        for _, name, line in method_lines(source):
+            for call in re.findall(r"\b(\w+)\s*[({]", line):
+                callers.setdefault(call, set()).add(name)
+    affected = set(changed)
+    pending = list(changed)
+    while pending:
+        for caller in callers.get(pending.pop(), ()):
+            if caller not in affected:
+                affected.add(caller)
+                pending.append(caller)
+    return {name for name in affected if name.startswith("test")}
 
 
 def changed_ui(base, path):
@@ -62,10 +80,10 @@ def select(files, available, methods):
     if not files:
         raise ValueError("No changes against the selected base")
     # Pure guides and Linux-only behavior checks do not need a desktop.
-    cli_assets = {p for p in files if p.startswith("cli/Runtime/") or p == "bin/mx-release-package.sh"}
+    cli_assets = {p for p in files if p.startswith(("cli/Runtime/", "bin/"))}
     native = cli_assets | {p for p in files if p.startswith(("macos/", "crates/", "Cargo.", "rust-toolchain",
               "packaging/", "ci/mac", "ci/native", "ci/preflight", "ci/verification", ".github/workflows/"))}
-    unknown = {p for p in files - native if not p.startswith(("docs/", "tests/", "ci/", ".github/", "bin/"))
+    unknown = {p for p in files - native if not p.startswith(("docs/", "tests/", "ci/", ".github/"))
                and not p.endswith(".md")}
     shared = bool(unknown or any(p.startswith(("Cargo.", "rust-toolchain", "macos/Package",
                   "macos/Sources/HostBridge/", "macos/Sources/PowerLease/", "macos/Sources/ScrollChrome/",
@@ -117,6 +135,9 @@ def impact(base):
     for path in paths:
         if path.startswith("macos/UITests/") and path.endswith(".swift"):
             methods.update(changed_ui(base, path))
+    if methods:
+        sources = (path.read_text() for path in Path("macos/UITests").rglob("*.swift"))
+        methods = test_callers(methods, sources)
     return select(paths, available, methods)
 
 

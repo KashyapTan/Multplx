@@ -9,6 +9,7 @@ import tempfile
 import time
 
 REPO = "KashyapTan/Multplx"
+MAC_BEGIN, MAC_END = "<!-- multplx-native:start -->", "<!-- multplx-native:end -->"
 NAMESPACE = "multplx-mac-v1"
 STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink",
           "swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
@@ -46,7 +47,7 @@ def sign(data, key):
 
 
 def update_body(body, report):
-    begin, end = "<!-- multplx-native:start -->", "<!-- multplx-native:end -->"
+    begin, end = MAC_BEGIN, MAC_END
     block = f"{begin}\n{report}\n{end}"
     if begin not in body and end not in body:
         return body.rstrip() + "\n\n" + block
