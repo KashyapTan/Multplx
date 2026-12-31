@@ -1012,7 +1012,7 @@ extension ChatUITests {
             let row = rows.matching(NSPredicate(format: "label == %@", title)).element
             try requireSetup(row.existsOrWait(timeout: 5) && row.isSelected, "New thread was not selected")
             expect(row, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Draft"))
-            XCTAssertFalse(button("agent-side-chat-open", app).exists)
+            XCTAssertFalse(app.buttons["agent-side-chat-open"].exists)
             XCTAssertFalse(element("chat-message-details", app).exists)
             expect(editor, NSPredicate(format: "value == %@", ""))
             expect(model, NSPredicate(format: "value == %@ AND enabled == true", "fixture"))
@@ -1068,6 +1068,7 @@ extension ChatUITests {
         send(notes, in: app, worker: true)
         expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notesTitle))
         try received(notes, in: app)
+        XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
         draft("Mention the beta", in: app, worker: true)
         let events = try await observed([plan, notes])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 2)
