@@ -517,21 +517,33 @@ final class ChatUITests: WorkspaceUITestCase {
             XCTAssertEqual(finder.frame.midY, settings.frame.midY, accuracy: 2)
             XCTAssertFalse(window.toolbars.buttons["workspace-setup"].exists)
             XCTAssertEqual(window.buttons.matching(identifier: "workspace-find-agent").count, 1)
+            settings.hover()
+            let resting = try XCTUnwrap(NSBitmapImageRep(data: window.screenshot().pngRepresentation))
             finder.hover()
             let shot = window.screenshot()
             captureChat(shot, name: "\(state) · \(appearance) · Search hover")
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
             let bounds = window.frame
             let scale = CGFloat(bitmap.pixelsWide) / bounds.width
-            func brightness(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+            func brightness(_ x: CGFloat, _ y: CGFloat, in image: NSBitmapImageRep? = nil) throws -> CGFloat {
                 let point = CGPoint(x: (x - bounds.minX) * scale, y: (y - bounds.minY) * scale)
-                return try XCTUnwrap(bitmap.colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
+                return try XCTUnwrap((image ?? bitmap).colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
             }
             let midY = finder.frame.midY
-            let hover = try brightness(finder.frame.minX + 5, midY)
-            let idle = try brightness(settings.frame.minX + 5, midY)
-            let contrast = dark ? hover - idle : idle - hover
-            XCTAssertGreaterThan(contrast, 0.01)
+            // Compare the same glyph at rest and under the pointer. A fitted
+            // keyboard cue is verified separately by the hosted focus tests.
+            func contrastChange(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+                let delta = try brightness(x, y, in: resting) - brightness(x, y)
+                return dark ? delta : -delta
+            }
+            let changes = try (-8...8).flatMap { x in
+                try (-8...8).map { y in try contrastChange(finder.frame.midX + CGFloat(x), midY + CGFloat(y)) }
+            }.sorted()
+            XCTAssertGreaterThan(changes[changes.count - 12], 0.018)
+            let gutter = try (-6...6).map { y in
+                abs(try contrastChange(finder.frame.minX + 5, midY + CGFloat(y)))
+            }.sorted()
+            XCTAssertLessThan(gutter[gutter.count / 2], 0.025)
             let emptyX = (inbox.frame.maxX + newSession.frame.minX) / 2
             // Compare a strip of the empty header. Keep isolated stars, reject an opaque rule.
             let samples = try (-15...15).map { y in
@@ -983,7 +995,9 @@ extension ChatUITests {
         let app = try await launch(connectedChat: true, profile: "preferences")
         let mainDraft = "Keep the release checklist here"
         let plan = "Plan the launch"
+        let planTitle = "Launch plan"
         let notes = "Draft release notes"
+        let notesTitle = "Release notes draft"
         let editor = element("worker-composer", app)
         let model = app.buttons["worker-composer-model"]
         let usage = app.buttons["worker-composer-context"]
@@ -997,8 +1011,8 @@ extension ChatUITests {
             transcript(app, recipient: title)
             let row = rows.matching(NSPredicate(format: "label == %@", title)).element
             try requireSetup(row.existsOrWait(timeout: 5) && row.isSelected, "New thread was not selected")
-            expect(row, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
-            XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
+            expect(row, NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Draft"))
+            XCTAssertFalse(app.buttons["agent-side-chat-open"].exists)
             XCTAssertFalse(element("chat-message-details", app).exists)
             expect(editor, NSPredicate(format: "value == %@", ""))
             expect(model, NSPredicate(format: "value == %@ AND enabled == true", "fixture"))
@@ -1030,8 +1044,10 @@ extension ChatUITests {
         XCTAssertFalse(idle.contains { launches.contains($0.name) })
         reviewWindow(app, named: "New individual thread with model and unsent prompt")
         button("worker-composer-send", app).click()
-        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", plan))
+        expect(control("agent-thread-", first), NSPredicate(format: "label == %@", planTitle))
         try received(plan, in: app)
+        XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
+        expect(control("agent-thread-", first), NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
         expect(usage, NSPredicate(format: "value == %@", "25% used · 75% available"))
         draft("Include a timeline", in: app, worker: true)
         let before = try await observed([plan])
@@ -1040,9 +1056,9 @@ extension ChatUITests {
         XCTAssertEqual(create.label, "New Thread")
         XCTAssertTrue(create.isHittable && button("agent-threads-new", app).isHittable)
         create.click()
-        let second = try newThread("Thread 2", typing: "@Plan")
+        let second = try newThread("Thread 2", typing: "@Launch")
         XCTAssertNotEqual(first, second)
-        let suggestion = button("composer-chat-" + plan, app)
+        let suggestion = button("composer-chat-" + planTitle, app)
         XCTAssertTrue(suggestion.label.contains("Current"))
         try requireSetup(ownsForeground(app), "Lost focus before dismissing thread references")
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
@@ -1050,8 +1066,9 @@ extension ChatUITests {
         let after = try await observed([plan])
         XCTAssertEqual(before.filter { launches.contains($0.name) }, after.filter { launches.contains($0.name) })
         send(notes, in: app, worker: true)
-        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notes))
+        expect(control("agent-thread-", second), NSPredicate(format: "label == %@", notesTitle))
         try received(notes, in: app)
+        XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
         draft("Mention the beta", in: app, worker: true)
         let events = try await observed([plan, notes])
         XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 2)
@@ -1075,7 +1092,7 @@ extension ChatUITests {
         closeSheet(app)
 
         func checkGraph() throws {
-            for (key, title) in [(first, plan), (second, notes)] {
+            for (key, title) in [(first, planTitle), (second, notesTitle)] {
                 let node = control("orbit-node-", key)
                 try requireSetup(node.existsOrWait(timeout: 10), "Missing individual thread on Home")
                 XCTAssertTrue(node.label.hasPrefix(title))
@@ -1093,7 +1110,7 @@ extension ChatUITests {
         let node = control("orbit-node-", first)
         node.hover()
         node.click()
-        transcript(app, recipient: plan)
+        transcript(app, recipient: planTitle)
         XCTAssertTrue(control("agent-thread-", first).isSelected)
         try received(plan, in: app)
         XCTAssertFalse(message("Received: " + notes, in: app).exists)
@@ -1102,7 +1119,7 @@ extension ChatUITests {
         XCTAssertEqual(button("worker-composer-effort", app).value as? String, "Low")
         reviewWindow(app, named: "Reopened individual thread with its conversation and draft")
         control("agent-thread-", second).click()
-        transcript(app, recipient: notes)
+        transcript(app, recipient: notesTitle)
         XCTAssertTrue(control("agent-thread-", second).isSelected)
         try received(notes, in: app)
         XCTAssertFalse(message("Received: " + plan, in: app).exists)
@@ -1122,19 +1139,20 @@ extension ChatUITests {
         draft("Main checklist", in: app)
         button("workspace-new-thread", app).click()
         transcript(app, recipient: "Thread 1")
-        let title = "Plan the launch"
-        send(title, in: app, worker: true)
-        try received(title, in: app)
+        let opening = "Plan the launch"
+        let title = "Launch plan"
+        send(opening, in: app, worker: true)
+        try received(opening, in: app)
         transcript(app, recipient: title)
         try await waitForEvent("terminal", count: 3)
-        try await observed([mainRequest, review, title])
+        try await observed([mainRequest, review, opening])
 
         let brief = "private note"
         let request = assignment(brief, name: "Writer")
         send(request, in: app, worker: true)
         try received(request, in: app)
         try await waitForEvent("terminal", count: 5)
-        let expected = [mainRequest, review, title, request, brief]
+        let expected = [mainRequest, review, opening, request, brief]
         let events = try await observed(expected)
         let sessions = events.filter { $0.name == "input" }.map(\.session)
         // Main, Lead, individual thread and Writer each have a provider session.
@@ -1157,7 +1175,7 @@ extension ChatUITests {
         writer.click()
         transcript(app, recipient: "Writer")
         try received(brief, in: app)
-        XCTAssertFalse(message("Received: " + title, in: app).exists)
+        XCTAssertFalse(message("Received: " + opening, in: app).exists)
         let lead = try row("Lead")
         let head = button("agent-thread-graph:orchestrator", app)
         head.click()

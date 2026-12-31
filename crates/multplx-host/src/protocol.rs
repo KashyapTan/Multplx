@@ -64,6 +64,22 @@ pub enum ServiceMode {
     Recovery,
 }
 
+/// An explicit choice made in an unsent editor. Creation validates it against
+/// the same account, capabilities and project as a normal settings change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerThreadChoice {
+    pub provider: String,
+    pub account: String,
+    pub model: String,
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+    pub permission: FileAccess,
+    #[serde(default)]
+    pub pin_read_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -96,12 +112,20 @@ pub enum Command {
         target: Target,
         expected_workspace_session_id: String,
     },
-    /// Add an empty, user-directed worker to the current workspace session.
+    /// Read the future address and defaults without allocating a chat or lease.
+    PreviewWorkerThread {
+        target: Target,
+        expected_workspace_session_id: String,
+        project_id: Option<String>,
+    },
+    /// Add a user-directed worker to the current workspace session.
     CreateWorkerThread {
         target: Target,
         expected_workspace_session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<Box<WorkerThreadChoice>>,
     },
     SelectWorkspaceSession {
         target: Target,
@@ -126,6 +150,8 @@ pub enum Command {
     /// Metadata-only app picker. Addresses confer no provider access.
     SearchChatReferences {
         target: Target,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        draft: bool,
         query: PersonalText,
         #[serde(default)]
         before: Option<String>,
@@ -861,6 +887,7 @@ impl Command {
             | Self::ReleaseWidgetMount { .. } => None,
             Self::PrivateHttpsExecute { target, .. }
             | Self::CreateWorkspaceSession { target, .. }
+            | Self::PreviewWorkerThread { target, .. }
             | Self::CreateWorkerThread { target, .. }
             | Self::SelectWorkspaceSession { target, .. }
             | Self::ReadWorkspaceSessions { target, .. }
@@ -1176,6 +1203,9 @@ pub struct Snapshot {
     pub observed_at_ms: u64,
     #[serde(default)]
     pub agents: Vec<Agent>,
+    /// Unstarted individual chats only. The app still owns any unsent input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_worker_threads: Vec<String>,
     /// App-only conversations outside the assignment graph and Inbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub side_chats: Vec<Agent>,
@@ -1746,11 +1776,15 @@ impl Request {
                 widgets::validate_viewer(viewer.as_deref())?
             }
             Command::SearchChatReferences {
+                target,
+                draft,
                 query,
                 before,
                 limit,
-                ..
             } => {
+                if *draft && !target.is_main() {
+                    return Err("Use the current session to look up a draft reference.".into());
+                }
                 if !(1..=40).contains(limit)
                     || query.0.len() > 256
                     || query.0.chars().any(char::is_control)
@@ -1796,6 +1830,11 @@ impl Request {
                 target,
                 expected_workspace_session_id,
             }
+            | Command::PreviewWorkerThread {
+                target,
+                expected_workspace_session_id,
+                ..
+            }
             | Command::CreateWorkerThread {
                 target,
                 expected_workspace_session_id,
@@ -1810,7 +1849,9 @@ impl Request {
                 if !target.is_main() {
                     return Err("session navigation requires the main conversation".into());
                 }
-                if let Command::CreateWorkerThread { project_id, .. } = &self.command {
+                if let Command::PreviewWorkerThread { project_id, .. }
+                | Command::CreateWorkerThread { project_id, .. } = &self.command
+                {
                     // This ID also names the worker's lease and Git reservation.
                     if self.id.len() > 64
                         || !self
@@ -1823,6 +1864,15 @@ impl Request {
                     if let Some(id) = project_id {
                         identifier(id)?;
                     }
+                }
+                if let Command::CreateWorkerThread {
+                    choice: Some(p), ..
+                } = &self.command
+                {
+                    if p.pin_read_only && p.permission != FileAccess::ReadOnly {
+                        return Err("pin_read_only requires read_only permission".into());
+                    }
+                    validate_selection(&p.provider, &p.account, &p.model, &p.effort, &p.options)?;
                 }
                 if let Command::SelectWorkspaceSession {
                     workspace_session_id,

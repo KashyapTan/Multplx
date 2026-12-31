@@ -203,15 +203,44 @@ impl State {
         Ok(())
     }
 
-    fn create_worker_thread(
-        &mut self,
+    /// A pristine queue includes no prior acceptance, even a removed message.
+    /// Never infer this from clipped history or a generated display title.
+    pub(super) fn empty_worker_thread(&self, chat: &Chat) -> bool {
+        let agent = &chat.agent;
+        let t = &agent.target;
+        t.is_worker_thread()
+            && t.execution_id == key("pending", &[&t.conversation_id])
+            && t.session_id.is_none() && t.turn_id.is_none()
+            && t.generation == 1 && t.revision == 1
+            && !agent.archived && !agent.graph_hidden
+            && agent.messages.is_empty() && agent.actual_model.is_none()
+            && agent.reason.is_none() && agent.state == "idle"
+            && chat.queue == QueueState::new(&t.conversation_id)
+            && !chat.has_pending_effects() && chat.execution.is_none()
+            && chat.handoff.is_none() && chat.permissions.is_empty()
+            && chat.references.is_empty() && chat.exits.is_empty()
+            && !self.timing.active(t)
+            && self.tree.quiescent(t).is_ok()
+            && self.tree.children(t).is_ok_and(|children| children.is_empty())
+            && !self.ledger.recorded_by_assignment(t)
+            && !self.side_chats.values().any(|s| s.source == t.conversation_id)
+            && self.attachments.has_drafts(t) == Ok(false)
+            // A user who configured an existing thread should still find it.
+            && (t.conversation_id.starts_with("thread-draft-") || chat.preference_revision() == 0)
+    }
+
+    fn prepare_worker_thread(
+        &self,
         lease: &Lease,
         home: &Path,
         session: &Target,
         request: &str,
         project_id: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<Chat, String> {
         let cid = format!("thread-{request}");
+        if self.chats.contains_key(&cid) {
+            return Err("The thread changed. Review the current session.".into());
+        }
         let number = 1 + self
             .chats
             .values()
@@ -246,6 +275,20 @@ impl State {
             self.default_permission
                 .ok_or("Workspace permissions are unavailable.")?,
         );
+        Ok(chat)
+    }
+
+    fn create_worker_thread(
+        &mut self,
+        lease: &Lease,
+        home: &Path,
+        session: &Target,
+        request: &str,
+        project_id: Option<&str>,
+    ) -> Result<String, String> {
+        let chat = self.prepare_worker_thread(lease, home, session, request, project_id)?;
+        let agent = &chat.agent;
+        let cid = agent.target.conversation_id.clone();
         self.tree.add_worker_thread(&agent.target, session, now())?;
         self.projects
             .bind_worker_thread(home, &agent.target, project_id)?;
@@ -309,6 +352,10 @@ impl Host {
                 expected_workspace_session_id,
                 ..
             }
+            | Command::PreviewWorkerThread {
+                expected_workspace_session_id,
+                ..
+            }
             | Command::CreateWorkerThread {
                 expected_workspace_session_id,
                 ..
@@ -342,15 +389,37 @@ impl Host {
                 "Resolve the interrupted shutdown in session history first.".into(),
             ));
         }
-        let mut next = state.clone();
-        let id = if let Command::CreateWorkerThread { project_id, .. } = &req.command {
-            next.create_worker_thread(
+        if let Command::PreviewWorkerThread { project_id, .. } = &req.command {
+            let chat = state.prepare_worker_thread(
                 self.store.lease(),
                 &self.home,
                 target,
                 &req.id,
                 project_id.as_deref(),
-            )?
+            )?;
+            let agent = self.preview_worker_preferences(chat);
+            return Ok(Reply::Settings {
+                id: req.id.clone(),
+                value: serde_json::json!({"agent": agent, "workspace_session_id": expected}),
+            });
+        }
+        let mut next = state.clone();
+        let id = if let Command::CreateWorkerThread {
+            project_id, choice, ..
+        } = &req.command
+        {
+            let id = next.create_worker_thread(
+                self.store.lease(),
+                &self.home,
+                target,
+                &req.id,
+                project_id.as_deref(),
+            )?;
+            if let Some(choice) = choice {
+                let target = next.chats[&id].agent.target.clone();
+                self.apply_worker_choice(&mut next, &target, choice, &self.provider_info())?;
+            }
+            id
         } else if let Some(id) = destination {
             if state.session_of(id) != Some(id.as_str()) || !state.chats.contains_key(id) {
                 return Err(Fault(

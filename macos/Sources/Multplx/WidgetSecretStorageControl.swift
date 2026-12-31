@@ -71,7 +71,7 @@ struct WidgetSecretStorageControl: View {
     var body: some View {
         HStack(spacing: 10) {
             if vault.storage == .archive || vault.storage == .keychain {
-                Toggle("Use until quit", isOn: $temporary).toggleStyle(.checkbox)
+                Toggle("Use until quit", isOn: $temporary).toggleStyle(.checkbox).astraControlHover()
                     .help("Keep only this secret in memory until you quit Multplx.")
                     .accessibilityIdentifier(cancel == nil ? "composer-secret-temporary" : "secret-temporary")
             }

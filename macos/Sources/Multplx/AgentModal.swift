@@ -154,7 +154,7 @@ struct AgentModal: View {
         Button(action: inspect) {
             OrbitAvatar(index: avatarIndex, size: 28).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityLabel("Inspect \(OrbitCatalog.name(index: avatarIndex))")
         .help("Inspect \(OrbitCatalog.name(index: avatarIndex))")
         .disabled(!OrbitCatalog.names.indices.contains(avatarIndex))

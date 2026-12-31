@@ -179,7 +179,12 @@ impl State {
             .messages
             .iter()
             .find(|m| m.role == "user" && session.visible(m))
-            .map(|row| row.text.trim().chars().take(80).collect::<String>())
+            .map(|row| {
+                session
+                    .saved_title()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| row.text.trim().chars().take(80).collect::<String>())
+            })
             .unwrap_or_default();
         let state = if agent.archived {
             "archived"
@@ -327,6 +332,7 @@ impl Host {
         query: &str,
         before: Option<&str>,
         limit: u16,
+        draft: bool,
     ) -> Result<Reply, Fault> {
         let state = self.store.state();
         let query = query.trim().to_lowercase();
@@ -341,7 +347,7 @@ impl Host {
         let mut chats: Vec<_> = state
             .chats
             .values()
-            .filter(|chat| chat.agent.target.conversation_id != target.conversation_id)
+            .filter(|chat| draft || chat.agent.target.conversation_id != target.conversation_id)
             .collect();
         chats.sort_by_cached_key(|chat| {
             let agent = &chat.agent.target;
@@ -356,7 +362,13 @@ impl Host {
         let token = |source: &str| {
             key(
                 "picker",
-                &[&target.owner_id, &target.conversation_id, &query, source],
+                &[
+                    &target.owner_id,
+                    &target.conversation_id,
+                    if draft { "draft" } else { "chat" },
+                    &query,
+                    source,
+                ],
             )
         };
         let mut chats = chats.into_iter();

@@ -149,7 +149,7 @@ struct WorkspaceSearchResults: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .astraSelection(selectedID == hit.id)
                 .accessibilityLabel(Text(verbatim: hit.snippet))
                 .accessibilityValue(Text(verbatim: metadata.accessibilityValue))
@@ -221,7 +221,7 @@ struct WorkspaceSearchSource: View {
                     Text("Excerpt from a longer record").font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
                 }
                 if text != detail.text {
-                    Button("Show preceding text") { expanded = true }.buttonStyle(.link)
+                    Button("Show preceding text") { expanded = true }.astraButtonStyle(.link)
                 }
                 Text(hit.highlighting(text)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

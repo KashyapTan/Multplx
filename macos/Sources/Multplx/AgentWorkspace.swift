@@ -33,6 +33,7 @@ struct AgentWorkspace: View {
     }
 
     private var agent: NativeAgent { scope.agent }
+    private var draft: Bool { scope.node.threadDraft != nil }
     private var feed: NativeEventFeed { host.events(for: scope.target) }
     private var current: Bool { scope.matches(host.snapshot) && host.home.path == scope.snapshot.home }
     private var writable: Bool { current && !scope.readOnly && host.hasLiveSnapshot }
@@ -52,12 +53,12 @@ struct AgentWorkspace: View {
     var body: some View {
         let source = displayedSource
         // A clipped message occupies the Chat tab but is a read-only record.
-        let allowsHandoff = source == nil && !scope.node.isRoot && !scope.readOnly && !scope.changed
+        let allowsHandoff = source == nil && !draft && !scope.node.isRoot && !scope.readOnly && !scope.changed
         VStack(spacing: 0) {
             AgentConversationHeader(title: scope.recipient(scope.node), tab: $tab, optionsOpen: $optionsOpen,
-                                    destinations: AgentWorkspaceTab.destinations, editing: editing, close: close,
+                                    destinations: draft ? [] : AgentWorkspaceTab.destinations, editing: editing, close: close,
                                     handoff: allowsHandoff ? AgentHandoff(agent) : nil, threadControls: threadControls,
-                                    allowsSideChat: source == nil, threadProject: scope.threadProjectLabel) {
+                                    allowsSideChat: !draft && source == nil, threadProject: scope.threadProjectLabel) {
                 options
             }
             Divider()
@@ -97,8 +98,8 @@ struct AgentWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .astraPanel()
         .interactiveDismissDisabled()
-        .task(id: EventSubscription(target: current ? scope.target : nil, restart: restartEvents)) {
-            guard !Task.isCancelled, current else { return }
+        .task(id: EventSubscription(target: current && !draft ? scope.target : nil, restart: restartEvents)) {
+            guard !Task.isCancelled, current, !draft else { return }
             await feed.follow()
         }
         .onChange(of: tab) { _, destination in
@@ -132,16 +133,18 @@ struct AgentWorkspace: View {
     @ViewBuilder private var options: some View {
         let index = scope.model.orbitIndex(for: scope.node.id)
         HStack(spacing: 10) {
-            Button { gallery = true } label: {
-                OrbitAvatar(index: index, size: 38).contentShape(Rectangle())
+            if !draft {
+                Button { gallery = true } label: {
+                    OrbitAvatar(index: index, size: 38).contentShape(Rectangle())
+                }
+                .astraButtonStyle(.plain)
+                .accessibilityLabel("Inspect \(OrbitCatalog.name(index: index))")
+                .help("Inspect \(OrbitCatalog.name(index: index))")
+                .astraPopover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Inspect \(OrbitCatalog.name(index: index))")
-            .help("Inspect \(OrbitCatalog.name(index: index))")
-            .astraPopover(isPresented: $gallery) { OrbitGallery(index: index, model: scope.model) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: scope.recipient(scope.node)).font(.astra(.headline))
-                let state = [scope.node.role, scope.parent.map { "Reports to " + scope.recipient($0) }, agent.portfolioLabel]
+                let state = [scope.node.role, scope.parent.map { "Reports to " + scope.recipient($0) }, draft ? "Draft" : agent.portfolioLabel]
                     .compactMap { $0 }.joined(separator: " · ")
                 Text(verbatim: state).font(.astra(.callout)).foregroundStyle(AstraStyle.muted)
             }.lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -156,13 +159,15 @@ struct AgentWorkspace: View {
                 .accessibilityIdentifier("agent-open-inbox")
                 .accessibilityValue("\(pending) pending")
             }
-            AgentGraphControl(agent: agent, readOnly: !writable, compact: true)
-            WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") {
-                optionsOpen = false
-                focus()
-                close()
+            if !draft {
+                AgentGraphControl(agent: agent, readOnly: !writable, compact: true)
+                WorkspaceToolbarButton(symbol: "scan", label: "Center this agent") {
+                    optionsOpen = false
+                    focus()
+                    close()
+                }
+                .disabled(scope.changed || (host.graphVisibility.pending[agent.target] ?? agent.graphHidden))
             }
-            .disabled(scope.changed || (host.graphVisibility.pending[agent.target] ?? agent.graphHidden))
             WorkspaceToolbarButton(symbol: "settings", label: "Agent settings") {
                 optionsOpen = false
                 workspace.sheet = .modelSetup

@@ -42,7 +42,7 @@ struct ToolFilterButton<Content: View>: View {
                 HStack {
                     Text("Filters").font(.astra(.headline)).accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button("Clear all", action: clear).buttonStyle(.plain).disabled(count == 0)
+                    Button("Clear all", action: clear).astraButtonStyle(.plain).disabled(count == 0)
                 }.padding(.horizontal, 17).frame(minHeight: ToolFilterSizing.header)
                 Divider()
                 AstraScrollView {
@@ -109,7 +109,7 @@ struct ToolFilterChip: View {
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(AstraStyle.line))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

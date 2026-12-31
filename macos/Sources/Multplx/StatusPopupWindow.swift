@@ -44,6 +44,7 @@ final class StatusPopupWindow: NSPanel {
         self.anchor = anchor
         let shape = RoundedRectangle(cornerRadius: 14)
         contentViewController = NSHostingController(rootView: content()
+            .astraWindowControls()
             .font(.astra(.body))
             .background(.regularMaterial, in: shape)
             .clipShape(shape)

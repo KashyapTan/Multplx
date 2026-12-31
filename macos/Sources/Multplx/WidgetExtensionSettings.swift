@@ -42,7 +42,7 @@ struct WidgetExtensionSettings: View {
             AstraIcon("widget-custom", size: 19)
         } options: {
             Button { presented.toggle() } label: { WidgetLayoutLabel() }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .focusable()
                 .disabled(!ready)
                 .help("Choose locations and manage " + item.name)

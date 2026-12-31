@@ -205,6 +205,55 @@ fn concurrency_request(target: &Target, id: &str, action: SettingsAction) -> Req
 }
 
 #[test]
+fn suggestions_default_on_and_explicit_opt_out_survive_owner_changes() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("workspace");
+    let mut host = Host::open(&home).unwrap();
+    let target = connect(&mut host).target;
+    assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(true));
+    let change = |target: &Target, id: &str, enabled: bool| {
+        request(
+            id,
+            Command::Settings {
+                target: target.clone(),
+                action: SettingsAction::SetPromptSuggestions {
+                    expected: !enabled,
+                    enabled,
+                },
+            },
+        )
+    };
+    let off = change(&target, "disable", false);
+    let Ok(saved) = host.handle(&off) else {
+        panic!()
+    };
+    assert!(matches!(&saved, Reply::Receipt {status,..} if status=="saved"));
+    assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(false));
+    drop(host);
+
+    let mut host = Host::open(&home).unwrap();
+    let current = connect(&mut host).target;
+    assert_ne!(current.epoch, target.epoch);
+    assert_eq!(host.handle(&off).ok(), Some(saved));
+    assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(false));
+    assert!(matches!(
+        host.handle(&change(&current, "stale", false)),
+        Err(Fault("conflict", _))
+    ));
+    assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(false));
+    assert!(matches!(
+        host.handle(&change(&current, "enable", true)),
+        Ok(Reply::Receipt { .. })
+    ));
+    drop(host);
+
+    let mut host = Host::open(&home).unwrap();
+    connect(&mut host);
+    assert_eq!(host.snapshot().prompt_suggestions_enabled, Some(true));
+    assert!(host.store.state().operations.is_empty());
+}
+
+#[test]
 fn concurrency_wire_requires_positive_representable_main_settings() {
     let tmp = TempDir::new().unwrap();
     let mut host = Host::open(&tmp.path().join("workspace")).unwrap();

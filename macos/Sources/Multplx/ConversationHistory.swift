@@ -236,7 +236,6 @@ private struct SessionRow: View {
     let session: NativeWorkspaceSession
     let current, live: Bool
     let action: () -> Void
-    @State private var hovering = false
 
     private var timestamp: String {
         guard let date = AgentEventTime.date(session.updatedAtMs) else { return "" }
@@ -264,12 +263,11 @@ private struct SessionRow: View {
             }
             .padding(.horizontal, 11).padding(.vertical, 6)
             .frame(minHeight: 53)
-            .background(hovering ? AstraStyle.hover : current ? AstraStyle.rail : .clear,
+            .background(current ? AstraStyle.rail : .clear,
                         in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .astraButtonStyle(.plain)
         .accessibilityIdentifier("history-row-" + session.id)
         .accessibilityAddTraits(current ? .isSelected : [])
         .help(session.label)

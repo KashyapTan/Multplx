@@ -429,6 +429,7 @@ impl State {
                 cid.clone(),
                 Chat {
                     agent,
+                    title: None,
                     pending_handoff: None,
                     handoff: None,
                     created_pulls: Default::default(),

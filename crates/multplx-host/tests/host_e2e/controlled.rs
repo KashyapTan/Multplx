@@ -202,8 +202,12 @@ impl Host {
     }
 
     fn idle(&mut self) -> Value {
+        // An optional sample can leave the composer ready for input while
+        // the underlying turn and its transcript await verification.
         self.until(|s| {
-            agent(s, "main")["state"] == "idle" && agent(s, "main")["queue"] == json!([])
+            agent(s, "main")["state"] == "idle"
+                && agent(s, "main")["queue"] == json!([])
+                && main_target(s)["turn_id"].is_null()
         })
     }
 }

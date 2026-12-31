@@ -212,7 +212,7 @@ struct ModelEditor: View {
                         .padding(.horizontal, 8).frame(minHeight: 28)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).astraSelection(false)
+                .astraButtonStyle(.plain).astraSelection(false)
                 .help(Text(resetHelp))
                 .accessibilityIdentifier("models-automatic")
             }

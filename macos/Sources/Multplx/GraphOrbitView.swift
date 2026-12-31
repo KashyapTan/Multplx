@@ -27,6 +27,7 @@ struct GraphOrbitView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: GraphOrbitSurface, context: Context) {
+        view.increasedContrast = context.environment.colorSchemeContrast == .increased
         view.onSelect = onSelect
         view.onNavigate = onNavigate
         view.onFailure = unavailable
@@ -67,6 +68,7 @@ final class GraphOrbitSurface: NSView {
     var onNavigate: ((String) -> Void)?
     var onFailure: (() -> Void)?
     var onZoom: ((Int) -> Void)?
+    var increasedContrast = false
     private var lastZoom = -1
     private var pendingFocus: GraphFocusRequest?
     private var lastFocus: GraphFocusRequest?
@@ -249,7 +251,7 @@ final class GraphOrbitSurface: NSView {
         let camera = GraphUniforms(
             orientation: rotation.vector,
             frame: .init(Float(bounds.width), Float(bounds.height), pan.x, pan.y + 12),
-            view: .init(distance, scale, Float(pixelScale), 0),
+            view: .init(distance, scale, Float(pixelScale), increasedContrast ? 1 : 0),
             options: .init(Float(hovered), Float(selected), Float(tree.ids.count), dark ? 1 : 0)
         )
         let rendered: Bool

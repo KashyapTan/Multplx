@@ -115,7 +115,7 @@ struct ComposerSessionFooter: View {
             }
         }
         .font(ComposerMetrics.controlFont)
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .foregroundStyle(AstraStyle.text)
         .onChange(of: ChatActionScope(recipient.target)) { _, _ in
             showContext = false
@@ -136,7 +136,7 @@ struct ComposerSessionFooter: View {
         Button { modelEditor = review } label: {
             ComposerSelectorLabel(value: model, provider: ChatHarness(rawValue: review.agent.provider))
         }
-        .buttonStyle(.plain).astraSelection(modelEditor != nil)
+        .astraButtonStyle(.plain).astraSelection(modelEditor != nil)
         .disabled(!editable || !available)
         .accessibilityLabel("Model").accessibilityValue(model)
         .accessibilityIdentifier(editorID + "-model")

@@ -45,7 +45,7 @@ struct OrbitInboxButton: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(false)
+        .astraButtonStyle(.plain).astraSelection(false)
         .accessibilityLabel(Text(verbatim: category == .all ? "Inbox" : category.title))
         .accessibilityValue(Text(verbatim: summary))
         .help(Text(verbatim: category.title + " · " + summary))
@@ -514,7 +514,6 @@ private struct InboxRow<Detail: View>: View {
     let focused: FocusState<String?>.Binding
     let open: () -> Void
     @ViewBuilder let detail: () -> Detail
-    @State private var hovering = false
 
     private var label: String {
         [source, preview, event.inboxLabel, event.inboxDate?.formatted()].compactMap { $0 }.joined(separator: ", ")
@@ -547,7 +546,7 @@ private struct InboxRow<Detail: View>: View {
                 .padding(.top, 14).padding(.bottom, expanded ? 0 : 14)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).multilineTextAlignment(.leading)
+            .astraButtonStyle(.plain).multilineTextAlignment(.leading)
             .focused(focused, equals: event.id)
             .accessibilityLabel(Text(verbatim: label))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
@@ -558,9 +557,8 @@ private struct InboxRow<Detail: View>: View {
             }
         }
         .padding(.horizontal, 14)
-        .background(expanded ? AstraStyle.card : hovering ? AstraStyle.hover : .clear,
+        .background(expanded ? AstraStyle.card : .clear,
                     in: RoundedRectangle(cornerRadius: 12))
         .overlay(alignment: .bottom) { if !expanded { Divider() } }
-        .onHover { hovering = $0 }
     }
 }

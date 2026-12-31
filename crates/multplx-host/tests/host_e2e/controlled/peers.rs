@@ -372,7 +372,7 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     );
     let first = host.until(|s| idle(s, &author));
     assert_eq!(lab.inputs(), ["orchard first"]);
-    assert_eq!(agent(&first, &author)["name"], "orchard first");
+    assert_eq!(agent(&first, &author)["name"], "Orchard discussion");
 
     // The first prompt in a second thread can reference the first thread.
     let target = &agent(&first, &reader)["target"];
@@ -468,6 +468,7 @@ fn individual_threads_share_chats_and_wake_peers_without_starting_the_orchestrat
     // Peer IDs remain scoped to the original workspace session.
     let peers = directory(&mut host, &reader);
     assert!(!peers.to_string().contains("orchard first"));
+    assert!(!peers.to_string().contains("Orchard discussion"));
     let peer = named(&peers, agent(&blank, &author)["name"].as_str().unwrap());
     assert_eq!(peer["role"], "worker");
     let old = host.read("snapshot");

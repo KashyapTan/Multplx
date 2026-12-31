@@ -38,7 +38,7 @@ struct AgentConversationHeader<Options: View>: View {
                     }
                     .frame(minHeight: 32).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .help("\(title) · Conversation options")
                 .accessibilityLabel("Recipient")
                 .accessibilityValue("To \(title)")
@@ -76,7 +76,7 @@ struct AgentConversationHeader<Options: View>: View {
                     .keyboardShortcut(editing || optionsOpen || threadControls?.interceptsEscape == true ? nil : .cancelAction)
             }
             HStack(spacing: 22) {
-                ForEach(AgentWorkspaceTab.tabs) { section in
+                ForEach(destinations.isEmpty ? [.transcript] : AgentWorkspaceTab.tabs) { section in
                     sectionButton(section).layoutPriority(1)
                 }
                 if tab == .transcript, let threadProject {
@@ -107,7 +107,7 @@ struct AgentConversationHeader<Options: View>: View {
             }
             .padding(.horizontal, 10).frame(minHeight: 30).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(tab == destination)
+        .astraButtonStyle(.plain).astraSelection(tab == destination)
         .accessibilityIdentifier("agent-tab-" + destination.id)
         .accessibilityAddTraits(tab == destination ? .isSelected : [])
     }
@@ -124,11 +124,12 @@ struct AgentConversationHeader<Options: View>: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .accessibilityIdentifier("agent-tab-" + section.id)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .focused($focusedTab, equals: section)
         .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end]) { press in
+            guard !destinations.isEmpty else { return .ignored }
             switch press.key {
             case .home: tab = .transcript
             case .end: tab = .timeline

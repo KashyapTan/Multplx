@@ -168,6 +168,9 @@ class FixturesTests(unittest.TestCase):
             self.assertEqual(scripts["Ask Writer to write a memo."], [
                 {"id": "writer", "name": "Writer", "role": "researcher", "text": "private note"}
             ])
+            self.assertEqual(scripts["Ask Writer review to write a memo."], [
+                {"id": "writer-review", "name": "Writer review", "role": "researcher", "text": "private note"}
+            ])
             for name in ("First", "Second"):
                 self.assertEqual(scripts[f"Ask {name} to check store-web permissions."], [
                     {"id": name.lower(), "name": name, "role": "implementer", "text": "permission",

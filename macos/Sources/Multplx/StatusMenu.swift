@@ -176,6 +176,7 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AstraInputMode.shared.install()
         NSApp.mainMenu?.applyAstraTypography()
         NotificationCenter.default.addObserver(self, selector: #selector(prepareMenu(_:)),
                                                name: NSMenu.didBeginTrackingNotification, object: nil)

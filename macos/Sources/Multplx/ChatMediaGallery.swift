@@ -218,9 +218,9 @@ struct ChatMediaStrip: View {
         ChatMediaTile(item: item, index: index, count: items.count, style: style,
                       available: available, thumbnail: thumbnail, open: open)
             .overlay {
-                if focused && index == selected(visible: visible) {
+                if focused && AstraInputMode.shared.keyboard && index == selected(visible: visible) {
                     RoundedRectangle(cornerRadius: style == .compact ? 6 : 10)
-                        .strokeBorder(Color.accentColor, lineWidth: 3).allowsHitTesting(false)
+                        .strokeBorder(AstraStyle.text, lineWidth: 2).allowsHitTesting(false)
                 }
             }
     }
@@ -234,7 +234,6 @@ private struct ChatMediaTile: View {
     let thumbnail: @MainActor (ChatImageItem) async -> CGImage?
     let open: @MainActor (String) -> Void
     @State private var result: Result?
-    @State private var hovered = false
 
     private struct Request: Equatable {
         let item: ChatImageItem
@@ -274,10 +273,10 @@ private struct ChatMediaTile: View {
                 }
             }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(.primary.opacity(hovered ? 0.35 : 0.12)))
+            .overlay(shape.strokeBorder(.primary.opacity(0.12)))
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .astraButtonStyle(.plain)
         .disabled(!available)
         .focusable(available && count == 1)
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
@@ -285,7 +284,6 @@ private struct ChatMediaTile: View {
             open(item.id)
             return .handled
         }
-        .onHover { hovered = $0 }
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(Text(verbatim: state))
         .accessibilityIdentifier("\(style.identifier)-\(index + 1)")

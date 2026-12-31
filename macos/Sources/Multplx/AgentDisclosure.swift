@@ -36,7 +36,7 @@ struct AgentDisclosure: View {
                 .textSelection(.enabled)
             if short != nil {
                 Button(expanded ? "Show less" : "Show full \(subject)") { expanded.toggle() }
-                    .buttonStyle(.link)
+                    .astraButtonStyle(.link)
                     .font(.astra(size: 13, weight: .medium))
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             }

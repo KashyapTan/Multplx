@@ -54,13 +54,15 @@ struct AstraMenuTests {
                                       .init("Updates") { calls += 1 }]
         let host = HostedView(Color.clear)
         defer { host.close() }
-        var navigation = AstraMenuNavigation(items)
+        var navigation = AstraMenuNavigation(items, keyboard: false)
         #expect(navigation.index == 4)
+        #expect(navigation.keyboardHighlight == nil)
         func press(_ code: UInt16, _ text: String = "") throws -> AstraMenuNavigation.Result {
             navigation.handle(try key(code, in: host.window, text: text), items: items)
         }
         #expect(try press(126) == .handled)
         #expect(navigation.index == 1)
+        #expect(navigation.keyboardHighlight == 1)
         #expect(try press(126) == .handled)
         #expect(navigation.index == 5)
         #expect(try press(125) == .handled)
@@ -71,7 +73,14 @@ struct AstraMenuTests {
         #expect(try press(36) == .choose(4))
         navigation.hovered = 5
         #expect(navigation.highlight == 5)
+        #expect(navigation.keyboardHighlight == nil)
         #expect(try press(36) == .choose(5))
+        #expect(navigation.keyboardHighlight == 5)
+        navigation.hovered = 1
+        navigation.hovered = nil
+        #expect(navigation.keyboardHighlight == nil)
+        #expect(try press(12, "q") == .handled)
+        #expect(navigation.keyboardHighlight == 4)
         #expect(calls == 0)
     }
 

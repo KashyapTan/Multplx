@@ -139,7 +139,7 @@ def assignments(port):
     scripts = {}
 
     def add(name, request, text, role="researcher", project=None):
-        item = dict(id=name.lower(), name=name, role=role, text=text)
+        item = dict(id=name.lower().replace(" ", "-"), name=name, role=role, text=text)
         if project:
             item["project_id"] = {"name": project}
         scripts[f"Ask {name} to {request}."] = [item]
@@ -150,6 +150,7 @@ def assignments(port):
     add("Researcher", "report progress and ask about the release date", "progress-then-question")
     add("Writer", "review the original", "original")
     add("Writer", "write a memo", "private note")
+    add("Writer review", "write a memo", "private note")
     add("Lead", "coordinate a review", "coordinate a review", "coordinator")
     add("Writer", "review the document", "review the document")
     if port is not None:

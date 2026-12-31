@@ -208,8 +208,8 @@ final class CopyTrayPasteTarget: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard focused else { return }
-        NSColor.keyboardFocusIndicatorColor.setStroke()
+        guard focused, AstraInputMode.shared.keyboard else { return }
+        NSColor.labelColor.setStroke()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7).stroke()
     }
 }

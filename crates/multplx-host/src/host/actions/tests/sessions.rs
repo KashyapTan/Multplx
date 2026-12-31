@@ -79,7 +79,7 @@ fn independent_live_roots_receive_only_their_own_children_and_reports() {
     assert!(snapshot.agents[0].messages.is_empty() && snapshot.agents[0].queue.is_empty());
     assert!(snapshot.questions.is_empty() && snapshot.evidence.is_empty());
     assert_eq!(snapshot.workspace_sessions[1].active_count, 2);
-    assert_eq!(snapshot.workspace_sessions[1].title, "Research original");
+    assert_eq!(snapshot.workspace_sessions[1].title, "Original research");
     assert_ne!(
         host.scratch(&fresh).unwrap(),
         host.scratch(&original).unwrap()

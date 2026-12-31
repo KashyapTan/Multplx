@@ -96,7 +96,7 @@ struct ComposerBackdrop: View {
 }
 
 @MainActor private final class ComposerEditor {
-    weak var view: ComposerPasteEditor?
+    weak var view: ComposerTextInput.Editor?
 
     func clear() {
         guard let view else { return }
@@ -230,7 +230,7 @@ struct MessageComposer: View {
                 Button { tools.show(); tools.tab = .history } label: {
                     AstraLabel("This turn · " + active, icon: "skill").lineLimit(1)
                 }
-                .buttonStyle(.plain).font(.astra(.caption))
+                .astraButtonStyle(.plain).font(.astra(.caption))
                 .accessibilityIdentifier(editorID + "-active-skill")
             }
             if recipient?.provider == "claude" {
@@ -433,6 +433,7 @@ struct MessageComposer: View {
 
     private var prompt: ComposerPromptSuggestion? {
         guard visible, isEnabled, settingsWritable, modelEditor == nil, !tools.open, onCancel == nil,
+              reviewing == nil, !widgetPresented,
               !content.hasContent, !content.unconfirmed, !content.busy, !content.changingSettings,
               content.error == nil, let recipient, recipient.promptSuggestion != nil, canSuggest(),
               let host, host.isReady, let snapshot = host.snapshot,
@@ -473,7 +474,9 @@ struct MessageComposer: View {
                           })
             .overlay(alignment: .topLeading) {
                 if let rendered {
-                    ComposerPromptHint(suggestion: rendered, size: textSize)
+                    ComposerPromptHint(suggestion: rendered, size: textSize) {
+                        _ = editorControl.view?.handlePrompt(insert: true, clicked: rendered)
+                    }
                 } else if draft.isEmpty {
                     Text(inputHint)
                         .font(.astra(size: textSize))
@@ -563,7 +566,7 @@ struct MessageComposer: View {
     private var secretScope: WidgetSecretScope? {
         guard let workspace, !workspace.demo, let host, workspace.host === host, workspace.home == host.home,
               !workspace.chat.workspaceSelection.switching, let agent = recipient ?? sideChat, !agent.archived,
-              host.snapshot?.chatAgents.contains(where: { $0.target == agent.target && $0.provider == agent.provider }) == true
+              host.snapshot?.hasEditor(agent.target, provider: agent.provider) == true
         else { return nil }
         return host.widgetSecretScope
     }
@@ -641,7 +644,7 @@ struct MessageComposer: View {
                         .frame(height: ComposerMetrics.controlSize)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .astraButtonStyle(.plain)
                 .astraSelection(false)
                 .keyboardShortcut(acceptsShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
                 .disabled(!ready)
@@ -686,7 +689,7 @@ struct MessageComposer: View {
     private func select(_ choice: ComposerChoice) {
         guard isEnabled, visible, choice.enabled, let action = choice.invocation,
               let recipient, let host, host.hasLiveSnapshot,
-              host.snapshot?.agents.contains(where: {
+              host.snapshot?.composerRecipients.contains(where: {
                   $0.target == recipient.target && $0.provider == recipient.provider && $0.role == recipient.role
                       && $0.projectID == recipient.projectID && $0.preferences?.permission == recipient.preferences?.permission
               }) == true, tools.results.contains(choice) else { return }
@@ -878,6 +881,7 @@ private struct ComposerActionStyle: ButtonStyle {
             .foregroundStyle(AstraStyle.text.opacity(isEnabled ? 1 : 0.53))
             .composerActionFrame()
             .contentShape(Rectangle())
+            .astraControlHover()
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
@@ -908,7 +912,7 @@ private struct DraftChip<Label: View>: View {
                     .frame(width: DraftChipMetrics.target, height: DraftChipMetrics.target, alignment: .trailing)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .focusable(enabled)
             .onKeyPress(keys: [.space, .return], phases: .down) { key in
@@ -1229,7 +1233,7 @@ private struct AttachmentChip: View {
                     previews?.open(FilePreviewRequest(attachment: attachment))
                 }
             } label: { label() }
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .astraSelection(false)
             .disabled(previews == nil)
             .help(Text(verbatim: action))
@@ -1341,6 +1345,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
+        scroll.focusRingType = .none
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.installAstraScrollers()
@@ -1349,6 +1354,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         let initialHeight = expands ? ComposerMetrics.minimumEditorHeight : height ?? ComposerMetrics.minimumEditorHeight
         let initialWidth = scroll.contentView.bounds.width
         let editor = Editor(frame: NSRect(x: 0, y: 0, width: initialWidth, height: initialHeight))
+        editor.focusRingType = .none
         editor.isRichText = false
         // Preserve literal quotes and command-line flags in prompts.
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -1506,7 +1512,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         }
     }
 
-    private final class Editor: ComposerPasteEditor, AstraInlineDismissal {
+    final class Editor: ComposerPasteEditor, AstraInlineDismissal {
         // A read-only NSTextView remains selectable and is normally a Tab
         // stop. A covered composer must preserve selection without accepting
         // keyboard focus from the foreground presentation.
@@ -1518,16 +1524,35 @@ private struct ComposerTextInput: NSViewRepresentable {
             return coordinator.parent.onCompletion(#selector(NSResponder.cancelOperation(_:))) || handlePrompt(insert: false)
         }
 
-        func handlePrompt(insert: Bool) -> Bool {
+        // AppKit may use a physical Tab for key-view traversal before
+        // interpreting insertTab:. Give only a focused, live offer priority.
+        private var acceptedTab = false
+        private func handleTab(_ event: NSEvent) -> Bool {
+            guard event.type == .keyDown, event.keyCode == 48, event.window === window,
+                  window?.firstResponder === self, isEditable, !hasMarkedText(),
+                  event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty
+            else { return false }
+            if !event.isARepeat { acceptedTab = handlePrompt(insert: true, event: event) }
+            return acceptedTab
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if !handleTab(event) { super.keyDown(with: event) }
+        }
+
+        func handlePrompt(insert: Bool, event: NSEvent? = nil,
+                          clicked: ComposerPromptSuggestion? = nil) -> Bool {
             guard isEditable, string.isEmpty, !hasMarkedText(), !isHiddenOrHasHiddenAncestor,
-                  let window, window.firstResponder === self, window.attachedSheet == nil,
+                  let window, window.attachedSheet == nil,
                   !AstraModalMonitor.hasPopover(in: window), let coordinator = delegate as? Coordinator,
                   let suggestion = coordinator.parent.suggestion else { return false }
-            if let event = NSApp.currentEvent, event.type == .keyDown {
+            if let clicked {
+                guard clicked == suggestion, window.makeFirstResponder(self) else { return false }
+            } else if let event = event ?? NSApp.currentEvent, event.type == .keyDown {
                 guard event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty,
                       !event.isARepeat else { return false }
             }
-            guard coordinator.parent.consume() else { return false }
+            guard window.firstResponder === self, coordinator.parent.consume() else { return false }
             if insert {
                 // A single plain-text edit preserves undo and never executes Return.
                 breakUndoCoalescing()
@@ -1548,6 +1573,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         // Command-period stops only this editor’s turn without invoking
         // submit, dismissing the modal or disturbing text and attachments.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if handleTab(event) { return true }
             guard let onStop, isEditable, let window, window.firstResponder === self, window.attachedSheet == nil,
                   event.type == .keyDown, event.charactersIgnoringModifiers == ".",
                   event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command else {

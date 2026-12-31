@@ -89,7 +89,12 @@ final class GraphAtlasScene {
         let lens = camera.view.x
         let scale = camera.view.y
         let rot = Q(vector: camera.orientation)
-        let focus = Int(camera.options.x >= 0 ? camera.options.x : camera.options.y)
+        // Pointer feedback never changes the selected path, node radius or
+        // hit geometry. Fade the hovered glyph and its label in the batch.
+        let hover = Int(camera.options.x)
+        let focus = Int(camera.options.y)
+        let hoverAlpha = Float(AstraControlAppearance.hoverOpacity(
+            enabled: true, hovered: true, increasedContrast: camera.view.w != 0))
         let dense = tree.ids.indices.count > 7
         let cue = cards.firstIndex(where: { $0.question }) ?? cards.firstIndex(where: { $0.attention }) ?? -1
         let target = focus >= 0 ? focus : cue
@@ -193,7 +198,7 @@ final class GraphAtlasScene {
             let fixed = root || hot
             let attenuate = focus >= 0 && !path.contains(i) && i != cue
             let fade: Float = attenuate ? 0.5 : 1
-            let weight = fade * min(1, point.factor)
+            let weight = fade * min(1, point.factor) * (hover == i ? hoverAlpha : 1)
             let bright = fixed || path.contains(i)
             field(p, r * (root ? 4.8 : 3.6), 0.91, weight * (root ? 0.18 : bright ? 0.12 : 0.065))
             if root || hot {
@@ -235,7 +240,7 @@ final class GraphAtlasScene {
         for i in priority {
             let point = points[i]
             if point.xy.x < 0 || point.xy.x > screen.x || point.xy.y < 0 || point.xy.y > screen.y { continue }
-            let special = i == 0 || i == focus || i == cue || cards[i].question
+            let special = i == 0 || i == focus || i == hover || i == cue || cards[i].question
             let full = special || !dense || scale > 0.65
             if !full && !leaders.contains(i) && !path.contains(i) && scale < 0.39 { continue }
             let width: Float = full ? widths[i] : min(176, max(52, widths[i]))
@@ -309,7 +314,7 @@ final class GraphAtlasScene {
             masks.append(Sprite(
                 rect: Vec4(box.p.x, box.p.y, half.x + blur, half.y + blur),
                 params: Vec4(5, 0, 1, blur), data: .zero))
-            art(i, tl + body * size / 2, body, .zero, size, alpha)
+            art(i, tl + body * size / 2, body, .zero, size, hover == i ? alpha * hoverAlpha : alpha)
         }
         // Fade only links, leaving adjacent node glyphs and labels intact.
         items.insert(contentsOf: masks, at: firstNode)

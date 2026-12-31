@@ -51,6 +51,7 @@ struct ChatSelectableText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TextView {
         let view = TextView(usingTextLayoutManager: false)
+        view.focusRingType = .none
         view.drawsBackground = false
         view.isEditable = false
         view.isSelectable = true

@@ -196,6 +196,7 @@ struct SecretEntry: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SecretEntryField {
         let field = SecretEntryField(frame: .zero)
+        field.focusRingType = .none
         field.setAccessibilityLabel(purpose.label)
         field.setAccessibilityIdentifier(purpose.identifier)
         field.placeholderString = purpose.placeholder

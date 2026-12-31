@@ -123,7 +123,7 @@ struct ProviderSetupView: View {
             .frame(maxWidth: .infinity, minHeight: 32)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).astraSelection(choice == current)
+        .astraButtonStyle(.plain).astraSelection(choice == current)
         .accessibilityLabel(Text(verbatim: choice.packageName))
         .accessibilityAddTraits(choice == current ? .isSelected : [])
         .accessibilityIdentifier("provider-select-" + choice.rawValue)
@@ -136,7 +136,7 @@ private struct WelcomeSkipButton: View {
 
     var body: some View {
         Button("Set up later", action: onSkip)
-            .buttonStyle(.plain)
+            .astraButtonStyle(.plain)
             .font(.astra(size: 12, weight: .medium))
             .foregroundStyle(AstraStyle.muted)
             .fixedSize()
@@ -233,7 +233,7 @@ struct ProviderSetupControls: View {
                     }
                     if let rescan = setup.rescan {
                         Button(rescan.title) { connections.selectDisplayedAction(rescan.action, from: setup) }
-                            .buttonStyle(.link)
+                            .astraButtonStyle(.link)
                             .accessibilityIdentifier("provider-check-again")
                     }
                 }
@@ -357,7 +357,7 @@ struct ProviderFirstRunSelection<Secondary: View>: View {
                         .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.checkbox).astraControlHover()
                     .accessibilityLabel(Text(verbatim: choice.harness.packageName))
                     .accessibilityIdentifier("provider-add-" + choice.harness.rawValue)
                 }

@@ -29,7 +29,7 @@ struct LibraryFileApproval: View {
                 Toggle("Allow \(item.name) to use this file", isOn: Binding(
                     get: { approved },
                     set: { _ = model.approveFile(for: item, path: $0 ? path : nil) }
-                )).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+                )).toggleStyle(.checkbox).astraControlHover().fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("library-file-" + item.name)
             }
         }

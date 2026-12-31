@@ -72,7 +72,7 @@ public struct HostOperation: Sendable {
         default: deadline = ordinary
         }
         switch name {
-        case "health", "hello", "snapshot", "read_events", "read_evidence", "read_work", "read_changes",
+        case "health", "hello", "snapshot", "preview_worker_thread", "read_events", "read_evidence", "read_work", "read_changes",
              "read_session_pull_requests", "read_chat_image", "read_sent_attachment",
              "read_performance", "read_dependencies", "read_decisions", "read_workspace_sessions", "search_workspace", "search_chat_references", "inspect_batch", "update.status",
              "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.review_mcp",
