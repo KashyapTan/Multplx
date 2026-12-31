@@ -265,7 +265,9 @@ mod tests {
             pid_file.display()
         );
         let mut request = CommandRequest::new("/bin/sh", ["-c", &command]);
-        request.timeout = Duration::from_millis(100);
+        // Allow a loaded Mac to launch the shell and record the child PID.
+        // The child sleeps for 30 seconds, so it must still be killed by the runner.
+        request.timeout = Duration::from_secs(2);
         let mut runner = SystemCommandRunner;
         assert!(matches!(
             runner.run(&request),

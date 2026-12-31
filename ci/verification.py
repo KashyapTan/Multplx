@@ -34,6 +34,16 @@ def sign(data, key):
     return "mx-mac-v1 " + " ".join(base64.b64encode(part).decode() for part in (data, signature))
 
 
+def update_body(body, report):
+    begin, end = "<!-- multplx-native:start -->", "<!-- multplx-native:end -->"
+    block = f"{begin}\n{report}\n{end}"
+    if begin not in body and end not in body:
+        return body.rstrip() + "\n\n" + block
+    if body.count(begin) != 1 or body.count(end) != 1 or body.index(begin) >= body.index(end):
+        raise ValueError("Ambiguous native verification section, leaving the PR untouched")
+    return body.partition(begin)[0] + block + body.partition(end)[2]
+
+
 def valid_mac(body, keys, tree, head):
     if not keys.strip():
         return False
@@ -91,6 +101,21 @@ def reusable(event, tree, parents, keys):
     return False
 
 
+def affected(paths):
+    # Work from the full merge diff including both sides of renames. Unrecognized
+    # paths and empty diffs retain all gates. Runtime instructions are compiled
+    # into Rust host tests, unlike presentation-only Swift source changes.
+    files = set(paths) - {""}
+    def presentation(path):
+        return ((path.startswith(("macos/Sources/", "macos/Tests/MultplxTests/", "macos/UITests/"))
+                 and path.endswith(".swift")) or (path.startswith("docs/") and path.endswith(".md"))
+                or path in ("CONTRIBUTING.md", "README.md"))
+    rust = not files or any(not presentation(path) for path in files)
+    portable = not files or any(not presentation(path) and path != "macos/Runtime/AGENTS.md" for path in files)
+    swift = rust or any(path.startswith("macos/") for path in files)
+    return dict(rust=rust, portable=portable, swift=swift)
+
+
 def plan():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     keys = os.environ.get("MAC_SIGNERS", "")
@@ -98,7 +123,7 @@ def plan():
     parents = git("show", "-s", "--format=%P").split()
     event_name = os.environ["GITHUB_EVENT_NAME"]
     manual = event_name == "workflow_dispatch"
-    out = dict(reuse=False, swift=True, label="Verified manual run" if manual else "Verified main")
+    out = dict(reuse=False, **affected([]), label="Verified manual run" if manual else "Verified main")
     summary = ["Full native suite requested." if manual else "Automated regression tests use Linux only."]
     canonical = os.environ["GITHUB_REPOSITORY"] == REPO
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request":
@@ -108,7 +133,7 @@ def plan():
             raise ValueError("Unexpected pull request merge checkout")
         paths = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD"],
                                         text=True, errors="replace").split("\0")
-        out["swift"] = any(path.startswith(("macos/", ".github/", "ci/")) for path in paths)
+        out.update(affected(paths))
         attested = (canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main"
                     and valid_mac(pr.get("body") or "", keys, tree, head))
         summary.append("Verified signed native test result." if attested else

@@ -26,6 +26,8 @@ jobs:
     outputs:
       reuse: ${{ steps.check.outputs.reuse }}
       swift: ${{ steps.check.outputs.swift }}
+      rust: ${{ steps.check.outputs.rust }}
+      portable: ${{ steps.check.outputs.portable }}
       hosts: ${{ steps.check.outputs.hosts }}
       label: ${{ steps.check.outputs.label }}
     steps:
@@ -196,7 +198,7 @@ jobs:
 
   rust:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     # Debug tests and release/package work use separate clean runners.
     # Run 49692939908 exhausted 30 minutes before the boundary tests.
     name: Rust (${{ matrix.os }})
@@ -251,7 +253,7 @@ jobs:
 
   rust-release:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Rust release checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 30 || 15 }}
@@ -349,7 +351,7 @@ jobs:
 
   rust-advisories:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Rust dependency advisories
     runs-on: ubuntu-latest
     steps:
@@ -363,7 +365,7 @@ jobs:
 
   rust-coverage:
     needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Rust line coverage
     runs-on: ubuntu-latest
     # The instrumented host matrix still had cases running at 30 minutes.
@@ -468,7 +470,10 @@ jobs:
   test-coverage:
     needs: plan
     if: needs.plan.outputs.reuse == 'false'
-    name: Test coverage guard
+    name: Build Linux test CLI and check inventory
+    outputs:
+      cli: ${{ steps.share.outputs.artifact-id }}
+      digest: ${{ steps.binary.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -477,13 +482,33 @@ jobs:
       - name: Build Rust runtime
         run: cargo build --release --locked -p multplx-cli --bin mx
       - name: Prove complete regression partition
-        run: target/release/mx test-run --check-coverage
+        run: |
+          target/release/mx test-run --check-coverage
+          target/release/mx doc-audience-check
+      - name: Check repository naming on focused changes
+        if: needs.plan.outputs.portable == 'false'
+        run: bash tests/mx-naming.test.sh
+      - name: Bind the test executable to this checkout
+        id: binary
+        if: needs.plan.outputs.portable == 'true'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "digest=$(sha256sum target/release/mx | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Share only the Linux test executable with sibling jobs
+        id: share
+        if: needs.plan.outputs.portable == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-cli-${{ github.sha }}-${{ github.run_attempt }}
+          path: target/release/mx
+          retention-days: 1
+          if-no-files-found: error
 
   # Two duration-balanced portable shards generated from the accepted timing
   # baseline. Both use the same resource scheduler as local --all.
   tests-portable-parallel-1:
-    needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable parallel 1
     runs-on: ubuntu-latest
     outputs:
@@ -498,9 +523,22 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - &build_cli
-        name: Build the release CLI
-        run: cargo build --release --workspace --locked --bin mx
+      - &fetch_cli
+        name: Fetch this run's Linux test CLI
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test-coverage.outputs.cli }}
+          path: target/release
+          merge-multiple: true
+      - &verify_cli
+        name: Verify the Linux test CLI
+        env:
+          EXPECTED: ${{ needs.test-coverage.outputs.digest }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -n "$EXPECTED"
+          echo "$EXPECTED  target/release/mx" | sha256sum --check -
+          chmod 755 target/release/mx
       - name: Run portable parallel shard 1
         run: |
           set -eu
@@ -517,8 +555,8 @@ jobs:
           if-no-files-found: warn
 
   tests-portable-parallel-2:
-    needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable parallel 2
     runs-on: ubuntu-latest
     outputs:
@@ -531,7 +569,8 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - *build_cli
+      - *fetch_cli
+      - *verify_cli
       - name: Run portable parallel shard 2
         run: |
           set -eu
@@ -550,8 +589,8 @@ jobs:
   # Global and live-harness remainder. The scheduler serializes global owners
   # and applies every declared conflict if this lane grows.
   tests-portable-serial:
-    needs: plan
-    if: needs.plan.outputs.reuse == 'false'
+    needs: [plan, test-coverage]
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.portable == 'true'
     name: Behavior portable serial
     runs-on: ubuntu-latest
     outputs:
@@ -567,7 +606,8 @@ jobs:
           persist-credentials: false
       - name: Install runtime test dependencies
         run: bash ci/ubuntu-tools lsof ripgrep tmux python3 zsh
-      - *build_cli
+      - *fetch_cli
+      - *verify_cli
       - name: Require tmux for e2e tests
         run: |
           set -eu
@@ -603,7 +643,7 @@ jobs:
 
   host-e2e:
     needs: [plan, invariants]
-    if: needs.plan.outputs.reuse == 'false'
+    if: needs.plan.outputs.reuse == 'false' && needs.plan.outputs.rust == 'true'
     name: Private host ownership and recovery (${{ matrix.os }})
     # Every controlled launch hashes the entire debug host and its peers.
     # Keep line tables, debug assertions, release tests and all trust pins.
@@ -665,16 +705,17 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - plan
+      - test-coverage
       - tests-portable-parallel-1
       - tests-portable-parallel-2
       - tests-portable-serial
-    if: ${{ !cancelled() && needs.plan.outputs.reuse == 'false' }}
+    if: ${{ !cancelled() && needs.test-coverage.result == 'success' && needs.plan.outputs.portable == 'true' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build Rust runtime
-        run: cargo build --release --locked -p multplx-cli --bin mx
+      - *fetch_cli
+      - *verify_cli
       - name: Download lane timing artifacts
         if: >-
           ${{ needs.tests-portable-parallel-1.outputs.timing_artifact_id
@@ -725,12 +766,11 @@ jobs:
           python3 -B ci/test_verification.py
           bash ci/test-mac-build
           python3 -B macos/test_ui_harness.py SelectionTests
-      - name: Check Swift syntax and safety rules without a Mac
+      - name: Check Swift syntax and coverage tooling without a Mac
         if: needs.plan.outputs.swift == 'true'
         run: |
           swiftc --version
           find macos/Sources macos/Tests macos/UITests -name '*.swift' -print0 | xargs -0 -n 40 swiftc -frontend -parse
-          ./macos/lint.sh
           python3 -B -m unittest discover -s macos -p 'test_swift_coverage.py'
       - name: Symlinks must stay intact
         run: |

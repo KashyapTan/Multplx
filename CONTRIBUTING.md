@@ -91,11 +91,19 @@ No mode publishes, installs a Git hook or opts into live accounts.
 ### Native verification
 
 Automatic pull request checks run on Ubuntu.
-Changes to macOS, workflows or CI scripts also get Swift parsing, safety lint and coverage tooling tests on Ubuntu.
+The plan checks both sides of renames. Unknown and shared files run the full Linux suite.
+Changes limited to Swift app or test sources and guide text run inventory, naming, documentation and repository checks.
+Runtime AGENTS.md changes additionally run Rust and host checks because those tests embed the instructions.
+All changes except guide text alone also get Swift parsing and coverage tooling tests on Ubuntu.
+One Linux CLI build supplies the inventory, three portable shards and timing aggregation through a one-day artifact.
+Each consumer checks the producer digest before executing it. Release jobs never use that binary.
 These do not type-check SwiftUI or exercise the app.
 For native changes, run the Mac tests locally and include the results in your PR.
 Use `./macos/test.sh` for Swift tests with Command Line Tools.
-For the complete native suite, run `./ci/preflight full --disposable-mac --native-only` on an isolated Mac with Xcode and a graphical login.
+For the full native suite on an isolated Mac with Xcode and a graphical login, quit Multplx and run `./ci/mac-evidence --disposable-mac --pr NUMBER` on a clean, reviewed checkout.
+It uses one coverage build for SwiftPM and all three UI suites, and a separate distribution build for packaging checks.
+It posts the commit, tree, checks and elapsed time to your own matching GitHub.com PR after success.
+Omit `--pr NUMBER` to print the result without posting. The native suite takes foreground control.
 Alternatively, choose **Actions → CI → Run workflow** on the branch after this workflow reaches main.
 A manual run adds macOS platform tests, desktop UI, coverage and Homebrew installation. It cannot publish.
 Neither a native run nor signed results are enforced by the automatic merge gate.
@@ -244,7 +252,7 @@ Direct pushes, changed trees, unavailable proof and forks run the Linux regressi
 The verification gate checks every job against the selected plan, including exactly which jobs can be skipped.
 Add test jobs to its dependencies and run `ruby packaging/homebrew/test-gate.rb`.
 After verification, the exact main commit builds the Homebrew candidate and verified CLI archives in parallel.
-Only verified packages are uploaded as workflow artifacts.
+Only verified release packages enter publication.
 Both package jobs must succeed before public release.
 Only `release-homebrew` receives repository contents write permission.
 It uploads the tested bottle to a commit-specific GitHub prerelease and verifies the public HTTPS download.

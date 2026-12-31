@@ -209,6 +209,8 @@ jobs.each do |name, job|
     next unless step["uses"].to_s.start_with?("actions/upload-artifact@")
     paths = step.fetch("with").fetch("path").lines.map(&:strip)
     next if %w[mac-app mac-app-tail].include?(name) && step.equal?(upload)
+    next if name == "test-coverage" && step["id"] == "share" && paths == ["target/release/mx"] &&
+      step.dig("with", "retention-days") == 1 && step["if"] == "needs.plan.outputs.portable == 'true'"
     abort "Unexpected upload in #{name}" unless (paths - diagnostics).empty?
   end
 end
@@ -228,23 +230,30 @@ abort "Each CLI archive must be verified before upload" unless cli[1]["run"].lin
 def green?(tests, needs, event)
   return false unless needs.keys.sort == tests.sort && needs.dig("plan", "result") == "success"
   plan = needs.fetch("plan").fetch("outputs")
-  return false unless %w[reuse swift].all? { |key| %w[true false].include?(plan[key]) }
+  return false unless %w[reuse swift rust portable].all? { |key| %w[true false].include?(plan[key]) }
   reuse = plan["reuse"] == "true"
   return false if reuse && event != "push"
   manual = event == "workflow_dispatch"
   hosts = manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]
   return false unless JSON.parse(plan.fetch("hosts")) == hosts
   skipped = manual ? [] : %w[homebrew-pr mac-app mac-app-tail swift-coverage]
+  return false if event != "pull_request" && (plan["rust"] != "true" || plan["portable"] != "true")
+  return false if plan["rust"] == "false" && plan["portable"] == "true"
+  skipped += %w[rust rust-release rust-advisories rust-coverage host-e2e] if plan["rust"] == "false"
+  skipped += %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate] if plan["portable"] == "false"
   skipped = tests - ["plan"] if reuse
   needs.all? { |key, job| job["result"] == (skipped.include?(key) ? "skipped" : "success") }
 end
 if ARGV == ["--check-results"]
   abort "Missing or unsuccessful CI lane" unless green?(tests, JSON.parse(ENV.fetch("REQUIRED_RESULTS")), ENV.fetch("GITHUB_EVENT_NAME"))
 else
-  [["push", false], ["push", true], ["pull_request", false], ["workflow_dispatch", false]].each do |event, reuse|
+  [["push", false], ["push", true], ["pull_request", false], ["workflow_dispatch", false],
+   ["pull_request", false, true, true], ["pull_request", false, false, true]].each do |event, reuse, omit_rust, omit_portable|
     manual = event == "workflow_dispatch"
     results = tests.to_h { |name| [name, { "result" => "success" }] }
-    results["plan"]["outputs"] = { "reuse" => reuse.to_s, "swift" => "true",
+    %w[rust rust-release rust-advisories rust-coverage host-e2e].each { |name| results[name]["result"] = "skipped" } if omit_rust
+    %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial tests-timing-aggregate].each { |name| results[name]["result"] = "skipped" } if omit_portable
+    results["plan"]["outputs"] = { "rust" => (!omit_rust).to_s, "portable" => (!omit_portable).to_s, "reuse" => reuse.to_s, "swift" => "true",
       "hosts" => (manual ? %w[ubuntu-latest macos-latest] : ["ubuntu-latest"]).to_json }
     %w[homebrew-pr mac-app mac-app-tail swift-coverage].each { |name| results[name]["result"] = "skipped" } unless manual
     tests.each { |name| results[name]["result"] = "skipped" if reuse && name != "plan" }

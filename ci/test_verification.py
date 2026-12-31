@@ -10,6 +10,32 @@ import verification as v
 
 
 class Evidence(unittest.TestCase):
+    def test_evidence_preserves_review_text(self):
+        body = v.update_body("An existing description", "first") + "\nReview notes"
+        replacement = v.update_body(body, "new result")
+        self.assertTrue(replacement.startswith("An existing description\n"))
+        self.assertTrue(replacement.endswith("\nReview notes"))
+        self.assertNotIn("first", replacement)
+        self.assertEqual(v.update_body(replacement, "new result"), replacement)
+        with self.assertRaises(ValueError):
+            v.update_body(body + body, "invalid")
+
+    def test_filters(self):
+        ui = ["macos/Sources/App/Views.swift", "docs/mac-app.md"]
+        self.assertEqual(v.affected(ui), dict(rust=False, portable=False, swift=True))
+        self.assertEqual(v.affected(ui + ["macos/Runtime/AGENTS.md"]), dict(rust=True, portable=False, swift=True))
+        for extra in ["Cargo.lock", "macos/Package.swift", "new-file", ".github/workflows/ci.yml"]:
+            self.assertTrue(all(v.affected(ui + [extra]).values()))
+            self.assertTrue(all(v.affected([extra]).values()))
+        self.assertTrue(all(v.affected([]).values()))
+
+    def test_production_changes_without_test_edits(self):
+        self.assertTrue(all(v.affected(["crates/multplx-host/src/tools/scope.rs"]).values()))
+        self.assertTrue(v.affected(["macos/Runtime/AGENTS.md"])["rust"])
+        self.assertTrue(v.affected(["macos/Sources/Multplx/ChatMarkdown.swift"])["swift"])
+        self.assertTrue(all(v.affected(["crates/old.rs", "docs/new.md"]).values()))
+        self.assertFalse(any(v.affected(["docs/mac-app.md"]).values()))
+
     def test_only_manual_tests_allocate_macs(self):
         pr = dict(head=dict(sha="head", repo=dict(full_name=v.REPO)), base=dict(sha="base", ref="main"))
         with tempfile.TemporaryDirectory() as directory:
