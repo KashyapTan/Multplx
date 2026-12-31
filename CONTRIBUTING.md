@@ -83,7 +83,7 @@ Remove that directory after diagnosis, especially after collecting UI results.
 Exit 0 means the selected local checks passed or a plan was printed.
 Exit 1 indicates failure or a source change during execution.
 Exit 2 indicates incomplete coverage or invalid arguments.
-Ordinary full preflight leaves the opposite platform and Homebrew install and upgrade to CI. Use the Mac evidence command below for both Pi versions.
+Ordinary full preflight leaves the opposite platform and Homebrew install and upgrade to CI. Only manual CI installs the two Pi CLI versions for extension compatibility.
 Use `./ci/preflight full --scratch-install` to include CLI archive verification and installation in temporary directories.
 Only on a dedicated disposable Mac with a graphical session, add `--disposable-mac` to allow ad hoc signing, local distribution and bundle verification, Swift tests, foreground XCTest and combined Swift coverage.
 No mode publishes, installs a Git hook or opts into live accounts.
@@ -107,13 +107,13 @@ Open a draft, review the checkout and run the following from its clean root. Rep
 ./ci/mac-evidence --disposable-mac --pr NUMBER
 ```
 
-- Use a trusted, isolated Apple Silicon Mac with a graphical session, full Xcode with first launch completed, stable Rust with Clippy and rustfmt, Node 24.14.1 with npm, Chrome, GitHub CLI, Python 3, Ruby, jq, ripgrep and tmux.
-- Quit Multplx first. The UI tests need foreground control. The script tests a fresh clone and uses temporary directories for CLI install checks and both Pi versions.
+- Use a trusted, isolated Apple Silicon Mac with a graphical session, full Xcode with first launch completed, stable Rust with Clippy and rustfmt, GitHub CLI, Python 3, Ruby, jq, ripgrep and tmux.
+- Quit Multplx first. The UI tests need foreground control. The script tests a fresh clone and uses temporary directories for CLI install checks.
 - Include what changed, which callers depend on it and the relevant regression tests. Test the affected behavior even if no test file changed.
 - Keep the PR in draft if any check fails, is blocked or is incomplete. Record the blocker in the PR. Fix unintended regressions and add coverage for missing cases. Update expectations only for intended behavior changes.
 - Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.
 
-The local run covers Mac Rust checks, CLI packaging and relinking, command contracts, Pi compatibility, host recovery, distribution bundle verification, Swift lint, SwiftPM tests, all three UI suites and the combined 85% Swift line coverage gate.
+The local run covers Mac Rust checks, CLI packaging and relinking, command contracts, host recovery, distribution bundle verification, Swift lint, SwiftPM tests, all three UI suites and the combined 85% Swift line coverage gate.
 It reuses one instrumented app across SwiftPM and UI checks. The distribution build exercises a different configuration.
 For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
 

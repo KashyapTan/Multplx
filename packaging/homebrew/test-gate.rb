@@ -81,9 +81,7 @@ abort "Missing Mac Pi compatibility checks" unless
     "set -euo pipefail", 'if [[ $CLI_VERIFIED != success ]]; then', 'clone="$RUNNER_TEMP/pi-source"',
     'git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$clone"', 'cd "$clone"',
     'git checkout --detach "$GITHUB_SHA"', 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
-    selection, "fi", "bash ci/mac-pi"
-  ] && File.read("ci/mac-pi").lines.map(&:strip).reject { |line| line.start_with?("#") } == [
-    "set -euo pipefail", 'fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")',
+    selection, "fi", 'fixture=$(mktemp -d "$RUNNER_TEMP/multplx-pi.XXXXXXXX")',
     %q{trap 'rm -rf "$fixture"' EXIT}, "pids=()", "for version in 0.81.1 1.9.0; do",
     "(", 'prefix="$fixture/$version"', 'mkdir -p "$prefix"',
     'npm install --ignore-scripts --no-audit --no-fund --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"',

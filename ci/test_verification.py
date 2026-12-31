@@ -59,6 +59,23 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(plan["swift"], "true")
                 self.assertEqual(plan["reuse"], "false")
 
+    def test_base_move_runs_every_linux_lane_without_a_reuse_label(self):
+        pr = dict(head=dict(sha="head", repo=dict(full_name=v.REPO)), base=dict(sha="base", ref="main"))
+        with tempfile.TemporaryDirectory() as directory:
+            payload, output = Path(directory) / "event", Path(directory) / "output"
+            payload.write_text(json.dumps(dict(number=42, pull_request=pr)))
+            env = dict(GITHUB_EVENT_NAME="pull_request", GITHUB_SHA="merge", GITHUB_REPOSITORY=v.REPO,
+                       GITHUB_EVENT_PATH=str(payload), GITHUB_OUTPUT=str(output))
+            with patch.dict(os.environ, env, clear=True):
+                with patch.object(v, "git", side_effect=["tree", "newbase head", "merge"]):
+                    v.plan()
+                result = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertTrue(all(result[key] == "true" for key in ("rust", "portable", "swift")))
+                self.assertFalse(result["label"].startswith("Verified PR "))
+                with patch.object(v, "git", side_effect=["tree", "base unrelated", "merge"]):
+                    with self.assertRaises(ValueError):
+                        v.plan()
+
     def test_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             key = str(Path(directory) / "fixture")
