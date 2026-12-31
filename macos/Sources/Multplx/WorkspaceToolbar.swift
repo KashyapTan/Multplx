@@ -45,6 +45,8 @@ struct WorkspaceToolbarButton: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(AstraInputMode.self) private var input: AstraInputMode?
     @FocusState private var focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -67,12 +69,41 @@ struct WorkspaceToolbarButton: View {
                 }
                 .contentShape(Rectangle())
         }
-        .astraButtonStyle(.plain)
+        .buttonStyle(.plain)
+        .opacity(AstraControlAppearance.hoverOpacity(enabled: isEnabled, hovered: hovered,
+                                                     increasedContrast: contrast == .increased))
+        .background { ToolbarPointer(hovered: $hovered).allowsHitTesting(false).accessibilityHidden(true) }
+        .astraKeyboardFocus()
         .focused($focused)
         .help(help ?? label)
         .accessibilityLabel(label)
         .astraRenderTrace(.icon)
         .accessibilityValue(count > 0 ? String(count) : "")
+    }
+}
+
+/// Home can stop receiving SwiftUI hover events after a sheet closes.
+/// Observe entry and exit only. The button still owns clicks, focus and accessibility.
+private struct ToolbarPointer: NSViewRepresentable {
+    @Binding var hovered: Bool
+
+    func makeNSView(context: Context) -> Target {
+        let target = Target()
+        target.setAccessibilityElement(false)
+        target.addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: target))
+        return target
+    }
+
+    func updateNSView(_ target: Target, context: Context) {
+        target.changed = { hovered = $0 }
+    }
+
+    final class Target: NSView {
+        var changed: ((Bool) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { changed?(true) }
+        override func mouseExited(with event: NSEvent) { changed?(false) }
     }
 }
 

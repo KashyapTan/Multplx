@@ -529,7 +529,8 @@ final class ChatUITests: WorkspaceUITestCase {
                 let point = CGPoint(x: (x - bounds.minX) * scale, y: (y - bounds.minY) * scale)
                 return try XCTUnwrap((image ?? bitmap).colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
             }
-            let midY = finder.frame.midY
+            let finderFrame = finder.frame
+            let midY = finderFrame.midY
             // Compare the same glyph at rest and under the pointer. A fitted
             // keyboard cue is verified separately by the hosted focus tests.
             func contrastChange(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
@@ -537,11 +538,11 @@ final class ChatUITests: WorkspaceUITestCase {
                 return dark ? delta : -delta
             }
             let changes = try (-8...8).flatMap { x in
-                try (-8...8).map { y in try contrastChange(finder.frame.midX + CGFloat(x), midY + CGFloat(y)) }
+                try (-8...8).map { y in try contrastChange(finderFrame.midX + CGFloat(x), midY + CGFloat(y)) }
             }.sorted()
             XCTAssertGreaterThan(changes[changes.count - 12], 0.018)
             let gutter = try (-6...6).map { y in
-                abs(try contrastChange(finder.frame.minX + 5, midY + CGFloat(y)))
+                abs(try contrastChange(finderFrame.minX + 5, midY + CGFloat(y)))
             }.sorted()
             XCTAssertLessThan(gutter[gutter.count / 2], 0.025)
             let emptyX = (inbox.frame.maxX + newSession.frame.minX) / 2
