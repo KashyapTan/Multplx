@@ -1,7 +1,8 @@
 # Developing Multplx
 
-This guide is for contributors and coding agents.
+This guide applies only to people and coding agents developing Multplx itself.
 Opening this repository assigns no runtime role.
+When Multplx runs from source, its agents follow their runtime instructions and the guidance of the project they work on.
 
 ## Product philosophy
 
