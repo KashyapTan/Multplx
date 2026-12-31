@@ -139,17 +139,24 @@ impl History {
         });
     }
 
-    pub(super) fn completed_turn(&self, t: &Target) -> bool {
+    pub(super) fn completed_turn_id(&self, t: &Target) -> Option<&str> {
         let id = key("end", &[t.lease_id(), &t.attempt_id, &t.execution_id]);
-        self.turns.get(&id).is_some_and(|turn| {
-            same_assignment(&turn.origin, t)
-                && turn.origin.execution_id == t.execution_id
-                && turn.origin.session_id == t.session_id
-                && turn.origin.turn_id.is_some()
-                && (t.turn_id.is_none() || turn.origin.turn_id == t.turn_id)
-                && !turn.denied
-                && matches!(turn.stage, Stage::Settled(Some(Outcome::Completed)))
-        })
+        self.turns
+            .get(&id)
+            .filter(|turn| {
+                same_assignment(&turn.origin, t)
+                    && turn.origin.execution_id == t.execution_id
+                    && turn.origin.session_id == t.session_id
+                    && turn.origin.turn_id.is_some()
+                    && (t.turn_id.is_none() || turn.origin.turn_id == t.turn_id)
+                    && !turn.denied
+                    && matches!(turn.stage, Stage::Settled(Some(Outcome::Completed)))
+            })
+            .and_then(|turn| turn.origin.turn_id.as_deref())
+    }
+
+    pub(super) fn completed_turn(&self, t: &Target) -> bool {
+        self.completed_turn_id(t).is_some()
     }
 
     pub(super) fn restore(&mut self, chat: &Chat) {

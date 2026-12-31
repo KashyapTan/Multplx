@@ -2,6 +2,8 @@
 //! The adapter validates provider-specific wire evidence. This layer enforces
 //! the shared lifecycle before any send and before publishing an observation.
 mod auth;
+mod prediction;
+pub(crate) use prediction::predict;
 pub(crate) mod environment;
 use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};
@@ -971,7 +973,9 @@ impl Driver {
         // Codex confirms a pending request and also checks the original
         // request deadline. Claude can silently skip a cold conversation.
         let limit = if provider == "codex" {
-            Duration::from_secs(4)
+            // Honor the adapter's eight-second deadline. New input still
+            // cancels the sample immediately, without delaying the answer.
+            Duration::from_secs(8)
         } else {
             Duration::from_millis(1500)
         };

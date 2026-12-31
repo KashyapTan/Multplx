@@ -200,7 +200,8 @@ impl Settings {
 pub(super) fn background(command: &Command, main: bool) -> bool {
     use SettingsAction::*;
     match command {
-        Command::ReadWork { .. }
+        Command::ReadPromptSuggestion { .. }
+        | Command::ReadWork { .. }
         | Command::ReadChanges { .. }
         | Command::ReadChatImage { .. }
         | Command::ReadSentAttachment { .. } => true,
@@ -230,6 +231,7 @@ pub(super) enum ReadClass {
     Progress,
     History,
     Device,
+    Suggestion,
     Access,
 }
 
@@ -237,6 +239,7 @@ impl ReadClass {
     fn of(command: &Command) -> Self {
         use SettingsAction::*;
         match command {
+            Command::ReadPromptSuggestion { .. } => Self::Suggestion,
             Command::ReadChanges { .. } => Self::Git,
             Command::ReadChatImage { .. } | Command::ReadSentAttachment { .. } => Self::Image,
             Command::Settings { action, .. } => match action {
@@ -278,6 +281,7 @@ impl ReadClass {
         Some(Duration::from_secs(match self {
             Self::Catalog | Self::Mcp | Self::History => 85,
             Self::Detect => 110,
+            Self::Suggestion => 25,
             Self::Device => 20, // 8s + 4s scan budgets, plus validation and aggregation
             // These can change session state. The auth owner handles
             // cancellation and deadlines. Never suggest replay on expiry.
@@ -415,6 +419,16 @@ impl Host {
                 let home = self.home.clone();
                 let id = req.id.clone();
                 Box::new(move || reader.read(&home, id))
+            }
+            Command::ReadPromptSuggestion { target, answer_id } => {
+                let prediction = self.prepare_prediction(&target, &answer_id)?;
+                let id = req.id.clone();
+                Box::new(move || {
+                    Ok(Reply::Settings {
+                        id,
+                        value: serde_json::json!({"text":prediction.and_then(|p| p.run())}),
+                    })
+                })
             }
             Command::ReadWork { target } => {
                 let projects = self.store.state().projects.clone();

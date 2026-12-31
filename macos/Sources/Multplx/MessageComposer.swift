@@ -132,7 +132,7 @@ struct MessageComposer: View {
     var recipient: NativeAgent? = nil
     var sideChat: NativeAgent?
     var compact = false
-    var localSuggestion: NativePromptSuggestion?
+    var providerPrediction: NativePromptSuggestion?
     @State private var dismissedPrompt: ComposerPromptSuggestion.Execution?
     var canSuggest: () -> Bool = { false }
     var settingsWritable = true
@@ -437,7 +437,7 @@ struct MessageComposer: View {
               !content.hasContent, !content.unconfirmed, !content.busy, !content.changingSettings,
               content.error == nil, let recipient, canSuggest(),
               let host, host.hasLiveSnapshot, let snapshot = host.snapshot,
-              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot, local: localSuggestion),
+              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot, prediction: providerPrediction),
               dismissedPrompt != ComposerPromptSuggestion.Execution(hint.target), canSend(hint.text, []) else { return nil }
         return hint
     }
@@ -1422,8 +1422,9 @@ private struct ComposerTextInput: NSViewRepresentable {
         if let height { return CGSize(width: width, height: height) }
         // Measure using the proposed width so wrapped lines grow the same way as explicit newlines.
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.astra(ofSize: textSize)]
-        let measured = (text + "\u{200B}").boundingRect(
-            with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+        let hint = text.isEmpty ? suggestion?.text : nil
+        let measured = ((hint ?? text) + "\u{200B}").boundingRect(
+            with: CGSize(width: max(1, width - (hint == nil ? 0 : 80)), height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes
         ).height
         let fullHeight = ceil(measured) + ComposerMetrics.verticalTextInset * 2

@@ -217,7 +217,7 @@ impl Host {
         Ok(())
     }
 
-    fn saved_workspace(
+    pub(in crate::host) fn saved_workspace(
         &self,
         state: &State,
         t: &Target,

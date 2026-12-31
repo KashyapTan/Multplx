@@ -171,8 +171,8 @@ fn suggestions_drop_unrelated_frames_and_untrusted_commands_without_affecting_tu
         ("suggestion", json!("bidi\u{202e}test")),
         ("suggestion", json!("token=fixture")),
         ("suggestion", json!("x".repeat(1025))),
-        ("suggestion", json!("文".repeat(97))),
-        ("suggestion", json!("word ".repeat(13))),
+        ("suggestion", json!("文".repeat(342))),
+        ("suggestion", json!("No suggestion.")),
     ] {
         let mut v = hint();
         v[key] = value;

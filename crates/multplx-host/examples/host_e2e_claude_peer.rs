@@ -79,9 +79,15 @@ fn main() {
     let mode = arg("--permission-mode").unwrap();
     assert!(matches!(mode, "default" | "bypassPermissions"));
     let full_access = mode == "bypassPermissions";
+    let prediction = trace.controls.join("predict-only").exists();
+    if prediction {
+        assert!(args.iter().any(|a| a == "--no-session-persistence"));
+        assert!(!full_access && arg("--tools") == Some("") && arg("--resume").is_none());
+    }
     assert_eq!(
         arg("--setting-sources"),
-        (!full_access && !args.iter().any(|a| a == "--no-session-persistence")).then_some("user")
+        (prediction || !full_access && !args.iter().any(|a| a == "--no-session-persistence"))
+            .then_some("user")
     );
     for key in [
         "disableAllHooks",
@@ -172,7 +178,7 @@ fn main() {
             frame(
                 &trace,
                 json!({"type":"system","subtype":"init","model":MODEL,"cwd":env::current_dir().unwrap(),
-                "user_message_uuids":[trace.turn],"permissionMode":mode,"tools":tools.split(',').collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
+                "user_message_uuids":[trace.turn],"permissionMode":mode,"tools":tools.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>(),"mcp_servers":servers,"claude_code_version":"2.1.332",
                 "capabilities":["interrupt_receipt_v1","msg_lifecycle_v1","interrupt_cancel_queued_v1"]}),
             );
             if compact {
@@ -226,7 +232,16 @@ fn main() {
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
                 )
             })
-            .unwrap_or_else(|| format!("Received: {text}"));
+            .unwrap_or_else(|| {
+                if text.contains("Predict the next message")
+                    && text.contains("completed_answer")
+                    && text.contains("invoice testing")
+                {
+                    "How should we test the invoice totals?".to_string()
+                } else {
+                    format!("Received: {text}")
+                }
+            });
             if text == "/example check" {
                 use_tool(
                     &trace,

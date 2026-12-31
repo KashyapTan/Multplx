@@ -46,7 +46,7 @@ struct ComposerPromptSuggestionTests {
     }
 
     @Test func individualAndDelegatedRepliesHaveIndependentSuggestions() async throws {
-        let store = ThreadSuggestions { "Follow up on \($0)?" }
+        let store = ThreadSuggestions()
         let now = Date(timeIntervalSince1970: 200000)
         var keys: [ThreadSuggestions.Key] = []
         for role in ["worker", "researcher"] {
@@ -56,7 +56,7 @@ struct ComposerPromptSuggestionTests {
             agent.messages = [.init(id: "reply", role: "assistant", text: role, status: "completed", timestampMs: 200000000)]
             let key = try #require(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now))
             keys.append(key)
-            await store.load(key, answer: role)
+            await store.load(key) { "Follow up on \(role)?" }
         }
         #expect(keys[0].target.conversationID != keys[1].target.conversationID)
         #expect(store.values[keys[0]]?.text == "Follow up on worker?")
@@ -72,11 +72,9 @@ struct ComposerPromptSuggestionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let peer = ChatPeer(snapshot)
         let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
-        var predictions = 0
-        let controller = ChatController(threadSuggestions: ThreadSuggestions { _ in
-            predictions += 1
-            return "What should we review?"
-        })
+        let controller = ChatController()
+        let old = try #require(ThreadSuggestions.Key(agent, snapshot: snapshot))
+        await peer.predict("Which cases should we add before shipping the new invoice calculation? Please include the partial payment case.")
         controller.bind(host: host)
         await host.refresh()
         let view = HostedView(VStack {
@@ -84,20 +82,33 @@ struct ComposerPromptSuggestionTests {
             NativeChatConversation(controller: controller, agent: agent, writable: true, inChatModal: true)
         }.environment(host), width: 740, height: 620)
         defer { view.close() }
-        try await view.wait(for: "shared local follow-up") {
+        try await view.wait(for: "shared provider follow-up") {
             let fields = view.views(NSTextView.self).filter(\.isEditable)
             guard fields.count == 2, let hint = controller.threadSuggestions.values.values.first else { return false }
             return fields.allSatisfy { $0.accessibilityHelp()?.contains(hint.text) == true }
         }
-        #expect(predictions == 1)
+        #expect(await peer.predictionReads == ["reply"])
         #expect(controller.threadSuggestions.values.count == 1)
-        let old = try #require(ThreadSuggestions.Key(agent, snapshot: snapshot))
         agent.messages.append(.init(id: "next", role: "assistant", text: "Tests passed", status: "completed", timestampMs: 2))
         let next = try #require(ThreadSuggestions.Key(agent, snapshot: projection(agent)))
         #expect(next != old)
         agent.promptSuggestion = suggestion
         #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent)) == nil)
         #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func silenceIsCachedAndLongDraftsUseSentenceBoundaries() async throws {
+        var agent = recipient("orchestrator")
+        agent.promptSuggestion = nil
+        agent.messages = [.init(id: "done", role: "assistant", text: "Done", status: "completed", timestampMs: 1)]
+        let key = try #require(ThreadSuggestions.Key(agent, snapshot: projection(agent)))
+        let store = ThreadSuggestions()
+        await store.load(key) { nil }
+        await store.load(key) { Issue.record("Must not resample a silent result"); return nil }
+        #expect(store.values.isEmpty)
+        let prompt = "Compare all the cases we just discussed against the release branch. Include missing tax fields. Which cases still fail?"
+        #expect(ComposerPromptSuggestion.isDisplayable(prompt))
+        #expect(!ComposerPromptSuggestion.isDisplayable(prompt + " Add a test."))
     }
 
     @Test func optionalWireValueRequiresOptInAndTheExactConversation() throws {
@@ -225,7 +236,7 @@ struct ComposerPromptSuggestionTests {
     func visibleTabKeyInsertsLongSuggestionInItsOwnConversation(_ surface: String, _ dark: Bool) async throws {
         let home = surface == "home"
         var agent = recipient(home ? "orchestrator" : surface)
-        let text = "Check the documentation covering configuration and implementation requirements before release"
+        let text = "Check the documentation covering configuration and implementation requirements before release. Compare it with the existing tests. Which edge cases still need coverage?"
         agent.promptSuggestion = .init(id: "offer", text: text)
         var snapshot = projection(agent)
         if !home && surface != "orchestrator" {

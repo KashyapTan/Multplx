@@ -395,7 +395,10 @@ fn discarded_text_is_still_metered_but_missing_counters_are_never_invented() {
         json!(""),
         json!("/command"),
         json!("a\nb"),
-        json!("long ".repeat(20)),
+        json!("long ".repeat(220)),
+        json!("No suggestion."),
+        json!("…"),
+        json!("Delegated task finished"),
     ] {
         let mut a = sampling();
         let mut frame = reply();
@@ -619,4 +622,19 @@ fn revoked_unsent_sample_never_grants_an_accounting_or_cancellation_id() {
     assert!(a.sample_reply(2, &reply()).is_none());
     assert!(!a.awaiting_suggestion());
     assert!(a.sample().is_none());
+}
+
+#[test]
+fn extended_follow_up_keeps_the_complete_provider_text_and_title_limits() {
+    let message = "Can you verify the tax calculation on the incomplete invoice? Run the same checks on the other two cases. Then show me the differences.";
+    let mut a = sampling();
+    let mut frame = reply();
+    frame["result"]["text"] = json!(message);
+    assert!(a.handle(Input::Frame(frame)).unwrap().iter().any(
+        |o| matches!(o, Output::Event(Event::PromptSuggestion { text, .. }) if text == message)
+    ));
+    assert!(title_text(message).is_none());
+    for instruction in [PROMPT, BOTH] {
+        assert!(instruction.contains("at most three sentences"));
+    }
 }

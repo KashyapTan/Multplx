@@ -21,6 +21,9 @@ actor ChatPeer: NativeHostTransport {
 
     var snapshot: NativeHostSnapshot
     var writes: [Write] = []
+    var predictionReads: [String] = []
+    private var prediction: String?
+    func predict(_ text: String) { prediction = text }
     private var next: NativeHostSnapshot?
     private var drop = false
     private var nextStatus = "saved"
@@ -50,6 +53,14 @@ actor ChatPeer: NativeHostTransport {
         struct Header: Decodable { let op: String }
         let decoder = JSONDecoder()
         switch try decoder.decode(Header.self, from: request).op {
+        case "read_prompt_suggestion":
+            struct Query: Decodable { let answer_id: String; let target: NativeTarget }
+            let query = try decoder.decode(Query.self, from: request)
+            guard snapshot.agents.contains(where: { $0.target == query.target }) else { throw NativeHostError.stale }
+            predictionReads.append(query.answer_id)
+            return try JSONSerialization.data(withJSONObject: [
+                "v": 1, "type": "settings", "id": id, "value": ["text": prediction as Any]
+            ])
         case "hello", "snapshot":
             if disconnectOnce {
                 disconnectOnce = false

@@ -56,6 +56,8 @@ pub struct Config {
     pub native_command_message: Option<String>,
     /// Explicit workspace opt-in on an interactive user turn only.
     pub prompt_suggestions: bool,
+    /// Isolated, read-only generation for an opened conversation.
+    pub prediction_only: bool,
     /// One optional Codex sample, shared with a suggestion when enabled.
     pub thread_title: bool,
     pub options: std::collections::BTreeMap<String, String>,
@@ -561,8 +563,15 @@ pub(crate) fn suggestion_text(text: &str) -> Option<&str> {
     }
     let text = text.trim();
     if text.is_empty()
-        || text.chars().count() > 96
-        || text.split_whitespace().count() > 12
+        || !text.chars().any(char::is_alphanumeric)
+        || text.starts_with("Delegated task")
+        || text.starts_with("Update on pull request #")
+        || matches!(
+            text.trim_end_matches(['.', '!', '…'])
+                .to_ascii_lowercase()
+                .as_str(),
+            "no suggestion" | "no suggestions" | "nothing to suggest" | "null"
+        )
         || text.starts_with(['/', '!'])
         || crate::settings::sensitive(text)
         || crate::library::skills::sensitive(text)
@@ -571,6 +580,13 @@ pub(crate) fn suggestion_text(text: &str) -> Option<&str> {
     }
     Some(text)
 }
+
+pub(crate) fn title_text(text: &str) -> Option<&str> {
+    let text = suggestion_text(text)?;
+    (text.chars().count() <= 96 && text.split_whitespace().count() <= 12).then_some(text)
+}
+
+pub(crate) const PREDICT: &str = "Predict the next message the human user would type in their own voice and language. Use the latest completed answer and outstanding decisions. Be specific and concise, at most three sentences on one line. Do not imitate automated updates, restate the answer or invent tasks. Never guess a missing fact, preference or approval. If a decision needs more information, ask a concrete question instead. When no follow-up is clear, return nothing. Output only the message. No tools.";
 
 pub(crate) fn prompt_suggestion(turn: &str, text: &str) -> Option<Output> {
     if turn.is_empty() {

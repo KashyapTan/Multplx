@@ -802,6 +802,11 @@ impl Host {
             }
             error.to_string()
         })?;
+        if prompt_suggestions {
+            self.suggestions
+                .attempted
+                .insert(target.conversation_id.clone(), target.execution_id.clone());
+        }
         self.runs.insert(
             id,
             Run {

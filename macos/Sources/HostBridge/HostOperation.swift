@@ -57,6 +57,7 @@ public struct HostOperation: Sendable {
         name = (op == "settings" || op == "update") && !action.isEmpty ? op + "." + action : op
         switch name {
         case "health": deadline = 5
+        case "read_prompt_suggestion": deadline = 30
         case "update_provider_cli": deadline = 720
         case "adopt_provider": deadline = envelope?.install_with_homebrew == true ? 720 : 120
         case "connect", "settings.library_auth", "settings.library_environment": deadline = 180
@@ -72,7 +73,7 @@ public struct HostOperation: Sendable {
         default: deadline = ordinary
         }
         switch name {
-        case "health", "hello", "snapshot", "preview_worker_thread", "read_events", "read_evidence", "read_work", "read_changes",
+        case "health", "hello", "snapshot", "preview_worker_thread", "read_events", "read_evidence", "read_work", "read_prompt_suggestion", "read_changes",
              "read_session_pull_requests", "read_chat_image", "read_sent_attachment",
              "read_performance", "read_dependencies", "read_decisions", "read_workspace_sessions", "search_workspace", "search_chat_references", "inspect_batch", "update.status",
              "settings.mcp", "settings.mcp_page", "settings.native_progress", "settings.review_mcp",
