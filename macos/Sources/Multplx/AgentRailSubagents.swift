@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatChild: Identifiable {
     let id: String
     let title: String
+    let provider: ChatHarness?
     let model: String
     let status: AgentThreadStatus
     let avatar: Int
@@ -14,7 +15,7 @@ struct ChatChild: Identifiable {
         scope.children.compactMap { node in
             guard let child = node.hostAgent, child.role != "side_chat", !child.isIndividual else { return nil }
             return Self(id: node.id, title: scope.recipient(node),
-                        model: child.actualModel ?? child.requestedModel ?? child.provider,
+                        provider: ChatHarness(rawValue: child.provider), model: AgentThreads.Row.modelDescription(for: child),
                         status: AgentThreadStatus(node: node, state: state), avatar: scope.model.orbitIndex(for: node.id)) {
                 select(child.target)
             }
@@ -64,11 +65,9 @@ struct AgentRailSubagents: View {
     private func row(_ child: ChatChild) -> some View {
         Button(action: child.open) {
             HStack(spacing: 10) {
-                OrbitAvatar(index: child.avatar, size: 27)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: child.title).font(.astra(size: 12.5, weight: .medium))
-                    Text(verbatim: child.model).font(.astra(size: 11.5)).foregroundStyle(AstraStyle.muted)
-                }.lineLimit(1).truncationMode(.middle)
+                AgentThreadAvatar(index: child.avatar, provider: child.provider, detail: child.model)
+                Text(verbatim: child.title).font(.astra(size: 12.5, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 AgentThreadMark(status: child.status).frame(width: 16, height: 16)
                 AstraIcon("chevron-right", size: 12).foregroundStyle(AstraStyle.muted)

@@ -95,6 +95,7 @@ struct AgentThreadRailTests {
         try subagents.press()
         try await view.wait(for: "direct subagent in right sidebar") { control(childID) != nil }
         #expect(control("chat-subagent-" + PortfolioTask.key(for: AgentFixture.target("leaf"))) == nil)
+        #expect(control(childID)?.value.contains("Codex") == true)
         try #require(control(childID)).press()
         try await view.wait(for: "direct subagent destination") { selection == AgentFixture.target("scope") }
         try #require(control("chat-subagents")).press()

@@ -20,6 +20,26 @@ extension AgentThreadStatus {
     }
 }
 
+struct AgentThreadAvatar: View {
+    let index: Int
+    let provider: ChatHarness?
+    let detail: String
+
+    var body: some View {
+        OrbitAvatar(index: index, size: 33)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottomTrailing) {
+                if let provider {
+                    ProviderMark(provider: provider, size: 12)
+                        .frame(width: 16, height: 16)
+                        .background(AstraStyle.rail, in: Circle())
+                        .offset(x: 4, y: 4)
+                        .help(detail)
+                }
+            }
+    }
+}
+
 struct AgentThreadMark: View {
     let status: AgentThreadStatus
 
@@ -348,17 +368,8 @@ struct AgentThreadsSidebar: View {
                       hasDraft ? "Draft" : nil].compactMap { $0 }.joined(separator: " · ")
         return Button { select(row.agent.target) } label: {
             HStack(spacing: 8) {
-                OrbitAvatar(index: scope.model.orbitIndex(for: row.id), size: 33)
-                    .contentShape(Rectangle())
-                    .overlay(alignment: .bottomTrailing) {
-                        if let provider = row.provider {
-                            ProviderMark(provider: provider, size: 12)
-                                .frame(width: 16, height: 16)
-                                .background(AstraStyle.rail, in: Circle())
-                                .offset(x: 4, y: 4)
-                                .help(row.modelDescription)
-                        }
-                    }
+                AgentThreadAvatar(index: scope.model.orbitIndex(for: row.id), provider: row.provider,
+                                  detail: row.modelDescription)
                     .modifier(ChatReferenceDrag(agent: row.agent))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: row.node.title).font(.astra(size: 12.5, weight: active ? .semibold : .medium))

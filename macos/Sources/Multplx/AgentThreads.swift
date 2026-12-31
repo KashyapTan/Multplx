@@ -43,8 +43,10 @@ struct AgentThreads {
 
         var provider: ChatHarness? { ChatHarness(rawValue: agent.provider) }
 
-        var modelDescription: String {
-            let name = provider?.displayName ?? (agent.provider.isEmpty || agent.provider == "pending"
+        var modelDescription: String { Self.modelDescription(for: agent) }
+
+        static func modelDescription(for agent: NativeAgent) -> String {
+            let name = ChatHarness(rawValue: agent.provider)?.displayName ?? (agent.provider.isEmpty || agent.provider == "pending"
                 ? "Provider pending" : agent.provider)
             let model: String
             if let actual = agent.actualModel, !actual.isEmpty { model = actual }

@@ -60,7 +60,7 @@ import Testing
 @Test @MainActor func chatChildListOpensOnlyTheSelectedConversation() async throws {
     var opened = [String]()
     let children = ["one", "two"].map { id in
-        ChatChild(id: id, title: id, model: "model", status: .done, avatar: 1) { opened.append(id) }
+        ChatChild(id: id, title: id, provider: .codex, model: "model", status: .done, avatar: 1) { opened.append(id) }
     }
     let view = HostedView(AgentRailSubagents(children: children, expanded: .constant(true), stale: false)
         .environment(\.accessibilityEnabled, true), width: 370, height: 220)
@@ -75,7 +75,7 @@ import Testing
         .init(id: "summary", kind: .reasoning, title: "Reasoning summary", detail: "Checking totals", status: .completed),
         .init(id: "test", kind: .tool, title: "Run command", output: "Exit code 0", status: .completed)
     ], status: .completed)
-    let child = ChatChild(id: "one", title: "Reviewer", model: "model", status: .done, avatar: 1, open: {})
+    let child = ChatChild(id: "one", title: "Reviewer", provider: .claude, model: "model", status: .done, avatar: 1, open: {})
     let view = HostedView(VStack {
         AgentRailSubagents(children: [child], expanded: .constant(false), stale: false)
         ChatWorkView(turn: turn)
