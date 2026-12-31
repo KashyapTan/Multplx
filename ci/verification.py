@@ -10,7 +10,8 @@ import time
 
 REPO = "KashyapTan/Multplx"
 NAMESPACE = "multplx-mac-v1"
-STAGES = ("swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
+STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink", "mac-pi",
+          "swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
           "mac-app", "swift-tests", "ui-workspace-1", "ui-chat", "ui-workspace-2", "swift-coverage")
 
 

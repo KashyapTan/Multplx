@@ -202,7 +202,16 @@ tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-cha
     add("aggregate", f'{MX} --aggregate-json "$RUNNER_TEMP/aggregate.json" ' + " ".join(timings), LANES)
     add("publication-fixture", "packaging/homebrew/test-publication.sh")
     add("homebrew-pr", "", skip="CI only: disposable Apple silicon Homebrew install and upgrade")
-    add("mac-pi", "", skip="CI only: pinned Node and two isolated Pi installations with Chrome")
+    if getattr(args, "native_only", False):
+        add("mac-relink", """cargo clean --release --locked -p multplx-cli
+test ! -e target/release/mx
+cargo build --release --workspace --locked --bin mx
+name="multplx-${RUNNER_OS}-${RUNNER_ARCH}"
+tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/bin/mx" | cmp target/release/mx -""",
+            ("platform-package", "contracts"))
+        add("mac-pi", "bash ci/mac-pi", ("mac-relink",))
+    else:
+        add("mac-pi", "", skip="Use ci/mac-evidence or manual CI for isolated Pi installations with Chrome")
     add("other-platform", "", skip="CI only: " + ("Linux" if mac else "macOS") + " Rust, archive and private host matrix")
     reason = "" if args.disposable_mac else "requires --disposable-mac on a dedicated Mac with Xcode and GUI"
     add("mac-distribution", """git clone --no-hardlinks --no-checkout . "$RUNNER_TEMP/Multplx"
@@ -364,6 +373,8 @@ def main():
     if args.native_only:
         sys.dont_write_bytecode = True
         from verification import STAGES
+        if any(plan[name]["skip"] or not plan[name]["command"] for name in STAGES):
+            raise ValueError("Native verification requires all stages, including --scratch-install")
         wanted = set().union(*(select(plan, name) for name in STAGES))
         plan = {name: task for name, task in plan.items() if name in wanted}
     if args.plan:
