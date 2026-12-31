@@ -214,5 +214,8 @@ struct ChatMarkdown: View, Equatable {
                 if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
             }
         }
+        // Measure all wrapped cells at the same column widths used for drawing.
+        // ViewThatFits can scroll the resulting grid if it exceeds the transcript.
+        .fixedSize(horizontal: true, vertical: true)
     }
 }

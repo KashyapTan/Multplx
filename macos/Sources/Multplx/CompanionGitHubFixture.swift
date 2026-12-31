@@ -48,11 +48,6 @@ actor GitHubFixture {
             let payload: String
             switch arguments[6].prefix(while: { $0 != "?" }) {
             case "user": payload = #"{"login":"\#(login)","id":\#(enterprise ? 9 : switched ? 3 : 1)}"#
-            case "user/orgs": payload = #"[{"id":10,"login":"tools"}]"#
-            case "user/repos":
-                payload = """
-                [{"full_name":"tools/common"},{"full_name":"\(login)/desktop"},{"full_name":"\(login)/library"}]
-                """
             case let path where path.hasSuffix("/pulls"): payload = "[]"
             case let path where path.hasPrefix("repos/tools/common/"):
                 payload = try Self.pull(String(path))

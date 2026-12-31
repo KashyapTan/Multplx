@@ -4,6 +4,27 @@ import WebKit
 @testable import Multplx
 
 @MainActor @Suite(.serialized) struct InlineVisualizationTests {
+    @Test func capsZoomAndPreservesReadableOverflow() {
+        let fit = ArtifactHTML.Fit(width: 500, cap: 300)
+        #expect(fit.zoom(for: CGSize(width: 450, height: 250)) == 1)
+        #expect(fit.zoom(for: CGSize(width: 500, height: 330)) == 300.0 / 330)
+        #expect(fit.zoom(for: CGSize(width: 1800, height: 2200)) == 0.8)
+    }
+
+    @Test func oversizedHTMLFitsWithinTheViewportWithoutEnablingPageScripts() async throws {
+        let colors = ChatPalette(text: 0xEFEFEF, background: 0x223344, scheme: .dark)
+        let view = HostedView(InlineVisualization(language: "html",
+            source: "<html><body style='background:white'><div style='width:850px;height:900px'>Wide</div></body></html>")
+            .environment(\.chatPalette, colors), width: 500, height: 700)
+        defer { view.close() }
+        try await view.wait(for: "bounded zoom") { view.views(WKWebView.self).first?.pageZoom == 0.8 }
+        let web = try #require(view.views(WKWebView.self).first)
+        #expect(web.bounds.height <= 390 && web.bounds.width <= 500)
+        #expect(!web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let markup = try #require((web.navigationDelegate as? ArtifactHTML.Coordinator)?.source)
+        #expect(markup.contains("--chat-background:#223344"))
+    }
+
     @Test func staticContentUsesOfflineReaderAndKeepsSourceThroughExpansion() async throws {
         let source = """
         <h2>Quarterly revenue</h2>
@@ -13,7 +34,7 @@ import WebKit
         defer { board.releaseGlobally() }
         let previews = FilePreviewNavigation()
         let view = HostedView(InlineVisualization(language: "html", source: source, pasteboard: board)
-            .environment(previews).frame(maxHeight: .infinity, alignment: .top), width: 460, height: 340)
+            .environment(previews).environment(\.accessibilityEnabled, true).frame(maxHeight: .infinity, alignment: .top), width: 460, height: 340)
         defer { view.close() }
         try await view.wait(for: "static preview") {
             guard let web = view.views(WKWebView.self).first else { return false }
@@ -51,26 +72,25 @@ import WebKit
         try await view.wait(for: "source on preview failure") { view.displayedText(source) != nil }
     }
 
-    @Test func onlyVisibleVisualsMountAndScrollingBelongsToChat() async throws {
+    @Test func onlyVisibleVisualsMountAndOverflowIsInteractive() async throws {
         let view = HostedView(ScrollView {
             // Eager rows exercise the measured transcript tail.
             VStack(spacing: 0) {
                 ForEach(0..<6) { index in
-                    InlineVisualization(language: "html", source: "<p>Visual \(index)</p>")
+                    InlineVisualization(language: "html", source: "<p>Visual \(index)</p><div style=\"height:800px;width:900px\"></div>")
                 }
             }
-        }, width: 460, height: 220)
+        }, width: 460, height: 160)
         defer { view.close() }
         func loaded(_ index: Int) -> Bool {
             let rendered = view.views(WKWebView.self)
             guard rendered.count == 1,
                   let delegate = rendered[0].navigationDelegate as? ArtifactHTML.Coordinator else { return false }
-            return delegate.source == "<p>Visual \(index)</p>"
+            return delegate.source?.hasPrefix("<p>Visual \(index)</p>") == true
         }
         try await view.wait(for: "first visual only") { loaded(0) }
         let first = try #require(view.views(WKWebView.self).first)
-        let target = try #require(view.host.hitTest(CGPoint(x: 180, y: 110)))
-        #expect(!target.isDescendant(of: first))
+        #expect(first.bounds.width <= 460 && first.bounds.height <= 220)
         let scroll = try #require(view.views(NSScrollView.self).first)
         let document = try #require(scroll.documentView)
         _ = document.scrollToVisible(CGRect(x: 0, y: document.bounds.maxY - 2, width: 2, height: 2))
@@ -85,7 +105,7 @@ import WebKit
         """
         let previews = FilePreviewNavigation()
         let view = HostedView(InlineVisualization(language: "svg", source: source)
-            .environment(previews).frame(maxHeight: .infinity, alignment: .top), width: 280, height: 350)
+            .environment(previews).environment(\.accessibilityEnabled, true).frame(maxHeight: .infinity, alignment: .top), width: 280, height: 350)
         defer { view.close() }
         try await view.wait(for: "fitted diagram") {
             guard let web = view.views(WKWebView.self).first else { return false }
@@ -94,6 +114,8 @@ import WebKit
         let web = try #require(view.views(WKWebView.self).first)
         #expect(web.bounds.height <= 145)
         #expect(web.bounds.width <= 280)
+        let markup = try #require((web.navigationDelegate as? ArtifactHTML.Coordinator)?.source)
+        #expect(markup.contains("background:var(--chat-background)") && markup.contains("overflow:auto"))
         let text = try await web.find("Preparing review")
         #expect(text.matchFound)
         try view.click(CGPoint(x: 260, y: 18))
@@ -111,7 +133,7 @@ import WebKit
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let view = HostedView(InlineVisualization(language: "mermaid", source: source, pasteboard: board)
-            .environment(previews).frame(maxHeight: .infinity, alignment: .top), width: 540, height: 340)
+            .environment(previews).environment(\.accessibilityEnabled, true).frame(maxHeight: .infinity, alignment: .top), width: 540, height: 340)
         defer { view.close() }
         try await view.wait(for: "rendered diagram") {
             guard let web = view.views(WKWebView.self).first else { return false }
@@ -144,7 +166,7 @@ import WebKit
                 VStack(spacing: 12) {
                     ChatMessageRows(messages: [visual] + updates, lazyHistorySpacing: 12) { _ in EmptyView() }
                 }
-            }.chatMessageSurface()
+            }.chatMessageSurface().environment(\.accessibilityEnabled, true)
         }
         let view = HostedView(transcript(replies: 0), width: 540, height: 740)
         defer { view.close() }

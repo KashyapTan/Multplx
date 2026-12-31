@@ -51,7 +51,7 @@ struct RuntimeSetup: View {
         let usage = UsageCache.Scope(displaying: workspace.host, home: workspace.demo ? nil : workspace.home)
         let history = workspace.application.state?.history ?? []
         let available = SettingsAvailability(
-            githubConnected: workspace.github.connection != nil,
+            githubConnected: workspace.github.connection?.account.registration.usesCLI == false,
             instructionsEditable: instructions.editing && !instructions.profileChanged ||
                 instructions.canOpen && instructions.issue == nil,
             importedUsage: usage.flatMap { workspace.usageCache.imported(for: $0) } != nil,

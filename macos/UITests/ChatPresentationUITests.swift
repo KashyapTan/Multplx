@@ -193,6 +193,9 @@ final class ChatUITests: WorkspaceUITestCase {
             selectWorker(name, in: app)
             let window = agentWindow(app)
             let reply = window.groups["chat-message-assistant"]
+            let preview = element("inline-visualization", app)
+            try requireSetup(preview.existsOrWait(timeout: 8), "Missing visualization")
+            preview.hover()
             let toggle = reply.buttons["inline-visualization-toggle"]
             try requireSetup(toggle.existsOrWait(timeout: 8), "Missing inline preview in " + name + " reply")
             // A paragraph with an app-owned link exposes its visible words as a

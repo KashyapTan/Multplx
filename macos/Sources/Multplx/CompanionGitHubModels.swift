@@ -2,7 +2,7 @@ import Foundation
 
 enum GitHubError: Error, Equatable, LocalizedError {
     case configuration, device, expired, denied, signIn, keychain, server, missing, sso
-    case cliMissing, cliLogin, cliFailed, cliStatus, cliSwitch, selection
+    case cliMissing, cliLogin, cliFailed, cliStatus, cliSwitch
     case privileges, installation, invalid, offline, moved, rate(Date)
 
     var errorDescription: String? {
@@ -12,7 +12,6 @@ enum GitHubError: Error, Equatable, LocalizedError {
         case .cliSwitch: "Couldn’t switch accounts. Check the active account in GitHub CLI and refresh."
         case .cliLogin: "GitHub CLI needs a sign-in for this host. Check your active account or continue in the browser."
         case .cliFailed: "GitHub CLI couldn’t complete sign-in. Check your network and organization policy, then retry."
-        case .selection: "Select this repository in GitHub settings to read pull requests."
         case .configuration: "Enter the registered client ID and an exact HTTPS GitHub origin."
         case .device: "Ask your administrator to enable device authorization for the read-only GitHub App."
         case .expired: "The device code expired. Start sign-in again."

@@ -48,7 +48,7 @@ extension GitPullRequestRow {
         if allowed {
             issue = reader.sessionIssue(pull)?.localizedDescription
         } else if reader.connection?.account.registration.site == pull.site {
-            issue = "Select \(pull.repo) in GitHub settings to read this pull request."
+            issue = "Check GitHub App installation access to \(pull.repo)."
         } else {
             issue = "Connect \(pull.site.host) in GitHub settings to read this pull request."
         }

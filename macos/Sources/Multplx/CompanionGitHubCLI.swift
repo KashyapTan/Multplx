@@ -79,7 +79,7 @@ struct GitHubCLI: GitHubTransport {
 
     private static func supports(_ endpoint: String) -> Bool {
         let path = endpoint.prefix { $0 != "?" }
-        if ["user", "user/orgs", "user/repos"].contains(String(path)) { return true }
+        if path == "user" { return true }
         let fields = path.split(separator: "/", omittingEmptySubsequences: false)
         guard fields.first == "repos", fields.count >= 4,
               GitHubRepository.valid(owner: fields[1], name: fields[2]) else { return false }

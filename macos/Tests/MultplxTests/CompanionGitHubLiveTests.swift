@@ -479,7 +479,7 @@ extension CompanionGitHubLiveTests {
 }
 
 extension CompanionGitHubLiveTests {
-    @Test func cliRequiresExplicitRepositoryAndOnlyRunsScopedViewerGETs() async throws {
+    @Test func cliReadsUnlistedPullWithOnlyScopedViewerGETs() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -515,15 +515,12 @@ extension CompanionGitHubLiveTests {
         await reader.operation?.value
         reader.confirm(discoverAccess: true)
         await reader.operation?.value
-        let repository = try #require(reader.access?.repositories.first)
         let pull = try #require(GitHubPull("https://github.com/Tools/Common/pull/1"))
-        let denied = reader.liveKey(sessionID: "one", pulls: [pull], active: true)
-        await reader.observe(pulls: [pull], active: true, focused: true)
-        #expect(!reader.canRead(pull))
+        let other = try #require(GitHubPull("https://forge.example.test/Tools/Common/pull/1"))
+        #expect(reader.canRead(pull) && !reader.canRead(other))
         let log = directory.appending(path: "log")
-        #expect(try !String(contentsOf: log, encoding: .utf8).contains("repos/tools"))
-        reader.allow(repository, enabled: true)
-        #expect(reader.liveKey(sessionID: "one", pulls: [pull], active: true) != denied)
+        let commands = try String(contentsOf: log, encoding: .utf8)
+        #expect(!commands.contains("user/repos") && !commands.contains("user/orgs"))
         let inspector = Task { await reader.observe(pulls: [pull], active: true, focused: true) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while !reader.busy, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
@@ -531,7 +528,9 @@ extension CompanionGitHubLiveTests {
         let details = try #require(reader.sessionDetails(pull))
         #expect(details.summary.state == .merged && details.snapshot.warnings.isEmpty)
         #expect(details.files.first?.path == "App.swift" && details.comments.first?.body == "CLI conversation")
-        reader.allow(repository, enabled: false)
+        reader.disconnect()
+        await reader.operation?.value
+        #expect(!reader.canRead(pull))
         #expect(reader.sessionDetails(pull) == nil && reader.sessionSummary(pull) == nil && reader.snapshot(pull) == nil)
         inspector.cancel()
         await inspector.value
