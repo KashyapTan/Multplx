@@ -10,6 +10,8 @@ SMOKE = "testPackagedRuntimeOpensChatAndWorkspace"
 # Cross-feature journeys. Swift unit and integration suites run as a whole for
 # production changes, including callers outside the directories named here.
 JOURNEYS = (
+    ("^WorkspaceToolbar$", ("testChatKeepsItsNavigation", "testLightSystemKeepsLightHeader")),
+    ("^Status(Menu|Panel|PopupWindow)$", ("testMenuBarActivityAndReopen", "testMenuBarActivityStays")),
     ("github|pullrequest", ("testSessionPullRequests", "testGitHubCLIAccounts")),
     ("artifact|visualization|markdown|chatreader", ("testInlineDiagrams", "testChatAppearanceChanges")),
     ("composer|chat|message|transcript", ("testConsecutiveReplies",)),

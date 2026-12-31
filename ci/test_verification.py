@@ -85,6 +85,15 @@ class Evidence(unittest.TestCase):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
                 self.assertEqual(set(ui), {native.SMOKE, existing, expected})
 
+    def test_header_controls_select_both_regressions_without_test_edits(self):
+        header = {"testChatKeepsItsNavigationFixture", "testLightSystemKeepsLightHeaderFixture"}
+        menu = {"testMenuBarActivityAndReopenFixture", "testMenuBarActivityStaysFixture"}
+        available = {native.SMOKE} | header | menu
+        for source, expected in (("WorkspaceToolbar", header), ("StatusPopupWindow", menu)):
+            with self.subTest(source=source):
+                _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
+                self.assertEqual(set(ui), {native.SMOKE} | expected)
+
     def test_changed_xctest_and_exact_result(self):
         text = "    func testA() {\n        check()\n    }\n    func testB() {\n    }"
         self.assertEqual(native.changed_methods(text, [(2, 3)]), {"testA"})
