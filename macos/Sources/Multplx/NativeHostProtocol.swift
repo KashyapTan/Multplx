@@ -159,6 +159,16 @@ struct NativePromptSuggestion: Codable, Equatable, Sendable, Identifiable {
     let id, text: String
 }
 
+struct NativeWorkDetail: Codable, Equatable, Sendable {
+    var name, input, output: String?
+    var started, ended: UInt64?
+
+    static func date(_ value: UInt64?) -> Date? {
+        guard let value, value > 0, value < 253_402_300_800_000 else { return nil }
+        return Date(timeIntervalSince1970: Double(value) / 1_000)
+    }
+}
+
 struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var id: String { target.conversationID }
     let target: NativeTarget
@@ -168,6 +178,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     mutating func prepareForOfflineCache() {
         promptSuggestion = nil
+        workLog = nil
         canResumeChat = false
         sentFilePreviews = nil
         if turnVerification == "awaiting_exit" {
@@ -183,6 +194,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
     var promptSuggestion: NativePromptSuggestion?
+    var workLog: [String: NativeWorkDetail]?
     // This address is for an eligible source. The dictionary belongs to
     // user rows in this destination, including messages still in the queue.
     var chatReference: ChatReference?
@@ -234,6 +246,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case target, name, role, provider, state, queue, messages, reason, usage, paused, archived, preferences
         case sideSourceUnavailable = "side_source_unavailable"
         case reportedContext = "context_window", savedImages = "saved_images"
+        case workLog = "work_log"
         case promptSuggestion = "prompt_suggestion"
         case chatReference = "chat_reference", chatReferences = "chat_references"
         case sentFilePreviews = "sent_file_previews"

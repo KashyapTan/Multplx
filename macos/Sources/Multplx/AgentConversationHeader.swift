@@ -14,6 +14,7 @@ struct AgentConversationHeader<Options: View>: View {
     var threadControls: AgentThreadControls?
     var allowsSideChat = true
     var threadProject: String?
+    var subagents: ChatSubagents?
     @ViewBuilder let options: () -> Options
     @FocusState private var focusedTab: AgentWorkspaceTab?
 
@@ -79,6 +80,7 @@ struct AgentConversationHeader<Options: View>: View {
                 ForEach(destinations.isEmpty ? [.transcript] : AgentWorkspaceTab.tabs) { section in
                     sectionButton(section).layoutPriority(1)
                 }
+                if tab == .transcript { subagents }
                 if tab == .transcript, let threadProject {
                     AstraLabel(threadProject, icon: "folder")
                         .font(.astra(size: 12, weight: .medium))

@@ -72,7 +72,7 @@ enum ChatWorkLabel {
         case .interrupted: return elapsed.map { "Interrupted after \($0)" } ?? "Interrupted"
         case .completed, .unknown:
             if let elapsed { return "Worked for \(elapsed)" }
-            return turn.entries.count == 1 ? "1 step" : "\(turn.entries.count) steps"
+            return "Work details"
         }
     }
 }
@@ -95,19 +95,21 @@ struct ChatWorkView: View {
                 }
             }
             if expanded {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(ChatWorkRun.group(turn.entries)) { run in
-                        WorkRunView(run: run)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(turn.entries) { entry in
+                        WorkStep(entry: entry, connected: entry.id != turn.entries.last?.id)
                     }
                 }
-                .padding(.leading, 25)
-                .overlay(alignment: .leading) { Rectangle().fill(.primary.opacity(0.12)).frame(width: 1).padding(.leading, 7) }
+                .padding(.top, 4)
                 .padding(.bottom, 6)
             }
         }
         .font(.astra(size: max(12, textSize - 3), weight: .medium))
         .foregroundStyle(palette?.text.color ?? Color.primary)
         .tint(palette?.text.color ?? Color.accentColor)
+        .onChange(of: turn.status) { _, state in
+            if state.terminal { expanded = false }
+        }
         .preference(key: ChatRowInteraction.self, value: expanded)
     }
 
@@ -191,54 +193,64 @@ struct ChatWorkRun: Identifiable {
     }
 }
 
-private struct WorkRunView: View {
-    let run: ChatWorkRun
-    @State private var expanded: Bool
-
-    init(run: ChatWorkRun) {
-        self.run = run
-        // Keep an already visible step in place if the stream appends a sibling.
-        _expanded = State(initialValue: run.entries.count == 1)
-    }
-
-    var body: some View {
-        let grouped = run.entries.count > 1
-        if grouped {
-            WorkDisclosure(expanded: $expanded, identifier: "chat-work-tools") {
-                AstraIcon("files")
-                Text(verbatim: run.summary)
-                if run.entries.contains(where: { $0.status == .failed }) {
-                    AstraIcon("circle-alert").foregroundStyle(.orange)
-                } else if run.entries.contains(where: { $0.status == .running }) {
-                    WorkProgress()
-                }
-            }
-        }
-        if !grouped || expanded {
-            ForEach(run.entries) { entry in
-                WorkStep(entry: entry).padding(.leading, grouped ? 22 : 0)
-            }
-        }
-    }
-}
-
 private struct WorkStep: View {
     let entry: ChatActivityEntry
     @State private var expanded = false
     @Environment(\.chatTextSize) private var textSize
     @Environment(\.chatPalette) private var palette
 
-    private var symbol: String {
+    let connected: Bool
+
+    private var action: String {
+        if let action = entry.action { return action }
         switch entry.kind {
-        case .agent: "coding-agent"
-        case .reasoning: "circle-info"
-        case .commentary: "message-square"
-        case .command: "terminal"
-        case .tool: "files"
+        case .agent: return "spawn"
+        case .reasoning: return "reasoning"
+        case .commentary: return "commentary"
+        case .command: return "command"
+        case .tool:
+            if entry.title.contains("Command") { return "command" }
+            if entry.title.contains("File change") { return "edit" }
+            if entry.title.contains("File read") { return "read" }
+            if entry.title.contains("Web search") { return "web" }
+            if entry.title.contains("Image generation") { return "image" }
+            if entry.title.contains("search") || entry.title.contains("Search") { return "search" }
+            if entry.title.contains("Integration") { return "mx_call_mcp" }
+            if entry.title.contains("Skill") { return "mx_read_skill" }
+            return "tool"
         }
     }
 
     var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Group {
+                if action == "mx_application" {
+                    OrbitAvatar(index: 0, size: 17)
+                } else {
+                    Image(systemName: ChatWorkAction.presentation(action)?.symbol ?? "wrench")
+                        .font(.system(size: 13, weight: .medium))
+                }
+            }
+            .frame(width: 22, height: 25)
+            .foregroundStyle(palette?.text.color ?? Color.secondary)
+            .accessibilityHidden(true)
+            content
+        }
+        .padding(.bottom, connected ? 12 : 0)
+        .background {
+            if connected {
+                GeometryReader { proxy in
+                    Path { path in
+                        path.move(to: CGPoint(x: 11, y: 25))
+                        path.addLine(to: CGPoint(x: 11, y: proxy.size.height))
+                    }
+                    .stroke(.primary.opacity(0.23), style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [3, 4]))
+                }
+            }
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             if entry.kind == .commentary, let detail = entry.detail {
                 markdown(detail)
@@ -248,7 +260,6 @@ private struct WorkStep: View {
                 if expanded {
                     if entry.kind == .reasoning, let detail = entry.detail {
                         markdown(detail)
-                            .padding(.leading, 24)
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             if let detail = entry.detail {
@@ -267,11 +278,9 @@ private struct WorkStep: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                         .background(palette?.bubble.color ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                        .padding(.leading, 24)
                     }
                     if !entry.images.isEmpty {
                         ChatMediaGallery(items: entry.images, style: .tool)
-                            .padding(.leading, 24)
                     }
                 }
             } else {
@@ -308,7 +317,6 @@ private struct WorkStep: View {
 
     private var title: some View {
         HStack(spacing: 7) {
-            AstraIcon(symbol, size: 16)
             Text(verbatim: stepLabel).lineLimit(1)
             if entry.kind != .reasoning, let preview = entry.detail?.split(separator: "\n").first {
                 Text(verbatim: String(preview))

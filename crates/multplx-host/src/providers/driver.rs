@@ -593,6 +593,7 @@ impl Session {
             }
             Event::Delta { item, .. }
             | Event::Final { item, .. }
+            | Event::WorkSummary { item, .. }
             | Event::DisplayOnly { item, .. }
             | Event::Images { item, .. }
                 if running && id(item) => {}

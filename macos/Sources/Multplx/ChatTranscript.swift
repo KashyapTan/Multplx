@@ -22,7 +22,7 @@ struct ChatMessage: Identifiable, Equatable {
 extension NativeMessage {
     // Host message IDs are execution:item. Never infer a shared run from
     // proximity, model or text, including in a truncated history.
-    fileprivate var imageExecution: String {
+    fileprivate var executionPrefix: String {
         guard let colon = id.firstIndex(of: ":"), colon != id.startIndex else { return id }
         return String(id[...colon])
     }
@@ -96,6 +96,15 @@ enum ChatTranscript {
         }.suffix(4))
     }
 
+    // Only the full Chat surface needs a timer before the first provider item.
+    static func withPendingWork(_ rows: [ChatMessage], for agent: NativeAgent) -> [ChatMessage] {
+        guard agent.isWorking, let last = rows.last, last.role == .user, last.localDelivery == nil,
+              !["held", "queued"].contains(last.status), rows.last(where: { $0.activity != nil })?.activity?.status != .running
+        else { return rows }
+        let start = NativeWorkDetail.date(agent.workLog?[last.id]?.started) ?? last.timestamp
+        return rows + [ChatTurnActivity.begin("pending:" + last.id, at: start).row]
+    }
+
     static func isOperational(_ text: String) -> Bool {
         text.hasPrefix("\u{2063}MULTPLX_OP:") || text.hasPrefix("[mx-from-")
     }
@@ -109,7 +118,29 @@ enum ChatTranscript {
         var seen = Set<String>()
         var group = "initial"
         var imageRows = [String: [Int]]()
+        // Providers without explicit phases can stream several assistant
+        // messages. Only fold older text when another answer exists in this run.
+        var lastReply = [String: String]()
+        for message in agent.messages where message.role == "assistant" && !message.text.isEmpty {
+            lastReply[message.executionPrefix] = message.id
+        }
+        var promptTime: Date?
+        var execution: String?
+        var latestEnd: Date?
         for message in agent.messages where seen.insert(message.id).inserted {
+            let info = agent.workLog?[message.id]
+            let run = message.executionPrefix
+            let live = run == agent.target.executionID + ":" && agent.isWorking
+            if message.role != "user", run.hasPrefix("run-"), run.hasSuffix(":"), execution != run {
+                if execution != nil {
+                    if let work { rows.append(work.row) }
+                    work = nil
+                    promptTime = nil
+                }
+                execution = run
+            }
+            latestEnd = NativeWorkDetail.date(info?.ended) ?? message.recordedDate
+            let start = promptTime ?? NativeWorkDetail.date(info?.started) ?? message.recordedDate
             if let notice = message.imageFailureNotice {
                 if let work { rows.append(work.row) }
                 work = nil
@@ -132,7 +163,11 @@ enum ChatTranscript {
                 work = nil
                 // Guidance is a visible prompt within the original turn.
                 let steer = SteerStatus(rawValue: message.status)
-                if steer == nil { group = message.id }
+                if steer == nil {
+                    group = message.id
+                    promptTime = NativeWorkDetail.date(info?.started) ?? message.recordedDate
+                    execution = nil
+                }
                 let inspection = steer == .unconfirmed ? deliveries.first { $0.id == message.id } : nil
                 rows.append(ChatMessage(id: message.id, role: .user, text: message.text,
                                         attachments: attachments,
@@ -143,8 +178,28 @@ enum ChatTranscript {
                                         localDelivery: inspection.map { $0.state == .checking ? .checking : .uncertain },
                                         deliveryDetail: inspection?.detail))
             case "assistant":
+                let intermediate = info?.name == "commentary" ||
+                    (info?.name != "answer" && run.hasPrefix("run-") && run.hasSuffix(":") &&
+                     lastReply[run].map { $0 != message.id } == true)
+                if intermediate, attachments.isEmpty, message.images.isEmpty,
+                   let text = ActivityText.clean(message.text) {
+                    var turn = work ?? .begin(message.id, at: start, status: .unknown)
+                    turn.add(.init(id: message.id, kind: .commentary, title: "Progress update",
+                                   detail: text, status: .completed, startedAt: message.recordedDate))
+                    work = turn
+                    continue
+                }
+                if live {
+                    work?.status = .running
+                } else if run == agent.target.executionID + ":" && agent.state == "failed" {
+                    work?.finish(.failed, at: latestEnd)
+                } else if run == agent.target.executionID + ":" && agent.state == "interrupted" {
+                    work?.finish(.interrupted, at: latestEnd)
+                } else {
+                    work?.finish(.completed, at: latestEnd)
+                }
                 if !message.images.isEmpty {
-                    imageRows[message.imageExecution, default: []].append(rows.count)
+                    imageRows[message.executionPrefix, default: []].append(rows.count)
                 }
                 rows.append(ChatMessage(id: message.id, role: .assistant, text: message.text,
                                         attachments: attachments, images: message.imageItems(for: agent.target),
@@ -168,8 +223,36 @@ enum ChatTranscript {
             case "system":
                 let images = message.imageItems(for: agent.target)
                 guard let detail = ActivityText.clean(message.text) ?? (images.isEmpty ? nil : "Image output") else { continue }
-                var step = work ?? ChatTurnActivity.begin(message.id, at: nil, status: .unknown)
+                var step = work ?? ChatTurnActivity.begin(message.id, at: start, status: .unknown)
+                if let info, let name = info.name, let action = ChatWorkAction.presentation(name),
+                   message.id.contains(":work:") {
+                    step.add(.init(id: message.id, kind: name == "reasoning" ? .reasoning : .tool,
+                                   title: action.title, detail: ActivityText.clean(info.output),
+                                   status: .completed, startedAt: message.recordedDate, action: name))
+                    work = step
+                    continue
+                }
                 if var tool = message.toolActivity(step: step.entries.count + 1) {
+                    if let info, let name = info.name, let action = ChatWorkAction.presentation(name) {
+                        tool.title = action.title
+                        if message.status == "uncertain" { tool.title += " · Outcome unknown" }
+                        if message.status == "declined" { tool.title += " · Declined" }
+                        tool.action = name
+                        tool.startedAt = NativeWorkDetail.date(info.started) ?? message.recordedDate
+                        tool.durationMs = ActivityText.elapsed(tool.startedAt, NativeWorkDetail.date(info.ended))
+                        tool.detail = ActivityText.clean(info.input)
+                        if let output = ActivityText.clean(info.output) {
+                            if message.status == "uncertain" || message.status == "declined" ||
+                                message.text.contains("unavailable") || message.text.contains("could not be displayed") {
+                                tool.output = [output, tool.output].compactMap { $0 }.joined(separator: "\n")
+                            } else {
+                                tool.output = output
+                            }
+                        } else if message.status == "completed", !message.text.contains(" · ") {
+                            tool.output = nil
+                        }
+                        if live && message.status == "sent" { tool.status = .running }
+                    }
                     tool.images = images
                     step.add(tool)
                     work = step
@@ -193,8 +276,9 @@ enum ChatTranscript {
             switch agent.state {
             case "busy", "starting": work.status = .running
             case "blocked": work.status = .waiting
-            case "failed": work.status = .failed
-            case "interrupted": work.status = .interrupted
+            case "failed": work.finish(.failed, at: latestEnd)
+            case "interrupted": work.finish(.interrupted, at: latestEnd)
+            case "idle", "completed": work.finish(.completed, at: latestEnd)
             default: break
             }
             rows.append(work.row)

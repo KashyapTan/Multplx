@@ -512,7 +512,17 @@ impl Adapter {
             id: id.into(),
             name: name.into(),
             active: true,
-            activity: ToolActivity::claude(name, None),
+            activity: {
+                let mut activity = ToolActivity::claude(name, None);
+                if live {
+                    activity.display = crate::providers::common::activity::display::describe(
+                        name,
+                        input,
+                        &Value::Null,
+                    );
+                }
+                activity
+            },
         }))
     }
 
@@ -572,6 +582,11 @@ impl Adapter {
             // Both ends must be live. A replayed tool_use can otherwise
             // lend its ID to a later, apparently current tool_result.
             if approved && tool.live && self.live_images(v, "user") {
+                activity.display = crate::providers::common::activity::display::describe(
+                    &tool.name,
+                    &tool.input,
+                    &block["content"],
+                );
                 activity.claude_images(block);
             }
             out.push(event(Event::Tool {

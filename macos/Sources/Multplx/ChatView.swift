@@ -264,7 +264,8 @@ struct NativeChatConversation: View {
     }
 
     private func transcript(_ agent: NativeAgent) -> some View {
-        let messages = controller.transcript(for: agent)
+        let transcript = controller.transcript(for: agent)
+        let messages = ChatTranscript.withPendingWork(transcript, for: agent)
         let saved = writable ? [] : ReadOnlyChatDraft.saved(for: agent, in: controller)
         let questions = controller.questions(for: agent)
         let modelRequests = controller.snapshot?.modelRequests.filter { $0.target == agent.target } ?? []

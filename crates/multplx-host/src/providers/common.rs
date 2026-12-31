@@ -1,5 +1,5 @@
 //! Wire-independent adapter contract. Credentials remain inside vendor tools.
-mod activity;
+pub(crate) mod activity;
 mod labels;
 pub(crate) mod large;
 mod meter;
@@ -255,6 +255,11 @@ pub enum Event {
         status: SteerStatus,
     },
     Delta {
+        item: String,
+        text: String,
+    },
+    /// Only the provider's public summary, never private reasoning content.
+    WorkSummary {
         item: String,
         text: String,
     },

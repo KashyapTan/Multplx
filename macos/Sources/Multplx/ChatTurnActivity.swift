@@ -16,6 +16,7 @@ struct ChatActivityEntry: Identifiable, Equatable {
     var status: ChatActivityStatus
     var startedAt: Date?
     var durationMs: Int?
+    var action: String?
     var images: [ChatImageItem] = []
 }
 

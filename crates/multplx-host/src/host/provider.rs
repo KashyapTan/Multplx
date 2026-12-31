@@ -12,6 +12,7 @@ use std::{collections::BTreeSet, thread};
 
 mod image_data;
 mod markdown_images;
+mod work;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AssistantText {
@@ -118,6 +119,25 @@ impl markdown_images::Pending {
         } else {
             chat.append(item, text, part != AssistantText::Delta)
         };
+        if chat.agent.provider == "codex"
+            && matches!(part, AssistantText::DisplayOnly | AssistantText::Answer)
+        {
+            let name = if part == AssistantText::Answer {
+                "answer"
+            } else {
+                "commentary"
+            };
+            let message = &chat.agent.messages[row];
+            chat.remember_work(
+                message.id.clone(),
+                crate::protocol::WorkDetail {
+                    name: name.into(),
+                    started: message.timestamp_ms.unwrap_or_else(now),
+                    ..Default::default()
+                },
+                false,
+            );
+        }
         // A phase-less Codex message is eligible only if nothing follows it.
         // ACP emits chunks only. Other streams must finalize their text.
         self.unphased = None;
@@ -1415,6 +1435,14 @@ impl Host {
                             provider_turn_id: turn.clone(),
                         })?
                         .map(|_| Control::Interrupt);
+                    chat.remember_work(
+                        message.clone(),
+                        crate::protocol::WorkDetail {
+                            name: "start".into(),
+                            ..Default::default()
+                        },
+                        true,
+                    );
                     chat.agent.target.turn_id = Some(turn);
                     chat.agent.can_steer = run.execution.can_steer(&chat.agent.target);
                     chat.agent.can_interrupt_and_follow_up = run
@@ -1446,6 +1474,29 @@ impl Host {
                     if status == crate::providers::SteerStatus::Accepted {
                         run.markdown.clear();
                     }
+                }
+                Event::WorkSummary { item, text } => {
+                    state.chat(&target)?.work_note(
+                        "reasoning",
+                        "Reasoning summary",
+                        Some(text),
+                        &item,
+                    );
+                }
+                Event::Progress(ref note) if note == "Updated changes" => {
+                    state
+                        .chat(&target)?
+                        .work_note("changes", "Updated changes", None, "changes");
+                }
+                Event::Progress(ref note) if note == "Codex is retrying" => {
+                    state
+                        .chat(&target)?
+                        .work_note("retry", "Retrying", None, "retry");
+                }
+                Event::Progress(ref note) if note == "Updated plan" => {
+                    state
+                        .chat(&target)?
+                        .work_note("plan", "Updated plan", None, "plan");
                 }
                 Event::Delta { item, text } => {
                     run.markdown
@@ -1567,6 +1618,9 @@ impl Host {
                     reason,
                 } => {
                     run.markdown.clear();
+                    state
+                        .chat(&target)?
+                        .work_note("approval", "Requested approval", None, &id);
                     let prompt = Question {
                         id,
                         target: target.clone(),
@@ -1630,6 +1684,9 @@ impl Host {
                     let chat = state.chat(&target)?;
                     let item = format!("{}:tool:{}", target.execution_id, id);
                     chat.record_tool(item.clone(), active, text, activity.status);
+                    if let Some(detail) = activity.display.take() {
+                        chat.remember_work(item.clone(), *detail, active);
+                    }
                     if let Some(captured) = captured
                         && let Some(row) = chat
                             .agent
@@ -1672,6 +1729,7 @@ impl Host {
                         End::Interrupted | End::PermissionDenied => Outcome::Interrupted,
                         End::Failed => Outcome::Failed,
                     };
+                    state.chat(&target)?.finish_work();
                     let paths = run.markdown.completed(&state.chats[cid], outcome);
                     if !paths.is_empty() {
                         // As with mx_images, only the host can authorize a file.

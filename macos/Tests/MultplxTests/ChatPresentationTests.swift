@@ -12,7 +12,7 @@ import Testing
     #expect(ChatWorkLabel.summary(turn, now: start.addingTimeInterval(-1)) == "Working…")
     turn.add(.init(id: "tool", kind: .command, title: "Command", status: .completed))
     turn.finish(.completed, at: nil)
-    #expect(ChatWorkLabel.summary(turn, now: now) == "1 step")
+    #expect(ChatWorkLabel.summary(turn, now: now) == "Work details")
     turn.durationMs = 63_000
     #expect(ChatWorkLabel.summary(turn, now: now) == "Worked for 1m 3s")
     turn.status = .failed
@@ -125,7 +125,7 @@ import Testing
     let idle = try #require(display([live.row], active: false).first?.activity)
     #expect(idle.status == .unknown)
     #expect(idle.entries.first?.status == .unknown)
-    #expect(ChatWorkLabel.summary(idle, now: start.addingTimeInterval(17)) == "1 step")
+    #expect(ChatWorkLabel.summary(idle, now: start.addingTimeInterval(17)) == "Work details")
     live.finish(.completed, at: start.addingTimeInterval(9))
     #expect(display([live.row], active: false).compactMap(\.activity) == [live])
     #expect(ChatWorkLabel.summary(live, now: start.addingTimeInterval(25)) == "Worked for 9s")
