@@ -397,7 +397,11 @@ extension MultplxUITests {
         closeSheet(app, "Close tasks")
         send("wait", in: app)
         try await waitForEvent("input", count: 3)
-        try requireSetup(button("chat-stop", app).isEnabled, "Earlier work must be active")
+        // The peer can receive input before the graph has an interruptible turn ID.
+        // Stop is visible but disabled during that transition.
+        let activeStop = window.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND enabled == true", "chat-stop")).element
+        try requireSetup(activeStop.existsOrWait(timeout: 8), "Earlier work must be active")
         let before = try await observed([assignment("original", name: "Writer"), "original", "wait"])
         let active = try XCTUnwrap(before.last { $0.name == "input" })
         // Sending “wait” continues the orchestrator's thread after delegation.
