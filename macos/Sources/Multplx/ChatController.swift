@@ -88,8 +88,8 @@ struct ChatActionScope: Hashable {
     let drafts = ChatDraftShelf()
     let threadSuggestions: ThreadSuggestions
 
-    init(threadSuggestions: ThreadSuggestions = ThreadSuggestions()) {
-        self.threadSuggestions = threadSuggestions
+    init(threadSuggestions: ThreadSuggestions? = nil) {
+        self.threadSuggestions = threadSuggestions ?? ThreadSuggestions()
     }
     let inboxDecisions = InboxDecisionState()
     let modelDecisions = ModelDecisionState()
