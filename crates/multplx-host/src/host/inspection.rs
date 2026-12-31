@@ -281,7 +281,7 @@ impl ReadClass {
         Some(Duration::from_secs(match self {
             Self::Catalog | Self::Mcp | Self::History => 85,
             Self::Detect => 110,
-            Self::Suggestion => 25,
+            Self::Suggestion => crate::providers::driver::CURSOR_BUDGET.as_secs() + 5,
             Self::Device => 20, // 8s + 4s scan budgets, plus validation and aggregation
             // These can change session state. The auth owner handles
             // cancellation and deadlines. Never suggest replay on expiry.

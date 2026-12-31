@@ -3,7 +3,7 @@
 //! the shared lifecycle before any send and before publishing an observation.
 mod auth;
 mod prediction;
-pub(crate) use prediction::predict;
+pub(crate) use prediction::{CURSOR_BUDGET, predict};
 pub(crate) mod environment;
 use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};

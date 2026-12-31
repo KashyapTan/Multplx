@@ -536,9 +536,17 @@ fn opened_worker_samples_the_completed_thread_once_without_a_turn() {
 
 fn opened_prediction(provider: &str) {
     let lab = Lab::new();
+    if provider == "cursor" {
+        lab.mark("enterprise");
+    }
     let mut h = accounts::adopt(&lab, provider);
     let setup = accounts::verified(&mut h, &lab, provider);
-    h.accept(accounts::select(&setup, provider));
+    let mut choice = accounts::select(&setup, provider);
+    if provider == "cursor" {
+        choice["effort"] = json!("high");
+        choice["options"] = json!({"thinking":"true"});
+    }
+    h.accept(choice);
     toggle(&mut h, false);
     h.queue("invoice testing");
     let first = h.idle();
@@ -562,6 +570,15 @@ fn opened_prediction(provider: &str) {
         "{response} {:?}",
         lab.events().iter().map(|e| &e["event"]).collect::<Vec<_>>()
     );
+    if provider == "cursor" {
+        let selections: Vec<_> = lab
+            .events()
+            .into_iter()
+            .filter(|row| row["event"] == "selection")
+            .map(|row| row["data"].clone())
+            .collect();
+        assert_eq!(selections, vec![json!(["test-model", "high", "true"]); 2]);
+    }
     assert!(h.ask(request)["value"]["text"].is_null());
     assert_eq!(
         agent(&h.read("snapshot"), "main")["messages"],

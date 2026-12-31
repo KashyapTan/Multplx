@@ -27,6 +27,15 @@ fn excerpt(text: &str) -> String {
     format!("{start} … {}", end.into_iter().rev().collect::<String>())
 }
 
+// A delegated worker's first request is a routed system row. Never use
+// arbitrary system activity, a sibling's brief or a superseded assignment.
+fn previous_request<'a>(messages: &'a [Message], brief: Option<&str>) -> Option<&'a Message> {
+    messages.iter().rev().find(|m| {
+        m.role == "user"
+            || (m.role == "system" && m.status == "completed" && Some(m.id.as_str()) == brief)
+    })
+}
+
 impl Host {
     pub(in crate::host) fn prepare_prediction(
         &mut self,
@@ -61,12 +70,12 @@ impl Host {
         let Some(turn) = state.history.completed_turn_id(target) else {
             return Ok(None);
         };
-        let mut rows = agent
+        let Some(answer) = agent
             .messages
             .iter()
             .rev()
-            .filter(|m| matches!(m.role.as_str(), "user" | "assistant"));
-        let Some(answer) = rows.next() else {
+            .find(|m| matches!(m.role.as_str(), "user" | "assistant"))
+        else {
             return Ok(None);
         };
         if answer.id != answer_id
@@ -85,7 +94,10 @@ impl Host {
         {
             return Ok(None);
         }
-        let user = rows.find(|m| m.role == "user");
+        let cursor = agent.provider == "cursor";
+        let brief =
+            (cursor && !target.is_main() && target.revision == 1).then(|| format!("brief-{cid}"));
+        let user = previous_request(&agent.messages, brief.as_deref());
         if user.is_some_and(|m| {
             !m.attachments.is_empty()
                 || titles::private_input(&m.text)
@@ -142,6 +154,21 @@ impl Host {
         } else {
             config.resume = None;
             config.apply_preferences = true;
+            if cursor {
+                // Fresh ACP sessions otherwise inherit the CLI's default effort,
+                // even when the completed worker explicitly selected Low.
+                let defaults = chat.launch_defaults(&settings::defaults(&self.home)?);
+                let assigned = chat.assigned_effort.as_ref();
+                let Ok((selected, effort)) = agent.launch_preferences(account, &defaults, assigned)
+                else {
+                    return Ok(None);
+                };
+                if selected != model {
+                    return Ok(None);
+                }
+                config.effort = effort;
+                config.options = agent.model_options(&defaults, assigned);
+            }
         }
         let Some(profile) = account.cli_profile.as_deref() else {
             return Ok(None);
@@ -161,5 +188,36 @@ impl Host {
         };
         self.suggestions.predicting.insert(cid.clone(), current);
         Ok(Some(prediction))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_uses_only_its_own_initial_brief_until_a_user_replies() {
+        let row = |id: &str, role: &str| -> Message {
+            serde_json::from_value(serde_json::json!({
+                "id":id,"text":id,"role":role,"status":"completed"
+            }))
+            .unwrap()
+        };
+        let mut messages = vec![
+            row("brief-child", "system"),
+            row("tool", "system"),
+            row("answer", "assistant"),
+        ];
+        assert_eq!(previous_request(&messages, None), None);
+        assert_eq!(previous_request(&messages, Some("brief-other")), None);
+        assert_eq!(
+            previous_request(&messages, Some("brief-child")),
+            Some(&messages[0])
+        );
+        messages.push(row("follow-up", "user"));
+        assert_eq!(
+            previous_request(&messages, Some("brief-child")),
+            messages.last()
+        );
     }
 }

@@ -356,10 +356,15 @@ impl Adapter {
                         event(Event::Progress(INTERACTIVE_REFUSAL.into())),
                     ]);
                 }
-                let requirement = self.checks.review(subject).or_else(|| {
-                    (!host_check || !routine_check(r, server.is_some()))
-                        .then_some(ReviewReason::Provider)
-                });
+                let routine = host_check && routine_check(r, server.is_some());
+                // Claude has already run PreToolUse. In the attributed callback
+                // shape a hook decision adds hook_asked / hook_ask_reason,
+                // both rejected by routine_check. A listener alone is not an ask.
+                let attested_mcp = policy.full() && routine && r["ask_only_false_cause"] == "other";
+                let requirement = self
+                    .checks
+                    .review_callback(subject, attested_mcp)
+                    .or_else(|| (!routine).then_some(ReviewReason::Provider));
                 // Only the file-grant default is inapplicable to a verified
                 // chat operation. Keep every independent review and denial.
                 let review = if conversation {

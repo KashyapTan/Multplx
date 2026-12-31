@@ -55,13 +55,18 @@ struct Rule {
     matcher: String,
     review: ReviewReason,
     deny: bool,
-    hook: bool,
+    hook: Option<Hook>,
+}
+
+enum Hook {
+    PersonalPreToolUse,
+    Other,
 }
 
 impl Rule {
     fn applies(&self, subject: Subject<'_>) -> bool {
         let tool = subject.name;
-        if self.hook {
+        if self.hook.is_some() {
             // Only prove disjointness for literal tool alternatives. Complex
             // patterns, absent matchers and unknown syntax require review.
             return self.matcher.split('|').any(|part| {
@@ -182,7 +187,7 @@ impl Checks {
                     matcher: matcher.into(),
                     review: reason,
                     deny,
-                    hook: false,
+                    hook: None,
                 });
             }
         }
@@ -208,14 +213,26 @@ impl Checks {
                     matcher: hook["matcher"].as_str().unwrap_or_default().into(),
                     review: reason,
                     deny: false,
-                    hook: true,
+                    hook: Some(
+                        if hook["event"] == "PreToolUse"
+                            && hook["source"] == "userSettings"
+                            && hook["type"] == "command"
+                            && hook.get("managed").is_none_or(|v| v == false)
+                            && enabled == Some(true)
+                        {
+                            Hook::PersonalPreToolUse
+                        } else {
+                            Hook::Other
+                        },
+                    ),
                 }),
                 Some(
                     "PostToolUse" | "PostToolUseFailure" | "SessionStart" | "SessionEnd"
                     | "PreCompact" | "PostCompact" | "UserPromptSubmit" | "Stop" | "StopFailure"
                     | "SubagentStart" | "SubagentStop" | "Notification" | "TaskCompleted"
                     | "TeammateIdle" | "WorktreeCreate" | "WorktreeRemove" | "ConfigChange"
-                    | "InstructionsLoaded" | "CwdChanged" | "FileChanged",
+                    | "PreModelSwitch" | "PostModelSwitch" | "InstructionsLoaded" | "CwdChanged"
+                    | "FileChanged",
                 ) => {}
                 _ => return,
             }
@@ -232,8 +249,17 @@ impl Checks {
     }
 
     pub(super) fn review(&self, tool: Subject<'_>) -> Option<ReviewReason> {
+        self.review_callback(tool, false)
+    }
+
+    pub(super) fn review_callback(
+        &self,
+        tool: Subject<'_>,
+        attested_mcp: bool,
+    ) -> Option<ReviewReason> {
         self.rules
             .iter()
+            .filter(|rule| !(attested_mcp && matches!(rule.hook, Some(Hook::PersonalPreToolUse))))
             .find(|rule| rule.applies(tool))
             .map(|rule| rule.review)
             .or_else(|| {
