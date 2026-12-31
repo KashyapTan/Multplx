@@ -55,6 +55,23 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(full[name]["command"], name)
             self.assertEqual(0, subprocess.call(["/bin/bash", "-n", "-c", full[name]["command"]]), name)
 
+    def test_parallel_lanes_preserve_every_stage(self):
+        from verification import MAC_LANES, STAGES
+        self.assertCountEqual([stage for lane in MAC_LANES.values() for stage in lane], STAGES)
+        for lane, required in MAC_LANES.items():
+            full = plan(disposable_mac=True, scratch_install=True, native_only=True, native_lane=lane)
+            selected = set().union(*(api["select"](full, key) for key in required))
+            self.assertEqual(selected & set(STAGES), set(required))
+            for key in selected:
+                self.assertTrue(full[key]["command"])
+                self.assertFalse(full[key]["skip"])
+            if lane == "host":
+                self.assertIn("mac-distribution", full["host-e2e"]["needs"])
+                self.assertEqual(full["host-e2e"]["env"]["CARGO_TARGET_DIR"], str(api["ROOT"] / "target"))
+            if lane == "app":
+                self.assertIn("swift-coverage", selected)
+                self.assertEqual(len([x for x in selected if x.startswith("ui-") and x != "ui-guards"]), 3)
+
     def test_audit_requires_a_successful_exact_pin_before_scanning(self):
         command = plan()["rust-advisories"]["command"]
         with tempfile.TemporaryDirectory() as folder:

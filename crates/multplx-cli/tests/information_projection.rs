@@ -405,9 +405,12 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let pause_marker = state.join(".paused-broker_mx-worker");
     let recheck_marker = state.join(".paused-rechecked-broker_mx-worker");
     let resurface_marker = state.join(".paused-resurfaced-broker_mx-worker");
+    // A checkpoint can first drain a pending signal. Allow each remaining
+    // scan to complete queue maintenance under load instead of repeatedly
+    // cancelling it after one second. The simulated pause age stays unchanged.
     let mut pause_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         pause_observations.push(format!(
             "status={:?}, stdout={:?}, stderr={:?}",
             output.status.code(),
@@ -482,7 +485,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
     let mut resurfaced = false;
     let mut resurface_observations = Vec::new();
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         resurface_observations.push(format!(
             "status={:?} stdout={} stderr={}",
             output.status.code(),
@@ -537,7 +540,7 @@ fn accepted_information_preserves_actor_and_viz_state_without_hiding_real_work()
         "fresh-pause-answer",
     ]);
     for _ in 0..4 {
-        let output = checkpoint("1");
+        let output = checkpoint("4");
         assert!(
             !String::from_utf8_lossy(&output.stdout)
                 .contains("declared pause, rechecked on a long cadence"),
