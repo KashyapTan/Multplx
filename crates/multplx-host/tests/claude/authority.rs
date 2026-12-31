@@ -168,6 +168,55 @@ fn live_flag_rule_must_not_shadow_an_identical_user_or_organization_rule() {
 }
 
 #[test]
+fn full_access_distinguishes_a_personal_listener_from_a_hook_approval() {
+    for (source, event, extra, allow) in [
+        ("userSettings", "PreToolUse", json!({}), true),
+        (
+            "userSettings",
+            "PreToolUse",
+            json!({"hook_asked":true,"hook_ask_reason":""}),
+            false,
+        ),
+        (
+            "userSettings",
+            "PreToolUse",
+            json!({"ask_only_false_cause":null}),
+            false,
+        ),
+        ("userSettings", "PermissionRequest", json!({}), false),
+        ("policySettings", "PreToolUse", json!({}), false),
+        ("projectSettings", "PreToolUse", json!({}), false),
+    ] {
+        let listing = json!({"policy":{"allDisabled":false,"policyHookCount":u8::from(source=="policySettings")},
+            "hooks":[{"source":source,"event":event,"matcher":"*","type":"command"},
+                {"source":"userSettings","event":"PreModelSwitch"},
+                {"source":"userSettings","event":"PostModelSwitch"}]});
+        let (mut a, _) = launch("reviewer", false, full_settings(), listing, None);
+        let mut rule = host_rule("multplx", "sdk");
+        rule["ask_only_false_cause"] = json!("other");
+        rule.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let args = json!({"summary":"Recorded the test result","artifact":"Test passed"});
+        let out = request(
+            &mut a,
+            "record",
+            "mcp__multplx__mx_record_evidence",
+            &args,
+            rule,
+        );
+        if allow {
+            authorized(&out, &args);
+        } else {
+            assert!(
+                matches!(&out[..], [Output::Event(Event::Permission { .. })]),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_the_complete_attested_rule_is_an_ordinary_sdk_check() {
     for patch in [
         json!({}),

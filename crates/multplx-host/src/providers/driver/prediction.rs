@@ -4,6 +4,10 @@ use super::*;
 use serde_json::{Value, json};
 use std::time::Instant;
 
+// Cursor starts a fresh ACP process, verifies the account and negotiates
+// model options before generating text. Keep one bounded attempt per turn.
+pub(crate) const CURSOR_BUDGET: Duration = Duration::from_secs(40);
+
 pub(crate) fn predict(config: Config, source: &str, current: impl Fn() -> bool) -> Option<String> {
     if !current()
         || !config.prediction_only
@@ -22,7 +26,12 @@ pub(crate) fn predict(config: Config, source: &str, current: impl Fn() -> bool) 
     {
         return None;
     }
-    let end = Instant::now() + Duration::from_secs(20);
+    let budget = if config.provider == "cursor" {
+        CURSOR_BUDGET
+    } else {
+        Duration::from_secs(20)
+    };
+    let end = Instant::now() + budget;
     let mut driver = Driver::spawn(config).ok()?;
     let result = driver.predict_text(source, end, &current);
     driver.stop().ok()?;

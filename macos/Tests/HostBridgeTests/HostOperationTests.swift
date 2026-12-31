@@ -3,6 +3,11 @@ import Testing
 @testable import HostBridge
 
 struct HostOperationTests {
+    @Test func suggestionReadOutlastsTheHostInspection() {
+        let op = HostOperation("read_prompt_suggestion", ordinary: 15)
+        #expect(op.readOnly && op.deadline > 45 && op.deadline <= 50)
+    }
+
     @Test func skillViewerIsOnlyADirectDesktopRead() {
         let request = Data(#"{"op":"settings","action":{"kind":"view_skill"}}"#.utf8)
         let operation = HostOperation(nil, ordinary: 15, request: request)
