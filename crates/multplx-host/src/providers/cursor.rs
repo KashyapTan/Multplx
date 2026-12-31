@@ -298,9 +298,9 @@ impl AdapterProtocol for Adapter {
     }
     fn args(&self) -> Vec<String> {
         if self.agent.is_some() {
-            // File access and persistent workspace trust are separate from
-            // one-shot tool permissions. Neither implies automatic approval.
-            let sandbox = if self.config.full_access && !self.config.verify_checkpoint {
+            // Use the same effective turn grant as Claude and MCP callbacks.
+            // Keep explicit provider questions independent of folder trust.
+            let sandbox = if super::policy::McpPolicy::for_config(&self.config).full() {
                 "disabled"
             } else {
                 "enabled"

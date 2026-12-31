@@ -494,7 +494,8 @@ fn native_result(trace: &Trace, id: &str, blocks: Option<Vec<Value>>) {
         "subtype":"can_use_tool","tool_name":name,"tool_use_id":id,"input":args,
         "mcp_server":{"name":"fixture-connector","source":"claude.ai"},
         "display_name":"Lookup","decision_reason_type":"rule",
-        "decision_reason_rule_source":"flagSettings","server_policy_ask_only":false
+        "decision_reason_rule_source":"flagSettings","server_policy_ask_only":false,
+        "ask_only_false_cause":"other"
     });
     if id == "consent" {
         request["decision_reason"] = json!("Independent provider check");

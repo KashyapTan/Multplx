@@ -1,5 +1,5 @@
-//! Only Full Access in the host's own scratch directory can establish trust
-//! automatically. Project checkouts require an explicit directory review.
+//! Full Access requests trust only for the current assignment's verified
+//! launch directory. Restricted sessions require an explicit user review.
 use super::{Host, State, Target, accounts};
 use crate::providers::{Config, cursor::workspace_approval};
 use serde_json::{Value, json};
@@ -151,27 +151,34 @@ impl Host {
         let pending = state.workspace_approval.get(&key);
         if pending.is_none() {
             self.check_workspace_identity(config)?;
-            // Never trust a checkout, a parent folder or a replacement directory.
-            // A previous grant already established the CLI's persistent marker.
-            if !config.full_access
-                || config.cwd != self.scratch_path(target)
-                || state
-                    .workspace_approval
-                    .contains_key(&directory_key(&config.cwd))
-            {
+            if !crate::providers::policy::McpPolicy::for_config(config).full() {
                 return Ok(());
             }
+            // Mirror prepared(), including a side chat's inherited workspace.
+            // A provider-supplied path or a project selection alone is never a grant.
             let chat = state.chats.get(&target.conversation_id).ok_or(CHANGED)?;
+            let workspace = state.workspace_target(target)?;
+            let checkout = state.projects.checkout(workspace)?;
+            chat.check_project(checkout.as_ref())?;
+            let assigned = match checkout {
+                Some(checkout) => checkout.path,
+                None => self.scratch(workspace)?,
+            };
             let account = state.verified_account("cursor").ok_or(accounts::VERIFY)?;
             if &chat.agent.target != target
                 || chat.agent.provider != "cursor"
-                || state.projects.checkout(target)?.is_some()
+                || config.cwd != assigned
                 || config.account.as_ref() != Some(&account.identity)
                 || config.existing_native != account.cli_profile
                 || config.sha256 != account.digest
-                || self.scratch(target)? != config.cwd
             {
                 return Err(CHANGED.into());
+            }
+            if state
+                .workspace_approval
+                .contains_key(&directory_key(&assigned))
+            {
+                return Ok(());
             }
         }
         let profile = config.existing_native.as_deref().ok_or(accounts::VERIFY)?;
@@ -277,7 +284,7 @@ mod tests {
         config.full_access = true;
         let scratch = config.cwd.clone();
         config.cwd = tmp.path().to_owned();
-        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(host.apply_workspace_approval(&target, &mut config).is_err());
         assert!(config.cursor_workspace_approval.is_none());
         config.cwd = scratch;
         let account = config.account.take();
@@ -446,6 +453,21 @@ mod tests {
         let details = host.review_workspace("cursor", id).unwrap();
         assert_eq!(details["scratch"], false);
         assert_eq!(details["path"], json!(checkout.path));
+        config.cwd = checkout.path.clone();
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_none());
+        config.full_access = true;
+        config.cwd = source.clone();
+        assert!(host.apply_workspace_approval(&target, &mut config).is_err());
+        config.cwd = checkout.path.parent().unwrap().to_owned();
+        assert!(host.apply_workspace_approval(&target, &mut config).is_err());
+        config.cwd = checkout.path.clone();
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_some());
+        host.apply_workspace_approval(&target, &mut config).unwrap();
+        assert!(config.cursor_workspace_approval.is_none());
+
+        config.full_access = false;
         grant(&mut host, &target);
         config.cwd = source;
         assert!(host.apply_workspace_approval(&target, &mut config).is_err());

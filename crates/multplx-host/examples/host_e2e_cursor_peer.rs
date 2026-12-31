@@ -199,7 +199,12 @@ fn main() {
     };
     assert!(!args.iter().any(|arg| arg == "--force"));
     if args.get(3).is_some_and(|arg| arg == "--trust") {
-        assert!(trace.controls.join("trust-requested").exists());
+        // Full Access binds trust to a verified assignment on first launch.
+        // In restricted mode only the explicit review fixture may request it.
+        assert!(
+            trace.controls.join("trust-requested").exists()
+                || args[1..3] == ["--sandbox", "disabled"]
+        );
         assert!(!verify);
         trace.record("trusted", json!(env::current_dir().unwrap()));
         args.remove(3);

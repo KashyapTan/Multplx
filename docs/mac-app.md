@@ -827,8 +827,9 @@ Decline if you cannot verify what the action will do.
 Multplx rejects requests marked as destructive or potentially writing data in this mode.
 See [Approving server access](#approving-server-access) for review options and permission limits.
 
-With **Full access**, Multplx requests Cursor trust automatically for its own verified scratch folder on first use.
-Cursor can retain this trust across accounts and after disconnecting. Project folders still require review.
+With **Full access**, Multplx requests Cursor trust automatically for the exact scratch folder or project checkout assigned to the conversation on first use.
+This can enable project settings, including hooks and MCP servers. Cursor can retain this trust across accounts and after disconnecting.
+Restricted sessions require review for new folders.
 If Cursor needs workspace trust, choose **Review Cursor workspace trust** or open the Cursor Agent account details in **Models & accounts** and look for **Workspace trust**.
 Select the conversation, choose **Review folder…** and check the exact assigned worktree or Multplx working directory.
 Choose **Trust this folder** only if you trust its contents.

@@ -45,6 +45,24 @@ struct ComposerPromptSuggestionTests {
         }
     }
 
+    @Test func individualAndDelegatedRepliesHaveIndependentSuggestions() async throws {
+        let store = ThreadSuggestions { "Follow up on \($0)?" }
+        let now = Date(timeIntervalSince1970: 200000)
+        var keys: [ThreadSuggestions.Key] = []
+        for role in ["worker", "researcher"] {
+            var agent = recipient(role)
+            agent.promptSuggestion = nil
+            // Even the same provider message ID and timestamp can occur in separate sessions.
+            agent.messages = [.init(id: "reply", role: "assistant", text: role, status: "completed", timestampMs: 200000000)]
+            let key = try #require(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now))
+            keys.append(key)
+            await store.load(key, answer: role)
+        }
+        #expect(keys[0].target.conversationID != keys[1].target.conversationID)
+        #expect(store.values[keys[0]]?.text == "Follow up on worker?")
+        #expect(store.values[keys[1]]?.text == "Follow up on researcher?")
+    }
+
     @Test func completedMainReplyWithoutProviderHintIsSharedByBothComposers() async throws {
         var agent = recipient("orchestrator")
         agent.promptSuggestion = nil
