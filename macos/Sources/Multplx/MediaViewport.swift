@@ -66,7 +66,7 @@ struct MediaViewerButton<Label: View>: View {
 
     var body: some View {
         Button(action: action, label: label)
-            .focusable(enabled)
+            .focusable(enabled).astraKeyboardFocus()
             .onKeyPress(keys: [.space, .return], phases: .down) { press in
                 guard enabled, press.modifiers.isEmpty else { return .ignored }
                 action()

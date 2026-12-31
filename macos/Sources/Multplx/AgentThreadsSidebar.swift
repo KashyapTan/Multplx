@@ -372,7 +372,7 @@ struct AgentThreadsSidebar: View {
             .padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())
         }
         .astraButtonStyle(.plain)
-        .focusable()
+        .focusable().astraKeyboardFocus()
         .onKeyPress(.return) {
             select(row.agent.target)
             return .handled

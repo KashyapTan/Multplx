@@ -72,6 +72,7 @@ actor GitHubFixture {
             throw GitHubError.invalid
         }
         switch fields.last {
+        case "timeline": return "[]"
         case "files":
             return #"[{"filename":"Sources/Theme.swift","status":"modified","additions":1,"deletions":1,"patch":"@@ -1,1 +1,1 @@\n-let padding = 8\n+let padding = 12"}]"#
         case "reviews":

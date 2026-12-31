@@ -104,7 +104,7 @@ struct AgentThreadSplit<Content: View, Panel: View>: View {
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(space))
                 .updating($translation) { value, delta, _ in delta = value.translation.width }
                 .onEnded { move($0.translation.width) })
-            .focusable()
+            .focusable().astraKeyboardFocus()
             .focused($focused)
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
                 move(key.key == .leftArrow ? -16 : 16)

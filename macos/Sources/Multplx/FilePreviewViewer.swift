@@ -226,7 +226,7 @@ struct FilePreviewError: View {
             Text(verbatim: detail).foregroundStyle(AstraStyle.muted).textSelection(.enabled)
             if let retry {
                 Button("Try again", action: retry).buttonStyle(AstraButtonStyle())
-                    .focusable(enabled)
+                    .focusable(enabled).astraKeyboardFocus()
                     .onKeyPress(keys: [.space, .return], phases: .down) { key in
                         guard enabled, key.modifiers.isEmpty else { return .ignored }
                         retry()

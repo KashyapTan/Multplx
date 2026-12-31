@@ -312,7 +312,7 @@ It skips this request for drafts, attachments, chat references, recognized secre
 Claude Code, Cursor and chats without a usable reply keep the local title. Multplx never retries or switches providers for a title.
 
 Codex uses the conversation context, so even a short title can count toward plan limits or incur API charges.
-When [prompt suggestions](#prompt-suggestions) are on, the first title and suggestion share a single request.
+When [prompt suggestions](#prompt-suggestions) are on, the orchestrator’s first title and suggestion share a single request.
 Turning suggestions off still allows the title request.
 
 ### Find an agent, message or decision
@@ -440,13 +440,16 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
 Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
-After you send a text message from Home or an agent’s chat, Codex or Claude Code may suggest a follow-up in the empty composer.
+After the orchestrator finishes a turn, Home and Chat share one follow-up suggestion from Codex or Claude Code.
 Multplx skips skill commands and messages with attachments.
 Claude Code can skip suggestions in new sessions or when its own settings disable them.
-Cursor does not support prompt suggestions in Multplx.
+Cursor does not provide orchestrator suggestions.
+Opening an individual or delegated chat with a completed reply from the last 48 hours generates a follow-up on this Mac.
+Multplx uses the on-device language model when available and simple follow-up questions otherwise.
+It keeps the result in memory for that turn and requests a new one when the next reply finishes while the chat is open.
 
 In the composer, press Tab or click the Tab key beside the suggestion to insert an editable draft without sending it.
-Press Escape, start typing or paste text to dismiss it.
+Clearing the draft brings the suggestion back. Escape dismisses it in the current view.
 
 Generating a suggestion can count toward plan limits or incur API charges even if you ignore it.
 Codex makes at most one low-effort request on the conversation’s model per eligible turn, including any [chat title](#chat-titles). Either provider may return no suggestion.
@@ -765,15 +768,14 @@ Multplx can reuse a verified active login.
 For an inactive account, **Switch…** asks whether to change the account used by other GitHub CLI commands on that host.
 Each connected CLI host can read pull requests available to its verified account, including repositories absent from search.
 Use the full pull request URL to identify the host.
-The reader can show pull requests and checks.
-It cannot publish or merge.
+A connected CLI account can also approve, update and merge pull requests after you confirm each action. GitHub enforces your repository permissions and branch rules.
 Access is independent of provider sign-in and local project registration.
 
 - Without a bundled GitHub App registration, Multplx uses the active GitHub CLI account on the selected host.
   If prompted, install GitHub CLI or choose **Continue in browser** after reviewing the permissions.
   This changes the active CLI login.
   GitHub CLI requests repository, organization and gist permissions including write access, and may save credentials in plain text if secure storage fails.
-  Multplx uses read requests and leaves the CLI signed in when you disconnect.
+  Disconnecting Multplx leaves the CLI signed in.
 - A distribution with a registered GitHub App can use browser device authorization and private Keychain storage.
   Enter the device code only on the indicated GitHub host.
   The App needs device authorization and read access to metadata, checks, commit statuses and pull requests on selected repositories.
@@ -1500,8 +1502,10 @@ You can read these requests without selecting a checkout.
 
 Choose **Open**, **Merged** or **Closed** to filter the list.
 If a status is unavailable, the link stays under **Open** without increasing its count.
-Select a pull request to open a read-only view that fills most of the window.
+Select a pull request to open the full viewer. Multplx keeps up to six recent previews in memory for the current session.
 Start with **Summary**, read the discussion in **Timeline** or inspect a diff in **Files**.
+Use **Approve** with an optional comment, **Update branch** when behind, or **Merge** when ready.
+Check the login, destination and revision before confirming. GitHub App connections stay read-only.
 Open the pull request on GitHub for missing or shortened patches.
 Choose **Close viewer** or press Escape to return to the same filter and widget size.
 

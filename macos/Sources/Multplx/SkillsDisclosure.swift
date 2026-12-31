@@ -39,7 +39,7 @@ struct ExtensionDisclosure: View {
             }
             .frame(minHeight: 32).padding(.horizontal, 6).contentShape(Rectangle())
         }
-        .astraButtonStyle(.plain).astraSelection(false).focusable()
+        .astraButtonStyle(.plain).astraSelection(false).focusable().astraKeyboardFocus()
         .help(expanded ? "Hide details for \(name)" : "Show details for \(name)")
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint(expanded ? "Hide details" : "Show details")

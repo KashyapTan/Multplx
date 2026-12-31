@@ -187,7 +187,7 @@ struct ChatMediaStrip: View {
     // when Home or End moves directly to a distant image.
     private func keyboard<Content: View>(visible: Int, @ViewBuilder content: () -> Content) -> some View {
         content()
-            .focusable(available)
+            .focusable(available).astraKeyboardFocus()
             .focused($focused)
             .focusEffectDisabled()
             .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .space, .return]) { press in
@@ -278,7 +278,7 @@ private struct ChatMediaTile: View {
         }
         .astraButtonStyle(.plain)
         .disabled(!available)
-        .focusable(available && count == 1)
+        .focusable(available && count == 1).astraKeyboardFocus()
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard available, press.modifiers.isEmpty else { return .ignored }
             open(item.id)

@@ -21,6 +21,7 @@ struct Offer {
 impl State {
     pub(super) fn prompt_suggestions_for(&self, chat: &Chat) -> bool {
         self.prompt_suggestions_enabled
+            && chat.agent.target.is_main()
             && self.sample_eligible(chat)
             && chat
                 .queue
@@ -94,7 +95,7 @@ impl Offers {
             let cid = &agent.target.conversation_id;
             if matches!(
                 (agent.state.as_str(), agent.target.turn_id.as_ref()),
-                ("busy", Some(_)) | ("idle" | "completed", None)
+                ("idle" | "completed", None)
             ) && agent.pending_application_approval != Some(true)
                 && !agent.needs_session_recovery
                 && let Some(offer) = self.entries.get(cid)
@@ -363,7 +364,7 @@ mod tests {
         host.suggestions.entries.insert(MAIN.into(), offer);
         let client = host.snapshot();
         assert_eq!(client.prompt_suggestions_enabled, Some(true));
-        assert!(client.agents[0].prompt_suggestion.is_some());
+        assert!(client.agents[0].prompt_suggestion.is_none());
         let provider = host.snapshot_for(MAIN);
         assert_eq!(provider.prompt_suggestions_enabled, None);
         assert!(provider.agents[0].prompt_suggestion.is_none());

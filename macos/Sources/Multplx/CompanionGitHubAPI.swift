@@ -68,13 +68,24 @@ extension GitHubAPI {
 
     private struct Metadata: Decodable {
         struct Branch: Decodable {
-            struct Repository: Decodable { let fullName: String }
+            struct Repository: Decodable {
+                struct Permissions: Decodable { let push: Bool? }
+                let fullName: String
+                let permissions: Permissions?
+                let allowMergeCommit, allowSquashMerge, allowRebaseMerge: Bool?
+            }
             let sha, ref: String
             let repo: Repository?
         }
         let title, state, updatedAt: String
         let number: Int
         let draft, merged: Bool
+        let mergeable: Bool?
+        let mergeableState, createdAt: String?
+        var methods: [String] {
+            [("squash", base.repo?.allowSquashMerge), ("merge", base.repo?.allowMergeCommit),
+             ("rebase", base.repo?.allowRebaseMerge)].compactMap { $0.1 == false ? nil : $0.0 }
+        }
         let base, head: Branch
         let user: GitHubUser?
         let body: String?
@@ -164,6 +175,25 @@ extension GitHubAPI {
         return results
     }
 
+    func validate(_ action: PullAction, key: GitHubSnapshot.Key, identity: Identity, destination: String) async throws {
+        guard registration.usesCLI else { throw GitHubError.configuration }
+        try await verifyRepository(key.pull, account: key.account, identity: identity, token: nil)
+        let pr = try await metadata(key.pull, nil)
+        guard !pr.merged, pr.state == "open", pr.head.sha == key.sha, pr.base.ref == destination else {
+            throw GitHubError.moved
+        }
+        switch action {
+        case .approve:
+            guard pr.user?.id != identity.user.id else { throw GitHubError.denied }
+        case .merge(let method):
+            guard !pr.draft, pr.mergeable == true, pr.mergeableState == "clean",
+                  pr.base.repo?.permissions?.push != false, pr.methods.contains(method) else { throw GitHubError.denied }
+        case .update:
+            guard pr.base.repo?.permissions?.push != false else { throw GitHubError.denied }
+        }
+        try await checkCLI(key.account, identity: identity)
+    }
+
     static let summaryLimit = 8
 
     func read(_ pull: GitHubPull, account: GitHubAccount, identity: Identity, token: String?) async throws -> GitHubSnapshot {
@@ -194,8 +224,16 @@ extension GitHubAPI {
         let reviews = submitted.map {
             GitHubSnapshot.Review(name: $0.user?.login ?? "Unknown", state: $0.state, commit: $0.commitId)
         }
-        let comments = viewer ? try await discussion(pull, token: token, reviews: submitted, warnings: &warnings) : []
+        var comments = viewer ? try await discussion(pull, token: token, reviews: submitted, warnings: &warnings) : []
         let files = viewer ? try await changedFiles(pull, token: token, warnings: &warnings) : []
+        if viewer {
+            comments += try await activity(pull, token: token, warnings: &warnings)
+            if let created = first.createdAt {
+                comments.append(.init(id: "opened", author: first.user?.login ?? "Unknown", body: "",
+                                      created: created, path: nil, line: nil, reviewState: nil, event: "opened"))
+            }
+            comments.sort { $0.created < $1.created }
+        }
         let last = try await metadata(pull, token)
         guard last.head.sha == sha, !viewer || last.base.sha == first.base.sha else { throw GitHubError.moved }
         if viewer, let count = last.changedFiles, files.count < count {
@@ -207,7 +245,9 @@ extension GitHubAPI {
         if body.clipped { warnings.append("Description truncated") }
         let snapshot = summary.snapshot(account: account, checks: checks, statuses: statuses,
                                         reviews: reviews, warnings: warnings)
-        return GitHubPullDetails(summary: summary, snapshot: snapshot, body: body.text, files: files, comments: comments)
+        return GitHubPullDetails(summary: summary, snapshot: snapshot, body: body.text, files: files, comments: comments,
+                                 mergeable: last.mergeable, mergeState: last.mergeableState ?? "unknown",
+                                 canPush: last.base.repo?.permissions?.push, methods: last.methods)
     }
 }
 

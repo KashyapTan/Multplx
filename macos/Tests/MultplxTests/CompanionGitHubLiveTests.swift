@@ -42,7 +42,7 @@ private func viewer(last: GitHubResponse = metadata(1)) -> [GitHubResponse] {
         reply(#"[{"id":1,"body":"Here","created_at":"2025-01-03","path":"App.swift","line":42}]"#),
         reply(file, 200, next),
         reply(#"[{"filename":"Logo.png","status":"added","additions":0,"deletions":0}]"#),
-        last
+        reply("[]"), last
     ]
 }
 
@@ -454,6 +454,69 @@ extension CompanionGitHubLiveTests {
         await inspector.value
     }
 
+    @Test func timelineKeepsCommitsAndActionsWithoutDuplicatingDiscussion() async throws {
+        let session = try LiveSession()
+        defer { session.close() }
+        let api = GitHubAPI(GitHubRegistration(cli: session.app.site), transport: session.peer)
+        await session.peer.append([reply("""
+            [{"event":"committed","sha":"1234567","author":{"name":"A","date":"2026-01-01"},"message":"First"},
+             {"event":"commented"},{"event":"reviewed"},{"event":"review_requested","requested_team":{"slug":"mobile"}},
+             {"event":"labeled","label":{"name":"patch"}},{"event":"commit-commented","commit_id":"0123456789"},{"event":"merged"},{"event":"future_event"}]
+            """)])
+        var warnings: [String] = []
+        let result = try await api.activity(session.first, token: nil, warnings: &warnings)
+        #expect(result.map(\.event) == ["committed","review_requested","labeled","commit-commented","merged","future_event"])
+        #expect(result.map(\.detail) == ["First", "mobile", "patch", "0123456", nil, nil])
+        #expect(result.first?.created == "2026-01-01")
+        #expect(warnings.isEmpty)
+        #expect(await session.peer.requests.first?.url?.path == "/repos/tools/common/issues/1/timeline")
+    }
+
+    @Test func writePreflightRejectsRetargetedAndSelfReviewedPulls() async throws {
+        let session = try LiveSession()
+        defer { session.close() }
+        let registration = GitHubRegistration(cli: session.app.site)
+        let key = GitHubSnapshot.Key(account: .init(registration: registration, id: 1), pull: session.first, sha: head)
+        let identity = GitHubAPI.Identity(user: GitHubUser(id: 1, login: "fixture"), app: "GitHub CLI", appID: nil)
+        let api = GitHubAPI(registration, transport: session.peer)
+        await session.peer.append([reply(profile), metadata(1, sha: base), reply(profile), metadata(1),
+                                   reply(profile), metadata(1), reply(profile), metadata(1), reply(profile)])
+        for destination in ["main", "other"] {
+            await #expect(throws: GitHubError.moved) {
+                try await api.validate(.update, key: key, identity: identity, destination: destination)
+            }
+        }
+        await #expect(throws: GitHubError.denied) {
+            try await api.validate(.approve(""), key: key, identity: identity, destination: "main")
+        }
+        try await api.validate(.update, key: key, identity: identity, destination: "main")
+        #expect(await session.peer.responses.isEmpty)
+    }
+
+    @Test func cliWritesUseStdinAndNeverRetryRejectedRequests() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appending(path: "gh")
+        let script = #"""
+        #!/bin/sh
+        echo "$*" >> "$HOME/log"
+        /bin/cat > "$HOME/payload"
+        printf 'HTTP/2.0 409 Conflict\r\n\r\n{}'
+        exit 1
+        """#
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let pull = try #require(GitHubPull("https://github.com/tools/common/pull/1"))
+        let cli = GitHubCLI(site: pull.site, executable: executable, environment: ["HOME": directory.path])
+        let key = GitHubSnapshot.Key(account: .init(registration: .init(cli: pull.site), id: 1), pull: pull, sha: head)
+        await #expect(throws: GitHubError.moved) { try await cli.submit(.approve("Private note"), key: key) }
+        let args = try String(contentsOf: directory.appending(path: "log"), encoding: .utf8)
+        #expect(args == "api --hostname github.com --method POST --input - --include repos/tools/common/pulls/1/reviews\n")
+        let data = try Data(contentsOf: directory.appending(path: "payload"))
+        #expect(try JSONDecoder().decode([String: String].self, from: data)["body"] == "Private note")
+    }
+
     @Test func cliIdentityIsRecheckedBeforePublishingAndSitesCannotMix() async throws {
         let session = try LiveSession()
         defer { session.close() }
@@ -500,6 +563,7 @@ extension CompanionGitHubLiveTests {
           repos/tools/common/commits/\#(head)/check-runs\?*) echo '{"check_runs":[]}' ;;
           repos/tools/common/commits/\#(head)/status\?*) echo '{"sha":"\#(head)","statuses":[]}' ;;
           'repos/tools/common/pulls/1/files?per_page=100&page=1') printf '%s\n' '\#(file)' ;;
+          'repos/tools/common/issues/1/timeline?per_page=100&page=1') echo '[]' ;;
           'repos/tools/common/issues/1/comments?per_page=100&page=1') echo '[{"id":1,"body":"CLI conversation","created_at":"2025-01-01"}]' ;;
           'repos/tools/common/pulls/1/comments?per_page=100&page=1'|'repos/tools/common/pulls/1/reviews?per_page=100&page=1') echo '[]' ;;
           *) : > "$HOME/unexpected"; exit 1 ;;
@@ -545,19 +609,19 @@ extension CompanionGitHubLiveTests {
 }
 
 extension CompanionGitHubLiveTests {
-    @Test func returningToAnEvictedPreviewReloadsImmediately() async throws {
+    @Test func returningToARecentPreviewReusesTheVerifiedDetails() async throws {
         let session = try LiveSession()
         defer { session.close() }
         let (reader, peer) = (session.reader, session.peer)
         try await session.connect()
-        for pull in [session.first, session.second, session.first] {
+        for (index, pull) in [session.first, session.second, session.first].enumerated() {
             var content = viewer()
             content[3] = metadata(pull.number)
             content[content.count - 1] = metadata(pull.number)
-            await peer.append(content)
+            if index < 2 { await peer.append(content) }
             let inspector = Task { await reader.observe(pulls: [pull], active: true, focused: true) }
             try await session.eventually { reader.sessionDetails(pull) != nil }
-            #expect(reader.live.details.count == 1)
+            #expect(reader.live.details.count == min(index + 1, 2))
             #expect(await peer.responses.isEmpty)
             inspector.cancel()
             await inspector.value

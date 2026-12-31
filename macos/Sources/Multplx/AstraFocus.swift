@@ -50,7 +50,7 @@ private struct AstraKeyboardFocus: ViewModifier {
             // Disabling the native effect on an entire window also removes
             // accessibility targets from its scroll views. Only the focused
             // control has a system ring to replace.
-            .focusEffectDisabled(focused)
+            .focusEffectDisabled(focused || !(input ?? .shared).keyboard)
             .overlay {
                 if focused && enabled && (input ?? .shared).keyboard {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)

@@ -145,7 +145,7 @@ struct AstraMenu<Label: View>: View {
         Button(action: show) { label.contentShape(Rectangle()) }
             .astraButtonStyle(.plain)
             .disabled(!available)
-            .focusable(available)
+            .focusable(available).astraKeyboardFocus()
             .onKeyPress(keys: [.space, .return, .downArrow, .upArrow], phases: .down) { key in
                 guard key.modifiers.subtracting(.numericPad).isEmpty, available, !presented else { return .ignored }
                 show()

@@ -282,7 +282,23 @@ private struct ChatReaderEnd: NSViewRepresentable {
         }
     }
 
-    weak var end: NSView?
+    weak var end: NSView? {
+        didSet {
+            guard end !== oldValue else { return }
+            NotificationCenter.default.removeObserver(self, name: NSScrollView.didEndLiveScrollNotification, object: nil)
+            if end != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(rememberPassage(_:)),
+                    name: NSScrollView.didEndLiveScrollNotification, object: nil)
+            }
+        }
+    }
+
+    @objc private func rememberPassage(_ notification: Notification) {
+        guard let scroll = notification.object as? NSScrollView, scroll === end?.enclosingScrollView,
+              !following else { return }
+        passage = Passage(scroll)
+    }
+
     private var resizing: Resize?
     private var passage: Passage?
     var following = true {
@@ -299,6 +315,14 @@ private struct ChatReaderEnd: NSViewRepresentable {
         defer { previous = layout }
         guard let previous else { return false }
         let horizontal = previous.viewport.width != layout.viewport.width
+        // A late web measurement above the visible paragraph changes the
+        // document without resizing the viewport. Avoid traversing rows on scroll.
+        if !following, resizing == nil, previous.viewport == layout.viewport,
+           previous.document != layout.document, let end, let scroll = end.enclosingScrollView,
+           let passage, passage.row?.enclosingScrollView === scroll,
+           abs(scroll.contentView.bounds.minY - passage.original) < 1, !passage.matches(scroll) {
+            settleResize(end, from: previous.endOrigin, horizontal: false, preserve: true)
+        }
         if (following || horizontal), resizing == nil, previous.viewport != layout.viewport, let end {
             settleResize(end, from: previous.endOrigin, horizontal: horizontal)
         }
@@ -340,11 +364,11 @@ private struct ChatReaderEnd: NSViewRepresentable {
         following = ChatReaderLayout.reaches(document.frame.maxY, from: scroll.contentView.bounds.maxY)
     }
 
-    private func settleResize(_ end: NSView, from origin: CGFloat, horizontal: Bool) {
+    private func settleResize(_ end: NSView, from origin: CGFloat, horizontal: Bool, preserve: Bool = false) {
         guard let scroll = end.enclosingScrollView else { return }
         // Reuse the same row across divider drag updates unless the reader
         // scrolled to a different position. Never retain the row itself.
-        if !following, passage?.matches(scroll) != true { passage = Passage(scroll) }
+        if !preserve, !following, passage?.matches(scroll) != true { passage = Passage(scroll) }
         let request = Resize(from: origin, horizontal: horizontal, passage: passage)
         resizing = request
         // An intentional small scroll can land between the old and new ends.
@@ -376,6 +400,7 @@ private struct ChatReaderEnd: NSViewRepresentable {
             guard clip.bounds.minY != target else { return }
             clip.scroll(to: CGPoint(x: clip.bounds.minX, y: target))
             scroll.reflectScrolledClipView(clip)
+            if preserve { self.passage = Passage(scroll) }
         }
     }
 }

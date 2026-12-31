@@ -116,7 +116,7 @@ struct OrbitGallery: View {
                 .onChanged { pose.drag($0.translation.width) }
                 .onEnded { _ in pose.endDrag() })
             .astraKeyboardFocus()
-            .focusable()
+            .focusable().astraKeyboardFocus()
             .focused($focused)
             .onAppear { focused = true }
             .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home]) { press in

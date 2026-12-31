@@ -132,10 +132,15 @@ final class GitHubSessionPulls {
             inspected[pull] = nil
         }
         if let value {
-            // Keep heavyweight patches only for visible inspectors and the most recent result.
+            // Bound retained patches to a small working set within this identity/session.
             let focused = Set(subscriptions.values.filter(\.focused).flatMap(\.pulls))
-            details = details.filter { focused.contains($0.key) }
-            inspected = inspected.filter { focused.contains($0.key) }
+            if details[pull] == nil, details.count >= 6,
+               let victim = details.keys.filter({ !focused.contains($0) }).min(by: {
+                   (inspected[$0] ?? .distantPast) < (inspected[$1] ?? .distantPast)
+               }) {
+                details[victim] = nil
+                inspected[victim] = nil
+            }
             details[pull] = value
             inspected[pull] = now
         }

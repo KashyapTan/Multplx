@@ -87,6 +87,10 @@ struct ChatQueueComposer: View {
         let label = editing ? "Save edit" : active ? BusyFollowUp.title(for: mode) : "Send"
         let main = agent?.target.taskID == "main" || agent == nil
         let side = agent?.role == "side_chat"
+        let key = agent.flatMap { agent -> ThreadSuggestions.Key? in
+            guard !compact, !editing, canSend, controller.hasLiveSnapshot, let snapshot = controller.snapshot else { return nil }
+            return ThreadSuggestions.Key(agent, snapshot: snapshot)
+        }
         let cancel: (() -> Void)? = held.map { item in
             { QueueChange.cancel.perform(item, for: agent, controller: controller, drafts: drafts) }
         }
@@ -130,16 +134,11 @@ struct ChatQueueComposer: View {
                     return canSend
                 },
                 retainedDraft: message, recipient: side ? nil : agent, sideChat: side ? agent : nil, compact: compact,
+                localSuggestion: key.flatMap { controller.threadSuggestions.values[$0] },
                 canSuggest: {
                     guard !editing, drafts.edit == nil, !drafts.managing, drafts.draft === message,
                           canSend, let agent else { return false }
-                    // The current turn keeps its accepted delivery until its user
-                    // row settles. A local follow-up must still hide the offer.
-                    return drafts.deliveries.allSatisfy { delivery in
-                        delivery.state == .accepted && agent.state == "busy" && agent.messages.contains {
-                            $0.id == delivery.id && $0.role == "user" && $0.status == "sent"
-                        }
-                    }
+                    return drafts.deliveries.isEmpty && ComposerPromptSuggestion.eligible(agent)
                 },
                 settingsWritable: !compact || (stopTarget != nil && stopTarget == agent?.target), onQueue: onQueue,
                 onCheckDelivery: {
@@ -163,6 +162,10 @@ struct ChatQueueComposer: View {
             // A separate AppKit editor and undo history for each message.
             .id(ObjectIdentifier(message))
             .disabled(drafts.managing && editing)
+            .task(id: key) {
+                guard let key, let answer = agent?.messages.last(where: { $0.id == key.answer }) else { return }
+                await controller.threadSuggestions.load(key, answer: answer.text)
+            }
         }
         .font(.astra(.callout))
     }

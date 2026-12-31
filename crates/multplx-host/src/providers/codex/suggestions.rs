@@ -17,6 +17,7 @@ struct Fields {
 pub(super) struct Suggestion {
     client: Option<String>,
     confirmed: bool,
+    pub(super) has_answer: bool,
     pub(super) request: Option<u64>,
     deadline: Option<Instant>,
     cancel: Option<u64>,
@@ -73,7 +74,7 @@ impl Adapter {
         self.suggestion.deadline = Some(Instant::now() + Duration::from_secs(8));
         Some(Output::Send(
             json!({"id":self.next,"method":"thread/sample","params":{
-                "threadId":self.session,"expectedTurnId":self.turn,"allowInProgressTurn":true,
+                "threadId":self.session,"expectedTurnId":self.turn,"allowInProgressTurn":false,
                 "disableMcp":true,"effort":"low","turnTrigger":"automation","prompt":prompt
             }}),
         ))

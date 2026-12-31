@@ -86,6 +86,7 @@ struct ChatActionScope: Hashable {
         replies[key] = text.isEmpty ? nil : text
     }
     let drafts = ChatDraftShelf()
+    let threadSuggestions = ThreadSuggestions()
     let inboxDecisions = InboxDecisionState()
     let modelDecisions = ModelDecisionState()
 
@@ -107,7 +108,11 @@ struct ChatActionScope: Hashable {
             // Always advance the authoritative cursor. A clock tick, unrelated
             // project or evidence update alone does not invalidate every chat.
             let before = self.snapshot
-            let changed = before?.workspaceSessionID != snapshot.workspaceSessionID
+            if before?.workspaceSessionID != snapshot.workspaceSessionID || snapshot.promptSuggestionsEnabled != true {
+                self.threadSuggestions.reset()
+            }
+            let changed = before?.promptSuggestionsEnabled != snapshot.promptSuggestionsEnabled
+                || before?.workspaceSessionID != snapshot.workspaceSessionID
                 || before?.agents != snapshot.agents || before?.questions != snapshot.questions
                 || before?.providers != snapshot.providers || before?.modelRequests != snapshot.modelRequests
                 || before?.service != snapshot.service || before?.readOnly != snapshot.readOnly

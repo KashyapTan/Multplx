@@ -48,7 +48,8 @@ extension GitHubAPI {
     func discussion(_ pull: GitHubPull, token: String?, reviews: [Review],
                     warnings: inout [String]) async throws -> [GitHubPullComment] {
         var items = reviews.compactMap { review -> GitHubPullComment? in
-            guard let id = review.id, let body = review.body, !body.isEmpty else { return nil }
+            guard let id = review.id else { return nil }
+            let body = review.body ?? ""
             return GitHubPullComment(id: "review-\(id)", author: review.user?.login ?? "Unknown", body: body,
                                      created: review.submittedAt ?? "", path: nil, line: nil, reviewState: review.state)
         }

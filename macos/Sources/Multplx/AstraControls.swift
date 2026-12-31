@@ -114,7 +114,7 @@ struct AstraIconButton: View {
         .astraButtonStyle(.plain)
         .astraSelection(selected)
         .astraRenderTrace(.icon)
-        .focusable(enabled)
+        .focusable(enabled).astraKeyboardFocus()
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard enabled, press.modifiers.isEmpty else { return .ignored }
             action()
@@ -204,7 +204,7 @@ struct AstraDisclosure<Content: View>: View {
             }
             .astraButtonStyle(.plain)
             .astraSelection(false)
-            .focusable(enabled)
+            .focusable(enabled).astraKeyboardFocus()
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityHint(expanded ? "Hide details" : "Show details")

@@ -176,8 +176,13 @@ impl Adapter {
         });
         // During approval cancellation, serverRequest/resolved may follow
         // turn/completed. Check for outstanding effects *after* verification.
-        self.phase = Phase::Settling;
+        // A completed message can still be followed by more tools and
+        // answers. Only sample the provider's terminal, successful turn.
         let mut out = vec![];
+        if self.end == Some(End::Completed) && t["error"].is_null() && self.suggestion.has_answer {
+            out.extend(self.sample());
+        }
+        self.phase = Phase::Settling;
         if self.end == Some(End::Failed)
             && let Some(failure) = provider_error(&t["error"])
         {
@@ -439,11 +444,8 @@ impl Adapter {
                 // the sole request. Older peers omit the phase on answers.
                 let has_answer =
                     nonempty && matches!(answer, Event::FinalAnswer { .. } | Event::Final { .. });
-                let mut out = vec![event(answer)];
-                if has_answer {
-                    out.extend(self.sample());
-                }
-                Ok(out)
+                self.suggestion.has_answer |= has_answer;
+                Ok(vec![event(answer)])
             }
             "commandExecution" | "fileChange" | "dynamicToolCall" | "mcpToolCall" | "webSearch"
             | "imageGeneration" => {

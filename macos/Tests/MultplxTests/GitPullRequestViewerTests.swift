@@ -16,6 +16,36 @@ struct GitPullRequestViewerTests {
                                  issue: nil, loading: false)
     }
 
+    @Test func unifiedPatchCountsBothSidesAndResetsBetweenHunks() {
+        let lines = ["@@ -3,2 +8,2 @@", "-old", "+new", " context", "@@ -33 +48 @@", " next"]
+        let positions = GitPatchPreview.positions(lines)
+        #expect(positions.map(\.old) == [nil, 3, nil, 4, nil, 33])
+        #expect(positions.map(\.new) == [nil, nil, 8, 9, nil, 48])
+    }
+
+    @Test func reviewRequestsPinTheAccountAndHead() throws {
+        let item = try row(17, .open)
+        let account = GitHubAccount(registration: GitHubRegistration(cli: item.id.site), id: 1)
+        let key = GitHubSnapshot.Key(account: account, pull: item.id, sha: String(repeating: "a", count: 40))
+        for (action, path, field) in [(PullAction.approve("LGTM"), "reviews", "commit_id"),
+                                      (.merge("squash"), "merge", "sha"), (.update, "update-branch", "expected_head_sha")] {
+            let write = try GitHubCLI.PullWrite(action, key: key)
+            #expect(write.endpoint == "repos/tools/common/pulls/17/" + path)
+            #expect(write.method == (path == "reviews" ? "POST" : "PUT"))
+            let payload = try JSONDecoder().decode([String:String].self, from: write.body)
+            #expect(payload[field] == key.sha)
+            if path == "reviews" { #expect(payload["event"] == "APPROVE" && payload["body"] == "LGTM") }
+        }
+        #expect(throws: GitHubError.invalid) { try GitHubCLI.PullWrite(.merge("unsupported"), key: key) }
+    }
+
+    @Test func botCommentsRenderDisclosuresAndPreserveLiteralCode() {
+        let sections = PullRequestMarkdown.sections("<!-- hidden -->\n<details>\n<summary>Results</summary>\n**Passed**\n</details>\n~~~html\n<!-- literal -->\n~~~")
+        #expect(sections.map(\.title) == ["Results", nil])
+        #expect(sections.first?.body == "**Passed**")
+        #expect(sections.last?.body.contains("<!-- literal -->") == true)
+    }
+
     @Test func persistentIdentityAndOfficialStateArtwork() throws {
         let widget = WidgetKind.gitPullRequests
         #expect(widget.title == "Git" && widget.briefTitle == "Git")
@@ -93,7 +123,7 @@ struct GitPullRequestViewerTests {
     }
 
     @Test(arguments: [CGFloat(420), 1280])
-    func readerUsesWindowSpaceWithLiteralDiscussionAndReadOnlyDiff(width: CGFloat) async throws {
+    func readerUsesWindowSpaceWithRenderedDiscussionAndReadOnlyDiff(width: CGFloat) async throws {
         let row = try row(17, .open)
         let summary = try #require(row.summary)
         let account = GitHubAccount(registration: GitHubRegistration(cli: row.id.site), id: 1)
@@ -108,7 +138,7 @@ struct GitPullRequestViewerTests {
                                    patch: nil, additions: 0, deletions: 0, truncated: false)
         let comment = GitHubPullComment(id: "1", author: "sam", body: "Check this line.", created: summary.updated,
                                         path: file.path, line: 1, reviewState: nil)
-        let text = "[Local file](file:///sample) ![tracker](https://example.test/icon.png)"
+        let text = "[Local file](file:///sample)"
         let details = GitHubPullDetails(summary: summary, snapshot: snapshot, body: text,
                                         files: [file, image], comments: [comment])
         let source = ReadingSource()
@@ -122,8 +152,8 @@ struct GitPullRequestViewerTests {
             .environment(\.accessibilityEnabled, true).textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { _ in .discarded }), width: width, height: 800)
         defer { view.close() }
-        try await view.wait(for: "summary and literal markdown") {
-            view.displayedText(text) != nil && view.displayedText("Sam · approved") != nil
+        try await view.wait(for: "summary and rendered markdown") {
+            view.displayedText("Local file") != nil && view.displayedText("Sam") != nil
         }
         try view.checkPullInspectorBounds()
         #expect(WidgetInspectorStyle.sidebar.width(in: CGSize(width: 1280, height: 800)) == 550.4)
@@ -148,7 +178,7 @@ struct GitPullRequestViewerTests {
             view.displayedText("No patch available. Open on GitHub for the full change.") != nil
         }
         try await view.pressWidget("Summary")
-        try await view.wait(for: "back to summary") { view.displayedText(text) != nil }
+        try await view.wait(for: "back to summary") { view.displayedText("Local file") != nil }
     }
 }
 

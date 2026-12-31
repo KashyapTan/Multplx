@@ -55,7 +55,7 @@ actor GitHubAPI {
     enum Resource: Sendable {
         case repositories(UInt64), open(GitHubRepository)
         case profile, installations, pull(GitHubPull), checks(GitHubPull, String), statuses(GitHubPull, String), reviews(GitHubPull)
-        case files(GitHubPull), conversation(GitHubPull), inline(GitHubPull)
+        case timeline(GitHubPull), files(GitHubPull), conversation(GitHubPull), inline(GitHubPull)
         func url(_ site: GitHubSite, page: Int?) throws -> URL {
             let path: String
             var query: [URLQueryItem] = []
@@ -71,13 +71,14 @@ actor GitHubAPI {
                 query = [.init(name: "state", value: "open"), .init(name: "per_page", value: "30")]
             case .profile: path = "user"
             case .installations: path = "user/installations"
-            case .pull(let pr), .reviews(let pr), .files(let pr), .conversation(let pr), .inline(let pr):
+            case .pull(let pr), .reviews(let pr), .files(let pr), .conversation(let pr), .inline(let pr), .timeline(let pr):
                 guard site == pr.site else { throw GitHubError.configuration }
                 let pull = "repos/\(pr.repo)/pulls/\(pr.number)"
                 switch self {
                 case .reviews: path = pull + "/reviews"
                 case .files: path = pull + "/files"
                 case .inline: path = pull + "/comments"
+                case .timeline: path = "repos/\(pr.repo)/issues/\(pr.number)/timeline"
                 case .conversation: path = "repos/\(pr.repo)/issues/\(pr.number)/comments"
                 default: path = pull
                 }
