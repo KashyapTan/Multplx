@@ -85,11 +85,13 @@ class Evidence(unittest.TestCase):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
                 self.assertEqual(set(ui), {native.SMOKE, existing, expected})
 
-    def test_header_controls_select_both_regressions_without_test_edits(self):
+    def test_pointer_changes_cover_the_affected_controls_without_test_edits(self):
         header = {"testChatKeepsItsNavigationFixture", "testLightSystemKeepsLightHeaderFixture"}
         menu = {"testMenuBarActivityAndReopenFixture", "testMenuBarActivityStaysFixture"}
-        available = {native.SMOKE} | header | menu
-        for source, expected in (("WorkspaceToolbar", header), ("StatusPopupWindow", menu)):
+        previews = {"testInlineDiagramsFixture"}
+        available = {native.SMOKE} | header | menu | previews
+        for source, expected in (("WorkspaceToolbar", header), ("StatusPopupWindow", menu),
+                                 ("AstraPointerHover", header | previews)):
             with self.subTest(source=source):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
                 self.assertEqual(set(ui), {native.SMOKE} | expected)
