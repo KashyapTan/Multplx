@@ -187,15 +187,27 @@ extension WorkspaceUITestCase {
 
     @MainActor
     func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
-        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
-            .withOffset(CGVector(dx: -1, dy: 0))
-        // Live resize can coalesce the last drag events. Even XCUI's slow
-        // preset moves up to six points between samples under load.
-        let destination = edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0))
-        edge.click(forDuration: 0.2, thenDragTo: destination,
-                   withVelocity: XCUIGestureVelocity(rawValue: 75), thenHoldForDuration: 0.2)
+        let tolerance: CGFloat = 6
+        // A long live resize can stop short. Measure the actual frame after
+        // dragging the right edge and correct any remaining error from the left.
+        func drag(rightEdge: Bool, by delta: CGFloat) {
+            let direction: CGFloat = rightEdge ? 1 : -1
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: rightEdge ? 1 : 0, dy: 0.65))
+                .withOffset(CGVector(dx: -direction, dy: 0))
+            let destination = edge.withOffset(CGVector(dx: direction * delta, dy: 0))
+            edge.click(forDuration: 0.2, thenDragTo: destination,
+                       withVelocity: XCUIGestureVelocity(rawValue: 75), thenHoldForDuration: 0.2)
+        }
+        let delta = width - window.frame.width
+        if abs(delta) >= tolerance {
+            drag(rightEdge: true, by: delta)
+            let remaining = width - window.frame.width
+            if abs(remaining) >= tolerance && abs(remaining) < abs(delta) {
+                drag(rightEdge: false, by: remaining)
+            }
+        }
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(window.frame.width - width) < 6
+            abs(window.frame.width - width) < tolerance
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed,
                        "Requested width \(width), measured \(window.frame.width)")
