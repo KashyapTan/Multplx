@@ -11,13 +11,13 @@ extension MultplxUITests {
         let identifiedItem = app.descendants(matching: .any).matching(identifier: "multplx-status-item").firstMatch
         let statusItem = identifiedItem.exists ? identifiedItem : app.statusItems["Multplx"].firstMatch
         XCTAssertTrue(statusItem.existsOrWait(timeout: 5))
-        XCTAssertTrue(statusItem.isHittable)
+        XCTAssertTrue(statusItem.wait(for: \.isHittable, toEqual: true, timeout: 5))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
 
         let helper = try launchOtherApp(windowed: true)
         XCTAssertTrue(helper.windows["Windowed fixture ready"].existsOrWait(timeout: 8))
-        XCTAssertTrue(statusItem.isHittable)
+        XCTAssertTrue(statusItem.wait(for: \.isHittable, toEqual: true, timeout: 5))
         statusItem.click()
         let open = app.buttons["Open workspace"]
         XCTAssertTrue(open.existsOrWait(timeout: 5))
