@@ -4,9 +4,19 @@ use super::*;
 use serde_json::{Value, json};
 use std::time::Instant;
 
-// Cursor starts a fresh ACP process, verifies the account and negotiates
-// model options before generating text. Keep one bounded attempt per turn.
-pub(crate) const CURSOR_BUDGET: Duration = Duration::from_secs(40);
+// A fresh ACP process verifies the account and negotiates model options.
+// Bound startup separately so it cannot consume Cursor's generation window.
+const CURSOR_STARTUP: Duration = Duration::from_secs(40);
+const CURSOR_REPLY: Duration = Duration::from_secs(80);
+pub(crate) const CURSOR_BUDGET: Duration = CURSOR_STARTUP.saturating_add(CURSOR_REPLY);
+
+fn reply_deadline(provider: &str, startup_end: Instant, ready: Instant) -> Instant {
+    if provider == "cursor" {
+        ready + CURSOR_REPLY
+    } else {
+        startup_end
+    }
+}
 
 pub(crate) fn predict(config: Config, source: &str, current: impl Fn() -> bool) -> Option<String> {
     if !current()
@@ -26,12 +36,12 @@ pub(crate) fn predict(config: Config, source: &str, current: impl Fn() -> bool) 
     {
         return None;
     }
-    let budget = if config.provider == "cursor" {
-        CURSOR_BUDGET
-    } else {
-        Duration::from_secs(20)
-    };
-    let end = Instant::now() + budget;
+    let end = Instant::now()
+        + if config.provider == "cursor" {
+            CURSOR_STARTUP
+        } else {
+            Duration::from_secs(20)
+        };
     let mut driver = Driver::spawn(config).ok()?;
     let result = driver.predict_text(source, end, &current);
     driver.stop().ok()?;
@@ -42,7 +52,7 @@ impl Driver {
     fn predict_text(
         &mut self,
         source: &str,
-        end: Instant,
+        mut end: Instant,
         current: &impl Fn() -> bool,
     ) -> Option<String> {
         let mut events = self.open().ok()?;
@@ -110,6 +120,9 @@ impl Driver {
                         return sample_text(&frame, source).map(str::to_owned);
                     }
                 }
+                let now = Instant::now();
+                end.checked_duration_since(now)?;
+                end = reply_deadline(config.provider.as_str(), end, now);
                 sent = true;
                 self.input(Input::Start {
                     id: "prediction".into(),
@@ -138,6 +151,21 @@ fn sample_text<'a>(frame: &'a Value, turn: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_startup_does_not_consume_the_only_prediction_attempt() {
+        let start = Instant::now();
+        let ready = start + Duration::from_secs(5);
+        let deadline = reply_deadline("cursor", start + CURSOR_STARTUP, ready);
+        assert!(deadline > ready + Duration::from_secs(75));
+        assert!(deadline <= start + CURSOR_BUDGET);
+        for other in ["codex", "claude"] {
+            assert_eq!(
+                reply_deadline(other, start + Duration::from_secs(20), ready),
+                start + Duration::from_secs(20)
+            );
+        }
+    }
 
     #[test]
     fn on_demand_sample_requires_matching_response_and_latest_turn() {

@@ -321,6 +321,16 @@ fn main() {
             "session/prompt" => {
                 assert_eq!(p["sessionId"], trace.session);
                 assert!(trace.turn.is_empty(), "second prompt on same ACP process");
+                if trace.controls.join("predict-only").exists() {
+                    assert_eq!(p["prompt"].as_array().unwrap().len(), 1);
+                    assert_eq!(
+                        p["prompt"]
+                            .to_string()
+                            .matches("Predict the next message")
+                            .count(),
+                        1
+                    );
+                }
                 trace.turn = id.as_str().unwrap().to_owned();
                 let text = p["prompt"].as_array().unwrap().last().unwrap()["text"]
                     .as_str()

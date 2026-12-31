@@ -57,7 +57,7 @@ public struct HostOperation: Sendable {
         name = (op == "settings" || op == "update") && !action.isEmpty ? op + "." + action : op
         switch name {
         case "health": deadline = 5
-        case "read_prompt_suggestion": deadline = 50 // Allow the host’s 45s inspection to finish.
+        case "read_prompt_suggestion": deadline = 130 // Allow the host’s 125s inspection to finish.
         case "update_provider_cli": deadline = 720
         case "adopt_provider": deadline = envelope?.install_with_homebrew == true ? 720 : 120
         case "connect", "settings.library_auth", "settings.library_environment": deadline = 180

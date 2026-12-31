@@ -133,7 +133,9 @@ impl Host {
                 target,
                 &agent.provider,
                 &agent.role,
-                PREDICT,
+                // Cursor includes these instructions in every ACP prompt
+                // without system append. The prediction input already has them.
+                if cursor { "" } else { PREDICT },
                 &cwd,
                 Some(model),
                 codex && chat.workspace_edit() && checkout.is_some(),
