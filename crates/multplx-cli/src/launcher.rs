@@ -4404,6 +4404,16 @@ pub(crate) fn run_installer(args: &[OsString]) -> i32 {
             approved_users.as_ref(),
         )
         .map_err(|message| (1, message))?;
+        if options.upgrade && verified_package.is_none() {
+            multplx_domain::lifecycle::home_seed::migrate_source_homes(&root, &home).map_err(
+                |error| {
+                    (
+                        1,
+                        format!("source upgraded but private links need reconciliation: {error}"),
+                    )
+                },
+            )?;
+        }
         if cleanup_consent
             && let Some(plan) = &cleanup_plan
             && plan.actionable()

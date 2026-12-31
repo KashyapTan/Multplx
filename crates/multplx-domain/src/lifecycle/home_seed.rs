@@ -84,23 +84,95 @@ pub fn read_home_allocation(data: &Path, id: &str) -> Result<Option<HomeAllocati
     Ok(Some(allocation))
 }
 
+// The previous updater refreshes links *before* it installs the new executable.
+// Run this in the new installer as well, without a second checkout update. Only
+// old, exact links are eligible, including a now-dangling .agents symlink.
+fn relocate_instruction_links(home: &Path, root: &Path, runtime: &Path) -> Result<bool, String> {
+    if root == runtime {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for name in ["AGENTS.md", ".agents"] {
+        let link = home.join(name);
+        if fs::read_link(&link).is_ok_and(|target| target == root.join(name)) {
+            let destination = runtime.join(name);
+            if !(runtime.join("AGENTS.md").is_file() && runtime.join(".agents/skills").is_dir()) {
+                return Err("runtime instructions or skills unavailable".into());
+            }
+            replace_instruction_alias(&link, &resolved(&destination))?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Migrate active private allocations, including those owned by another
+/// standing agent. Never treat a path in a registry alone as ownership.
+pub fn migrate_source_homes(root: &Path, owner: &Path) -> Result<(), String> {
+    let runtime = multplx_core::paths::cli_runtime(root);
+    if runtime == root {
+        return Ok(());
+    }
+    let mut pending = vec![resolved(owner)];
+    let mut seen = BTreeSet::new();
+    while let Some(home) = pending.pop() {
+        let data = home.join("data");
+        if !seen.insert(home.clone()) || !data.is_dir() || resolved(&data) != data {
+            continue;
+        }
+        let context = super::fast_forward::Context {
+            root: root.to_owned(),
+            home,
+            marker: MARKER.to_owned(),
+        };
+        for entry in fs::read_dir(&data).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(".home-allocation-"))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let Ok(Some(allocation)) = read_home_allocation(&data, id) else {
+                continue;
+            };
+            let child = &allocation.binding.path;
+            if allocation.git_allocation.is_some()
+                || allocation.runtime_root != root
+                || allocation.binding.owner_home != context.home
+                || verify_active_home(&allocation).is_err()
+                || super::fast_forward::validate_daemon_home(&context, id, child).is_err()
+            {
+                continue;
+            }
+            let _lock = home_publication_lock(&data, &allocation.binding)?;
+            let current = read_home_allocation(&data, id)?.ok_or("home allocation disappeared")?;
+            if current.runtime_root == root && current.git_allocation.is_none() {
+                verify_active_home(&current)?;
+                relocate_instruction_links(child, root, &runtime)?;
+                pending.push(child.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Keep private homes attached to the installed contract and harness skill paths.
 /// Only replace a legacy copy when its bytes match the current runtime; retain
 /// unknown local instructions rather than overwriting user-owned material.
-pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), String> {
+pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<bool, String> {
     let runtime = multplx_core::paths::cli_runtime(root);
     let contract = resolved(&runtime.join("AGENTS.md"));
     if !contract.is_file() {
         return Err("runtime contract unavailable".into());
     }
+    let moved = relocate_instruction_links(home, &resolved(root), &resolved(&runtime))?;
     let agents = home.join("AGENTS.md");
     match fs::symlink_metadata(&agents) {
         Ok(meta) if meta.file_type().is_symlink() => {
             let target = fs::read_link(&agents).map_err(|e| e.to_string())?;
-            // Before the split, source installs linked the checkout's own AGENTS.md.
-            if runtime != root && target == resolved(root).join("AGENTS.md") {
-                replace_instruction_alias(&agents, &contract)?;
-            } else if target != contract {
+            if target != contract {
                 return Err(
                     "AGENTS.md points outside the installed contract; retained for reconciliation"
                         .into(),
@@ -132,14 +204,6 @@ pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), Stri
         _ => return Err("unsafe .claude directory; retained for reconciliation".into()),
     }
     let skill_root = runtime.join(".agents");
-    let alias = home.join(".agents");
-    // The old, exactly-owned link may now dangle. Never retarget unrelated links.
-    if runtime != root && fs::read_link(&alias).is_ok_and(|p| p == resolved(root).join(".agents")) {
-        if !skill_root.join("skills").is_dir() {
-            return Err("runtime skills unavailable".into());
-        }
-        replace_instruction_alias(&alias, &resolved(&skill_root))?;
-    }
     let skills = home.join(".agents/skills");
     if skills.is_dir() {
         if resolved(&skills) != resolved(&skill_root.join("skills")) {
@@ -151,7 +215,7 @@ pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), Stri
             &skills,
         )?;
     }
-    Ok(())
+    Ok(moved)
 }
 
 fn replace_instruction_alias(path: &Path, target: &Path) -> Result<(), String> {

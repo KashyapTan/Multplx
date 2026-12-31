@@ -286,6 +286,64 @@ test_managed_clone_and_linked_worktree_refusal() {
   pass "managed mode separates clean runtime/home and linked task roots refuse"
 }
 
+# The old updater performs its refresh before it rebuilds. The first code
+# aware of the new layout is the resulting launcher-install --upgrade.
+test_upgrade_retargets_existing_private_homes() {
+  local case_dir="$TMP_ROOT/moved-runtime" root="$TMP_ROOT/old-runtime" owner="$TMP_ROOT/owner" home
+  make_runtime "$root"
+  mkdir -p "$case_dir" "$owner"/{data,state,config,projects}
+  local args=(--root "$root" --home "$owner" --bin-dir "$case_dir/bin" \
+              --config-dir "$case_dir/config" --data-dir "$owner/data")
+  "$INSTALLER" "${args[@]}" >/dev/null || fail "could not install the flat layout"
+  python3 - "$root" "$owner" "$case_dir" <<'PY' || fail "could not register private homes"
+from pathlib import Path
+import json
+import sys
+
+root, owner, folder = map(Path, sys.argv[1:])
+def register(parent, name, state='active', valid=True):
+    home = folder / name
+    for sub in ('state', 'config', 'data', 'projects'):
+        (home / sub).mkdir(parents=True)
+    (home / '.mx-daemon-home').write_text(name + '\n')
+    for entry in ('bin', 'AGENTS.md', '.agents'):
+        (home / entry).symlink_to(root / entry)
+    identity = home.stat()
+    record = dict(version=1, binding=dict(id=name, owner_home=str(parent), path=str(home),
+                  lease_id="fixture", generation=1), state=state, runtime_root=str(root),
+                  directory_identity=[identity.st_dev, identity.st_ino if valid else 0])
+    (parent / 'data' / f'.home-allocation-{name}.json').write_text(json.dumps(record))
+    with (parent / 'data/daemons.md').open('a') as registry:
+        registry.write(f'- {name} - {name} (home: {home}; scope: test; projects: none; added 2026-01-01)\n')
+    return home
+
+child = register(owner, 'child')
+register(child, 'nested')
+register(owner, 'retired', state='retired')
+register(owner, 'replaced', valid=False)
+custom = register(owner, 'custom')
+(custom / 'AGENTS.md').unlink()
+(custom / 'AGENTS.md').write_text('my private instructions\n')
+PY
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$case_dir/previous-skills"
+  printf '# Developing\n' >"$root/AGENTS.md"
+  "$INSTALLER" --upgrade "${args[@]}" >/dev/null || fail "first upgrade failed"
+  for home in child nested; do
+    [ "$(readlink "$case_dir/$home/AGENTS.md")" = "$root/cli/Runtime/AGENTS.md" ] \
+      && [ "$(readlink "$case_dir/$home/.agents")" = "$root/cli/Runtime/.agents" ] \
+      && [ -d "$case_dir/$home/.agents/skills" ] || fail "upgrade left $home on the old layout"
+  done
+  for home in retired replaced; do
+    [ "$(readlink "$case_dir/$home/AGENTS.md")" = "$root/AGENTS.md" ] \
+      && [ "$(readlink "$case_dir/$home/.agents")" = "$root/.agents" ] \
+      || fail "upgrade changed $home without an active lease"
+  done
+  [ "$(cat "$case_dir/custom/AGENTS.md")" = "my private instructions" ] || fail "local contract overwritten"
+  pass "one source upgrade redirects only owned private instruction and skill links"
+}
+
 test_source_contract_isolated_from_contributor_guidance() {
   local root="$TMP_ROOT/source-runtime" case_dir="$TMP_ROOT/source-case" harness record
   make_runtime "$root"
@@ -304,6 +362,11 @@ test_source_contract_isolated_from_contributor_guidance() {
       || fail "$harness changed the source or state owner"
     cmp -s "$(cat "$record/cwd")/AGENTS.md" "$ROOT/cli/Runtime/AGENTS.md" || fail "wrong CLI instructions"
     [ -x "$(cat "$record/cwd")/bin/mx-lock.sh" ] || fail 'source hook cannot locate the CLI scripts'
+    if [ "$harness" = codex ]; then
+      grep -Fxq 'project_root_markers=[]' "$record"/arg.* || fail 'Codex still discovers the contributor guide'
+    elif grep -Fxq 'project_root_markers=[]' "$record"/arg.*; then
+      fail "Codex discovery setting reached $harness"
+    fi
   done
   mv "$root/cli/Runtime/AGENTS.md" "$root/cli/Runtime/missing"
   if PATH="$case_dir/fakebin:/usr/bin:/bin" MX_FAKE_HARNESS_RECORD="$case_dir/broken" \
@@ -659,6 +722,7 @@ test_atomic_interruption_recovery
 test_verified_artifact_upgrade_and_broken_download_recovery
 test_plan13_adapters_are_exec_only
 test_managed_clone_and_linked_worktree_refusal
+test_upgrade_retargets_existing_private_homes
 test_source_contract_isolated_from_contributor_guidance
 test_harness_cwd_arguments_environment_and_backend
 test_workspace_default_and_explicit_shell_grammar

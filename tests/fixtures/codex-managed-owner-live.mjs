@@ -1,5 +1,5 @@
 // Real Codex CLI with a synthetic localhost Responses model and disposable homes.
-// Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX]
+// Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX] [--source-upgrade]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 
 const [source, codex, mx = source + '/target/release/mx'] = process.argv.slice(2);
+const sourceUpgrade = process.argv[5] === '--source-upgrade';
 assert(
   [source, codex, mx].every((path) => path?.startsWith('/')),
   'Use absolute executable and repository paths.',
@@ -40,7 +41,7 @@ for (const name of ['.agents', 'AGENTS.md'])
 for (const path of [binary, launcher]) fs.copyFileSync(mx, path);
 for (const path of [pkg + '/.multplx-config', lab + '/bin/.multplx-config'])
   fs.writeFileSync(path, cfg + '\n');
-fs.writeFileSync(pkg + '/.multplx-release', '0.1.0\n');
+if (!sourceUpgrade) fs.writeFileSync(pkg + '/.multplx-release', '0.1.0\n');
 fs.writeFileSync(cfg + '/root', pkg + '\n');
 fs.writeFileSync(cfg + '/home', home + '\n');
 fs.writeFileSync(
@@ -339,7 +340,44 @@ function terminate(route) {
   } catch {}
 }
 
-try {
+async function verifySourceUpgrade() {
+  async function launch(name, cwd, thread) {
+    phase = name;
+    phaseCount = 0;
+    const owner = start(launcher, ['chat', 'codex', '--mx-app-server', ...(thread ? [thread] : [])]);
+    await wait(() => completions.includes(name) || !children.has(owner), name);
+    assert(completions.includes(name), readMaybe(lab + '/process.log').slice(-500));
+    const route = ready();
+    assert.equal(route.cwd, cwd);
+    if (thread) assert.equal(route.thread, thread);
+    const input = JSON.stringify(requests.find((r) => r.phase === name).data.input);
+    assert(input.includes('fixture-operating-contract'), 'missing runtime instructions');
+    assert(!input.includes('fixture-contributor-guide'), 'inherited the developer AGENTS.md');
+    // The HTTP response precedes the provider's turn-completed event.
+    await wait(() => {
+      const stop = main('--mx-codex-stop', route.thread, route.socket);
+      if (stop.status === 3 && stop.stderr.includes('active turn')) return false;
+      assert.equal(stop.status, 0, stop.stderr);
+      return true;
+    }, 'idle owner');
+    await wait(() => !children.has(owner), 'owner exit');
+    return route.thread;
+  }
+
+  fs.appendFileSync(pkg + '/AGENTS.md', '\nfixture-operating-contract\n');
+  const thread = await launch('before-move', pkg);
+  const runtime = pkg + '/cli/Runtime';
+  fs.mkdirSync(runtime, { recursive: true });
+  for (const name of ['AGENTS.md', '.agents']) fs.renameSync(pkg + '/' + name, runtime + '/' + name);
+  for (const name of ['bin', 'share']) fs.symlinkSync('../../' + name, runtime + '/' + name);
+  fs.writeFileSync(pkg + '/AGENTS.md', 'fixture-contributor-guide\n');
+  await launch('after-move', runtime, thread);
+  await launch('new-source-thread', runtime);
+  console.log('Preserved the thread and isolated its operating instructions after a source upgrade.');
+}
+
+async function verifyOwner() {
+  if (sourceUpgrade) assert.equal(run('git', ['init', '-q', pkg]).status, 0);
   const rejected = main('--mx-app-server');
   assert.equal(rejected.status, 2, rejected.stderr);
   assert.match(rejected.stderr, /need native review/);
@@ -371,6 +409,7 @@ try {
     mergeStrategy: 'replace',
   });
   preflight.child.kill('SIGTERM');
+  if (sourceUpgrade) return verifySourceUpgrade();
   const first = start(launcher, ['chat', 'codex', '--mx-app-server']);
   await wait(() => fs.existsSync(state + '/.codex-idle-hook-ready.json'), 'managed readiness');
   const firstRoute = ready();
@@ -693,6 +732,10 @@ try {
     ),
   );
   console.log('managed live evidence ' + lab + '/success.json');
+}
+
+try {
+  await verifyOwner();
 } catch (error) {
   console.error(error.stack);
   console.error(readMaybe(state + '/.codex-managed-start-error'));

@@ -1377,6 +1377,11 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
         command.args([OsString::from("--sandbox"), OsString::from("enabled")]);
     }
     command.args(primary_args);
+    if harness == "codex" && runtime != root {
+        // Limit Codex project discovery to the operating contract. A nested
+        // cwd alone still inherits the Git checkout's contributor AGENTS.md.
+        command.args(["-c", "project_root_markers=[]"]);
+    }
     command.args(&codex_bundle);
     let skills = match multplx_core::skills::Catalog::primary(&root, &home)
         .and_then(|catalog| catalog.project(harness, &runtime, None))
@@ -1480,7 +1485,7 @@ pub fn run(harness: &str, args: &[OsString]) -> i32 {
     }
     drop(gate_dir);
     if let Some(launch) = &managed
-        && let Err(message) = launch.boot(&home, &real, &mut child)
+        && let Err(message) = launch.boot(&root, &home, &real, &mut child)
     {
         let _ = child.kill();
         let _ = child.wait();

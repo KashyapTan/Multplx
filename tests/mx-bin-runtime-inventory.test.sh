@@ -81,3 +81,30 @@ done
   || inventory_fail "ABI refusal dispatched a wrapper command before compatibility was proven"
 [ "$FAILED" -eq 0 ] || exit 1
 pass "cutover wrappers reject stale runtimes once without recursive dispatch"
+
+# The source runtime reaches bin through a directory link. Check both the
+# selected executable and the source owner seen by the dispatched command.
+ABI_FIXTURE=$(cd "$ABI_FIXTURE" && pwd -P)
+mkdir -p "$ABI_FIXTURE/cli/Runtime" "$ABI_FIXTURE/target/release"
+ln -s ../../bin "$ABI_FIXTURE/cli/Runtime/bin"
+cp "$ROOT"/bin/mx-{turnend-guard,codex-idle,watch-checkpoint,guard,status-snapshot,doctor,system-snapshot}.sh "$ABI_FIXTURE/bin/"
+cat >"$ABI_FIXTURE/target/release/mx" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = runtime-abi ]; then echo multplx-rust-runtime-1; exit 0; fi
+printf '%s:%s:%s\n' "$0" "$MX_RUST_SOURCE_ROOT" "$2"
+SH
+chmod +x "$ABI_FIXTURE/target/release/mx"
+cp "$ABI_FIXTURE/target/release/mx" "$ABI_FIXTURE/alternate"
+for entry in "$ABI_FIXTURE" "$ABI_FIXTURE/cli/Runtime"; do
+  for adapter in mx-{session-start,bootstrap,doctor,status-snapshot,system-snapshot,turnend-guard,watch-checkpoint,guard,codex-idle}.sh; do
+    for binary in "$ABI_FIXTURE/target/release/mx" "$ABI_FIXTURE/alternate"; do
+      output=$(
+        unset MX_ROOT_OVERRIDE MX_RUST_SOURCE_ROOT MX_RUST_BIN
+        if [ "$binary" = "$ABI_FIXTURE/alternate" ]; then export MX_RUST_BIN="$binary"; fi
+        "$entry/bin/$adapter"
+      ) || fail "$adapter did not dispatch via $entry"
+      [ "$output" = "$binary:$ABI_FIXTURE:$adapter" ] || fail "$adapter resolved a different owner: $output"
+    done
+  done
+done
+pass "flat and nested bin adapters use the physical source owner with or without a binary override"

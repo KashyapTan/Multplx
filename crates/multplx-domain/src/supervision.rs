@@ -1533,7 +1533,23 @@ fn pretool_denial(denial: &multplx_core::command_policy::Denial, claude: bool) -
 /// Preserve the retired delegation-hook grammar while applying the one
 /// retained product permission boundary to shell commands.
 #[must_use]
-pub fn subagent_guard(args: &[String], payload: &str, _root: &Path) -> CommandResult {
+pub fn subagent_guard(args: &[String], payload: &str, root: &Path) -> CommandResult {
+    // A running Codex primary retains its old PreToolUse commands. The first
+    // two skip a cwd without .codex/hooks.json, but this stable hook still
+    // runs. Bridge only that primary until it restarts in the new runtime.
+    if args.is_empty()
+        && env::var("MX_CODEX_IDLE_CLI").as_deref() == Ok("1")
+        && env::var_os("MX_TASK_ID").is_none_or(|id| id.is_empty())
+        && multplx_core::paths::cli_runtime(root) != root
+        && env::current_dir().is_ok_and(|cwd| root.canonicalize().is_ok_and(|source| source == cwd))
+    {
+        for policy in [PretoolPolicy::WatcherArm, PretoolPolicy::PersistentCd] {
+            let decision = pretool_guard(policy, args, payload, root);
+            if decision.status != 0 {
+                return decision;
+            }
+        }
+    }
     let mut command = None;
     let mut tool = None;
     let mut claude = false;

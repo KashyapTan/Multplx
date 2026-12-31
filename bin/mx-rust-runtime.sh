@@ -10,7 +10,7 @@ mx_rust_runtime_bin() {
   script_dir=${BASH_SOURCE[0]%/*}
   [ "$script_dir" != "${BASH_SOURCE[0]}" ] || script_dir=.
   script_dir=$(CDPATH='' cd -- "$script_dir" 2>/dev/null && pwd) || return 1
-  root=${MX_RUST_SOURCE_ROOT:-${MX_ROOT_OVERRIDE:-$(cd "$script_dir/.." && pwd)}}
+  root=${MX_RUST_SOURCE_ROOT:-${MX_ROOT_OVERRIDE:-$(cd -P "$script_dir/.." && pwd -P)}}
   if [ -n "${MX_RUST_BIN:-}" ]; then
     candidate=$MX_RUST_BIN
   else

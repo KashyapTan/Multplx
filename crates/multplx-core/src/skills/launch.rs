@@ -66,14 +66,17 @@ impl Skill {
 #[derive(Clone, Copy)]
 pub(super) enum RuleScope<'a> {
     Universal,
+    Builtins,
     Checkout(&'a Path),
     Assignment(&'a Path),
 }
 
 impl RuleScope<'_> {
-    fn applies(self, project: Option<&Path>) -> bool {
+    fn applies(self, skill: &Skill) -> bool {
+        let project = skill.project.as_deref();
         match self {
             Self::Universal => true,
+            Self::Builtins => skill.source == "builtin",
             Self::Checkout(checkout) => project == Some(checkout),
             Self::Assignment(checkout) => project.is_none_or(|owner| owner == checkout),
         }
@@ -100,17 +103,28 @@ impl Catalog {
                 self.apply_native(provider, &path, RuleScope::Universal, origin);
             }
         }
-        for checkout in std::iter::once(runtime).chain(projects.iter().map(PathBuf::as_path)) {
+        let assets = crate::paths::cli_runtime(runtime);
+        let providers = [("Codex", ".codex"), ("Claude", ".claude"), ("Pi", ".pi")];
+        if assets != runtime {
+            // The checkout may still own local opt-outs from before the
+            // migration. Do not apply them to user or project skills.
+            for (provider, folder) in providers {
+                self.apply_native(provider, &runtime.join(folder), RuleScope::Builtins, origin);
+            }
+        }
+        for checkout in
+            std::iter::once(assets.as_path()).chain(projects.iter().map(PathBuf::as_path))
+        {
             // Only shared entries inherit every assigned checkout's restrictions.
             // A peer checkout can own an independent skill with the same name.
-            let scope = if checkout == runtime {
+            let scope = if checkout == assets {
                 RuleScope::Universal
             } else if assignment {
                 RuleScope::Assignment(checkout)
             } else {
                 RuleScope::Checkout(checkout)
             };
-            for (provider, folder) in [("Codex", ".codex"), ("Claude", ".claude"), ("Pi", ".pi")] {
+            for (provider, folder) in providers {
                 self.apply_native(provider, &checkout.join(folder), scope, origin);
             }
         }
@@ -155,12 +169,14 @@ impl Catalog {
             for row in self
                 .skills
                 .iter_mut()
-                .filter(|row| row.available && scope.applies(row.project.as_deref()))
+                .filter(|row| row.available && scope.applies(row))
             {
-                let path_match =
-                    |target: &str| {
-                        let target = dir.join(target);
-                        std::iter::once(&row.path).chain(&row.aliases).any(|p| {
+                let path_match = |target: &str| {
+                    let target = dir.join(target);
+                    std::iter::once(&row.path)
+                        .chain(&row.aliases)
+                        .chain(&row.former_paths)
+                        .any(|p| {
                             let matches = |p: &Path| p == target || p.parent() == Some(&target);
                             matches(p)
                                 || row.project.as_ref().zip(origin).is_some_and(
@@ -170,7 +186,7 @@ impl Catalog {
                                     },
                                 )
                         })
-                    };
+                };
                 let override_value = &settings["skillOverrides"][&row.name];
                 if override_value == "user-invocable-only" {
                     row.explicit_only = true;

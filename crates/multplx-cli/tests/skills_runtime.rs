@@ -262,6 +262,44 @@ sleep 0.08
 }
 
 #[test]
+fn source_move_preserves_native_opt_outs_without_importing_checkout_skills() {
+    let temp = fixture();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("runtime");
+    let old = create(&base, "runtime/.agents/skills", "old-path");
+    create(&base, "runtime/.agents/skills", "local-name");
+    create(&base, "user/.agents/skills", "independent");
+    fs::create_dir_all(base.join("user/.codex")).unwrap();
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    let config = base.join("user/.codex/config.toml");
+    let rules = format!(
+        "[[skills.config]]\npath='{}'\nenabled=false\n",
+        old.join("SKILL.md").display()
+    );
+    fs::write(&config, &rules).unwrap();
+    fs::write(
+        root.join(".claude/settings.local.json"),
+        r#"{"skillOverrides":{"local-name":"off","independent":"off"}}"#,
+    )
+    .unwrap();
+    let before = list(&base, &["list"]);
+    let runtime = root.join("cli/Runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::rename(root.join(".agents"), runtime.join(".agents")).unwrap();
+    create(&base, "runtime/.agents/skills", "developer-only");
+    let after = list(&base, &["list"]);
+    for name in ["old-path", "local-name"] {
+        assert_eq!(skill(&before, name)["available"], false);
+        assert_eq!(skill(&after, name)["id"], skill(&before, name)["id"]);
+        assert_eq!(skill(&after, name)["available"], false);
+        assert_eq!(skill(&after, name)["enabled"], false);
+    }
+    assert_eq!(skill(&after, "independent")["available"], true);
+    assert!(!after.to_string().contains("developer-only"));
+    assert_eq!(fs::read_to_string(config).unwrap(), rules);
+}
+
+#[test]
 fn native_disables_survive_catalog_lookup_and_cross_provider_launches() {
     let temp = fixture();
     let base = temp.path().canonicalize().unwrap();

@@ -59,7 +59,7 @@ mx_journal_warn_once() {
 
 _mx_journal_state_dir() {
   local root home
-  root=${MX_ROOT_OVERRIDE:-$(cd "$_MX_JOURNAL_LIB_DIR/.." && pwd)}
+  root=${MX_ROOT_OVERRIDE:-$(cd -P "$_MX_JOURNAL_LIB_DIR/.." && pwd -P)}
   home=${MX_HOME:-${MX_ROOT_OVERRIDE:-$root}}
   printf '%s\n' "${MX_STATE_OVERRIDE:-$home/state}"
 }

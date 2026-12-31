@@ -11,6 +11,57 @@ CHECK="$ROOT/bin/mx-subagent-pretool-check.sh"
 SETTINGS="$ROOT/cli/Runtime/.claude/settings.json"
 TMP_ROOT=$(mx_test_tmproot mx-subagent-pretool-check)
 
+# A live session retains the original commands across an in-place update.
+check_retained_hooks() {
+  local cwd=$1 command=$2 expected=$3 hook rc reason=
+  while IFS= read -r hook; do
+    rc=0
+    (cd "$cwd" && export MX_ROOT_OVERRIDE="$source" MX_RUST_SOURCE_ROOT="$source" \
+       MX_HOME="$source" MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1 MX_TASK_ID= &&
+       jq -nc --arg command "$command" '{tool_name:"Bash",tool_input:{command:$command}}' \
+         | bash -c "$hook") >"$source/out" 2>"$source/err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      [ "$rc" -eq 2 ] && [ -z "$reason" ] || fail "unexpected hook failure: $(cat "$source/err")"
+      reason=$(cat "$source/err")
+      jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$source/err" >/dev/null \
+        || fail "wrong denial format: $reason"
+    else
+      [ ! -s "$source/out" ] && [ ! -s "$source/err" ] || fail "unexpected output for a permitted command"
+    fi
+  done <"$source/commands"
+  if [ "$expected" = allow ]; then
+    [ -z "$reason" ] || fail "unexpected denial in $cwd: $reason"
+  else
+    assert_contains "$reason" "$expected" "lost $expected in $cwd"
+  fi
+}
+
+test_retained_primary_guards() {
+  local source="$TMP_ROOT/live-primary" runtime cwd
+  mkdir -p "$source"/{bin,.codex}
+  source=$(cd "$source" && pwd -P)
+  runtime="$source/cli/Runtime"
+  git -C "$source" init -q || fail "could not create a primary checkout"
+  cp "$ROOT"/bin/mx-{arm,cd,subagent}-pretool-check.sh "$source/bin/"
+  cp "$ROOT/cli/Runtime/.codex/hooks.json" "$source/.codex/"
+  cp "$ROOT/cli/Runtime/AGENTS.md" "$source/"
+  jq -r '.hooks.PreToolUse[0].hooks[].command' "$source/.codex/hooks.json" >"$source/commands"
+  check_retained_hooks "$source" 'cd projects/example' persistent-cd
+  check_retained_hooks "$source" 'bin/mx-watch-arm.sh &' watcher-background
+  mkdir -p "$runtime"
+  mv "$source/.codex" "$source/AGENTS.md" "$runtime/"
+  printf '# Developer guide\n' >"$source/AGENTS.md"
+  ln -s ../../bin "$runtime/bin"
+  for cwd in "$source" "$runtime"; do
+    check_retained_hooks "$cwd" 'cd projects/example' persistent-cd
+    check_retained_hooks "$cwd" 'bin/mx-watch-arm.sh &' watcher-background
+    check_retained_hooks "$cwd" 'gh pr merge 17 --auto' remote-pr-merge
+    check_retained_hooks "$cwd" 'git status' allow
+  done
+  [ ! -e "$source/.codex" ] || fail "the root acquired developer hooks"
+  pass "retained and restarted primary sessions keep the original command checks"
+}
+
 test_every_tool_shape_is_allowed() {
   local tool output error rc
   output=$(mktemp)
@@ -135,6 +186,7 @@ test_native_observers_are_non_authoritative_and_nonblocking() {
   pass "Claude and Pi native observers record lifecycle without becoming delegation fences"
 }
 
+test_retained_primary_guards
 test_every_tool_shape_is_allowed
 test_stdin_transport_guards_only_remote_merge_actions
 test_cursor_permission_protocol

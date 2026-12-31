@@ -449,11 +449,11 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
                     })
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(moved) => {
                         lines.push(format!(
                             "standing agent {id}: current runtime instructions linked"
                         ));
-                        if reread && !window.is_empty() {
+                        if (reread || moved) && !window.is_empty() {
                             nudges.push(format!("mx-{id}"));
                         }
                     }
@@ -708,6 +708,34 @@ mod tests {
         assert_eq!(
             fs::read_to_string(child.join("CLAUDE.md")).unwrap(),
             "new delegation\n"
+        );
+        // A previous updater could leave stale links despite an up-to-date
+        // checkout. Notify the live owner once when those links are repaired.
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir_all(runtime.join(".agents/skills")).unwrap();
+        fs::write(runtime.join("AGENTS.md"), "runtime\n").unwrap();
+        fs::write(
+            active.join("state/child.meta"),
+            "kind=daemon\nwindow=fixture\n",
+        )
+        .unwrap();
+        let repaired = update(&context, &active.join("state"), &registry);
+        assert!(
+            repaired
+                .lines
+                .iter()
+                .any(|line| line == "nudge-agents: mx-child")
+        );
+        assert_eq!(
+            fs::read_to_string(child.join("CLAUDE.md")).unwrap(),
+            "runtime\n"
+        );
+        let current = update(&context, &active.join("state"), &registry);
+        assert!(
+            current
+                .lines
+                .iter()
+                .any(|line| line == "nudge-agents: none")
         );
         fs::remove_file(child.join("AGENTS.md")).unwrap();
         fs::write(child.join("AGENTS.md"), "unverifiable legacy contract\n").unwrap();

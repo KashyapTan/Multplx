@@ -451,7 +451,7 @@ sweep_live_daemon_metas() {
 _mx_ff_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=bin/mx-rust-runtime.sh
 . "$_mx_ff_dir/mx-rust-runtime.sh"
-MX_RUST_SOURCE_ROOT="$(cd "$_mx_ff_dir/.." && pwd)"; export MX_RUST_SOURCE_ROOT
+MX_RUST_SOURCE_ROOT="$(cd -P "$_mx_ff_dir/.." && pwd -P)"; export MX_RUST_SOURCE_ROOT
 _MX_FF_RUST_BIN=$(mx_rust_runtime_bin) || return $?
 
 default_branch() { "$_MX_FF_RUST_BIN" fast-forward default-branch "$1"; }

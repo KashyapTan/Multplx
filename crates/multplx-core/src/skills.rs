@@ -46,6 +46,9 @@ pub struct Skill {
     pub revision: Option<String>,
     #[serde(skip)]
     native_disabled: bool,
+    /// Match existing opt-outs only. Never advertise or project stale paths.
+    #[serde(skip)]
+    former_paths: Vec<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -287,6 +290,7 @@ impl Scan {
                 invocation,
                 revision: None,
                 native_disabled: false,
+                former_paths: Vec::new(),
                 native_providers: providers.iter().copied().collect(),
                 providers: if available { PROVIDERS } else { &[] },
                 aliases: (path != canonical).then_some(path).into_iter().collect(),
@@ -398,12 +402,7 @@ impl Catalog {
         }
         globals.push((PathBuf::from("/etc/codex/skills"), "codex", &["codex"]));
         let mut catalog = Self::scan(runtime, home, projects, globals, origin.clone())?;
-        catalog.respect_native(
-            &crate::paths::cli_runtime(runtime),
-            projects,
-            origin.as_deref(),
-            assignment,
-        );
+        catalog.respect_native(runtime, projects, origin.as_deref(), assignment);
         Ok(catalog)
     }
 
@@ -470,7 +469,19 @@ impl Catalog {
         if private {
             scan.root(&runtime.join(".agents/skills"), "builtin", None, &[]);
         } else {
-            scan.local(&crate::paths::cli_runtime(runtime), "builtin");
+            let assets = crate::paths::cli_runtime(runtime);
+            scan.local(&assets, "builtin");
+            if assets != runtime {
+                // Only paths belonging to a discovered built-in had an old
+                // source location. Never scan the developer checkout for it.
+                for skill in &mut scan.catalog.skills {
+                    skill.former_paths = std::iter::once(&skill.path)
+                        .chain(&skill.aliases)
+                        .filter_map(|path| path.strip_prefix(&assets).ok())
+                        .map(|suffix| runtime.join(suffix))
+                        .collect();
+                }
+            }
         }
         scan.root(&home.join("config/skills"), "custom", None, &[]);
         if !private && runtime != home {

@@ -2,7 +2,7 @@
 # Shared durable wake queue and portable lock helpers.
 
 MX_WAKE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MX_WAKE_DEFAULT_ROOT="$(cd "$MX_WAKE_LIB_DIR/.." && pwd)"
+MX_WAKE_DEFAULT_ROOT="$(cd -P "$MX_WAKE_LIB_DIR/.." && pwd -P)"
 MX_ROOT="${MX_ROOT_OVERRIDE:-${MX_ROOT:-$MX_WAKE_DEFAULT_ROOT}}"
 MX_HOME="${MX_HOME:-${MX_ROOT_OVERRIDE:-$MX_ROOT}}"
 STATE="${MX_STATE_OVERRIDE:-${STATE:-$MX_HOME/state}}"
