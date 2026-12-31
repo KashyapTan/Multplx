@@ -11,7 +11,7 @@
 Keep this PR in draft until Linux checks and local Mac verification pass for the latest commit.
 On a trusted, isolated Apple Silicon Mac, review the changes and quit Multplx.
 Run `./ci/mac-evidence --disposable-mac --pr NUMBER` with this PR's number from the clean branch.
-The script adds results below on success. Rerun after each push.
+Review the selected checks with `--plan`. Add missing regression tests for affected callers. The script posts focused results on success. Use `--full` for the entire native suite. Rerun after each push.
 If blocked, record the reason here and keep the PR in draft.
 
 See [Contributing](../CONTRIBUTING.md#native-verification) for requirements.

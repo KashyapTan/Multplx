@@ -91,7 +91,7 @@ No mode publishes, installs a Git hook or opts into live accounts.
 ### Native verification
 
 Automatic pull request checks run on Ubuntu.
-The plan checks both sides of renames. Unknown and shared files run the full Linux suite.
+The plan checks both sides of renames. Unknown and shared files select all Linux regression jobs. Instrumented line coverage runs separately on manual dispatch.
 Changes limited to Swift app or test sources and guide text run inventory, naming, documentation and repository checks.
 Runtime AGENTS.md changes additionally run Rust and host checks because those tests embed the instructions.
 All changes except guide text alone also get Swift parsing and coverage tooling tests on Ubuntu.
@@ -113,7 +113,15 @@ Open a draft, review the checkout and run the following from its clean root. Rep
 - Keep the PR in draft if any check fails, is blocked or is incomplete. Record the blocker in the PR. Fix unintended regressions and add coverage for missing cases. Update expectations only for intended behavior changes.
 - Wait for both Linux CI and the local results. Rerun after every push, rebase or merge into the branch. The script publishes the tested commit, tree, stages and elapsed time only after success on the matching author's open PR. Without `--pr` it only prints the report.
 
-The local run covers Mac Rust checks, CLI packaging and relinking, command contracts, host recovery, distribution bundle verification, Swift lint, SwiftPM tests, all three UI suites and the combined 85% Swift line coverage gate.
+The default compares the exact PR base with HEAD and requires that base in your local history. Fetch and integrate the current base first.
+Add `--plan` to preview the selection. No Mac checks run for guide-only changes.
+Native changes get a packaged smoke test and affected XCTest journeys. Edited UI test methods run directly.
+Swift production changes also run the Swift unit and integration suites together so unchanged callers are covered.
+The UI mapping in `ci/native_impact.py` is a list of regression journeys, not a complete Swift call graph. Extend it for new interactions.
+Cargo metadata selects Rust unit targets and reverse dependencies plus changed integration targets. Linux owns portable scenarios.
+Build and packaging changes exercise the distribution bundle. Unknown shared inputs get broad Swift and Rust checks.
+Use `--full` to run every native stage, including host recovery, CLI packaging and relinking, all UI suites and the 85% combined Swift line threshold.
+Focused results cannot be used as a full coverage receipt.
 On Macs with at least ten logical CPUs, app checks, distribution and host tests, and Rust and CLI checks run in three parallel groups. Smaller machines use one or two groups.
 Each group has a dedicated checkout and compiler products under `~/Library/Caches/Multplx/verification`. Only use this cache for reviewed changes.
 Every invocation runs the tests again, even with a warm build cache. The runner refuses overlapping runs in the same cache and refuses dirty checkouts.
@@ -121,12 +129,12 @@ The Swift and UI tests share one instrumented app and use the foreground one at 
 For quick iteration with Command Line Tools, run focused tests with `./macos/test.sh --filter PATTERN`. These alone cannot satisfy native verification.
 
 This is a contribution requirement. The automatic GitHub gate checks Linux results and reports native evidence status. It does not enforce this requirement or authenticate unsigned reports.
-Manual **Actions → CI → Run workflow** adds hosted Mac verification and a disposable Homebrew install and upgrade exercise without publishing.
+Manual **Actions → CI → Run workflow** adds the 93% Rust coverage measurement, hosted Mac verification and a disposable Homebrew install and upgrade exercise without publishing.
 Main verifies the actual Homebrew package and platform archives before publication. Do not run the Homebrew installation exercise on a contributor's working Mac.
 
 #### Optional signed evidence
 
-On a dedicated disposable Apple Silicon Mac with full Xcode, a graphical login and no open Multplx app, review the code and run `./ci/mac-evidence --disposable-mac --signing-key /path/to/dedicated/key` from a clean branch based on current main.
+On a dedicated disposable Apple Silicon Mac with full Xcode, a graphical login and no open Multplx app, review the code and run `./ci/mac-evidence --full --disposable-mac --signing-key /path/to/dedicated/key` from a clean branch based on current main.
 Keep the private key outside the checkout and use a separate signing identity with user confirmation.
 Never run untrusted contributions on that machine.
 The command runs the native gates in a fresh clone and prints a signed block for the PR body.

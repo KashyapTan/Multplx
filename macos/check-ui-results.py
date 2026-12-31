@@ -89,6 +89,18 @@ def main(args):
         for suite, names in parts.items():
             print(f"{suite} ({len(names)} tests): " + ", ".join(sorted(names)))
         return
+    if args and args[0] in ("--selected", "--check-selected"):
+        names = [name + "()" for name in args[1].split(",")]
+        owners = {name: ("ChatUITests" if suite == "chat" else "MultplxUITests")
+                  for suite, methods in suites.items() for name in methods}
+        if not names or len(set(names)) != len(names) or not set(names) <= owners.keys():
+            raise ValueError("Expected unique, known UI test methods")
+        if args[0] == "--selected":
+            for name in names:
+                print(f"-only-testing:MultplxUITests/{owners[name]}/{name[:-2]}")
+        else:
+            print(verify("selected", names, json.loads(Path(args[2]).read_text())["testNodes"]))
+        return
     suites.update(parts)
     suites["all"] = suites["workspace"] + suites["chat"]
     suites["smoke"] = ["testPackagedRuntimeOpensChatAndWorkspace()"]

@@ -349,7 +349,10 @@ def main():
     parser.add_argument("--disposable-mac", action="store_true", help="full only: allow ad hoc builds, signed bundle tests and foreground XCUITest")
     parser.add_argument("--native-only", action="store_true", help="run the complete disposable Mac evidence suite")
     parser.add_argument("--native-lane", choices=("app", "host", "cli"), help="one private worker of mac-evidence")
+    parser.add_argument("--native-base", help="select impacted checks against this ancestor")
     args = parser.parse_args()
+    if args.native_base and not args.native_lane:
+        parser.error("--native-base requires an isolated native lane")
     if args.native_lane and not args.native_only:
         parser.error("Native lanes require --native-only")
     if args.native_only and (args.stage or not args.disposable_mac or args.mode != "full"):
@@ -386,6 +389,18 @@ def main():
         sys.dont_write_bytecode = True
         from verification import MAC_LANES, STAGES
         stages_required = MAC_LANES[args.native_lane] if args.native_lane else STAGES
+        if args.native_base:
+            from native_impact import impact, rust_commands
+            groups, methods = impact(args.native_base)
+            stages_required = groups[args.native_lane]
+            if "ui-selected" in stages_required:
+                cmd = shlex.join(["./macos/test-ui.sh", "--selected", ",".join(methods), APP])
+                plan["ui-selected"] = dict(command=cmd + ' "$RUNNER_TEMP/selected.xcresult"',
+                                           needs=("mac-app",), skip="", env={})
+            if "rust-selected" in stages_required:
+                plan["rust-selected"] = dict(command=rust_commands(args.native_base),
+                                             needs=("tools",), skip="", env={})
+            manifest.update(base=args.native_base, ui=methods)
         if any(plan[name]["skip"] or not plan[name]["command"] for name in stages_required):
             raise ValueError("Native verification requires all stages, including --scratch-install")
         wanted = set().union(*(select(plan, name) for name in stages_required))

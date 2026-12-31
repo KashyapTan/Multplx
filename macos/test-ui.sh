@@ -9,6 +9,13 @@ if [[ ${1:-} == --smoke ]]; then
   suite=smoke
   selector=(-only-testing:MultplxUITests/MultplxUITests/testPackagedRuntimeOpensChatAndWorkspace)
   shift
+elif [[ ${1:-} == --selected ]]; then
+  suite=selected
+  methods=${2:?Expected comma-separated XCTest methods}
+  filters=$(python3 "$directory/check-ui-results.py" --selected "$methods")
+  [[ -n "$filters" ]] || exit 1
+  while IFS= read -r filter; do selector+=("$filter"); done <<< "$filters"
+  shift 2
 elif [[ ${1:-} == --suite ]]; then
   suite=${2:-}
   case "$suite" in
@@ -24,7 +31,7 @@ elif [[ ${1:-} == --suite ]]; then
   shift 2
 fi
 if [[ ${1:-} == --help || $# -gt 2 ]]; then
-  echo "Usage: $0 [--suite chat|workspace|workspace-1|workspace-2 | --smoke] [Multplx.app] [result.xcresult]"
+  echo "Usage: $0 [--suite chat|workspace|workspace-1|workspace-2 | --selected METHODS | --smoke] [Multplx.app] [result.xcresult]"
   echo "Set MULTPLX_UI_REVIEW=1 locally to attach additional test-window screenshots to the result."
   [[ $# -le 2 ]]
   exit
@@ -140,7 +147,11 @@ wait "$fixture_pid" || status=1
 unset fixture_pid
 if (( ! status )); then
   xcrun xcresulttool get test-results tests --path "$result" > "$scratch/cases.json"
-  python3 "$directory/check-ui-results.py" "${suite:-all}" "$scratch/cases.json" || status=1
+  if [[ ${suite:-} == selected ]]; then
+    python3 "$directory/check-ui-results.py" --check-selected "$methods" "$scratch/cases.json" || status=1
+  else
+    python3 "$directory/check-ui-results.py" "${suite:-all}" "$scratch/cases.json" || status=1
+  fi
 fi
 # Preserve partial data for diagnosis, but return the original test failure.
 if [[ -n ${MULTPLX_COVERAGE_DIR:-} ]]; then

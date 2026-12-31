@@ -9,9 +9,42 @@ import unittest
 from unittest.mock import patch
 
 import verification as v
+import native_impact as native
 
 
 class Evidence(unittest.TestCase):
+    def test_native_impact_covers_unedited_consumers(self):
+        available = {native.SMOKE, "testSessionPullRequestsFixture", "testGitHubCLIAccountsFixture",
+                     "testInlineDiagramsFixture", "testChatAppearanceChangesLayout", "testConsecutiveRepliesFixture"}
+        groups, ui = native.select(["macos/Sources/Multplx/CompanionGitHubModels.swift",
+                                    "macos/Sources/Multplx/ChatMarkdown.swift"], available, set())
+        self.assertEqual(set(groups), {"app"})
+        self.assertIn("swift-tests", groups["app"])
+        self.assertEqual(set(ui), available)
+        self.assertEqual(native.select(["docs/help.md"], available, set()), ({}, []))
+        self.assertIn("swift-tests", native.select(["new-shared-input"], available, set())[0]["app"])
+        with self.assertRaises(ValueError):
+            native.select(["macos/Sources/Multplx/ChatMarkdown.swift"], set(), set())
+        with self.assertRaises(ValueError):
+            native.select([], available, set())
+
+    def test_changed_xctest_and_exact_result(self):
+        text = "    func testA() {\n        check()\n    }\n    func testB() {\n    }"
+        self.assertEqual(native.changed_methods(text, [(2, 3)]), {"testA"})
+        here = Path(__file__).resolve().parents[1]
+        harness = here / "macos/check-ui-results.py"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "report.json"
+            for status in ["Passed", "Failed", "Skipped"]:
+                path.write_text(json.dumps(dict(testNodes=[dict(nodeType="Test Case", result=status,
+                                                                name=native.SMOKE + "()")])))
+                result = subprocess.run([os.sys.executable, harness, "--check-selected", native.SMOKE, path],
+                                        capture_output=True)
+                self.assertEqual(result.returncode == 0, status == "Passed")
+            for names in ["", "testUnknown", native.SMOKE + "," + native.SMOKE]:
+                self.assertNotEqual(subprocess.run([os.sys.executable, harness, "--selected", names],
+                                                   capture_output=True).returncode, 0)
+
     def test_mac_workers_overlap_and_any_failure_blocks_publication(self):
         api = runpy.run_path(str(Path(__file__).with_name("mac-evidence")))
         verify = api["parallel_checks"]
