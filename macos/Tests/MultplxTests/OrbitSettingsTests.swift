@@ -588,8 +588,15 @@ struct OrbitSettingsTests {
         try await view.wait(for: "pause switch") { view.views(NSSwitch.self).count == 1 }
         let toggle = try #require(view.views(NSSwitch.self).first)
         try await view.wait(for: "legacy Graph link reveals Pause orbits") {
+            // HostedView.click flushes layout before dispatch. Resolve the deep-link
+            // scroll first so that flush cannot move the switch away from the click.
+            view.host.layoutSubtreeIfNeeded()
             let rect = toggle.convert(toggle.bounds, to: view.host)
-            return rect.maxY < view.host.bounds.maxY - 20
+            guard rect.maxY < view.host.bounds.maxY - 20 else { return false }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return true }
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            guard let hit = view.host.hitTest(view.host.convert(center, to: view.host.superview)) else { return false }
+            return hit === toggle || hit.isDescendant(of: toggle)
         }
         let bounds = toggle.convert(toggle.bounds, to: view.host)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
