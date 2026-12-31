@@ -61,7 +61,7 @@ private struct VisualizationDocument: Sendable {
     let dimensions: CGSize?
 
     init(html: String, theme: String) {
-        // In quirks mode short fragments fill the provisional WebKit viewport.
+        // In quirks mode short fragments fill the provisional viewport.
         // Use standards layout for the preview only. Keep source and full view intact.
         let hasDoctype = html.drop(while: { $0.isWhitespace }).prefix(9).lowercased() == "<!doctype"
         inline = (hasDoctype ? "" : "<!doctype html>") + html + "<style>" + theme + "</style>"
