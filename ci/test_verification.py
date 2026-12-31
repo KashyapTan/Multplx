@@ -59,6 +59,13 @@ class Evidence(unittest.TestCase):
                              ({"cli": ["platform-package", "contracts"]}, []))
         groups, _ = native.select(["cli/Runtime/AGENTS.md", "crates/multplx-cli/src/launcher.rs"], available, set())
         self.assertEqual(groups["cli"], ["rust-selected", "platform-package", "contracts"])
+        # Release profile and dependency changes also affect the embedded host,
+        # which is compiled for a different macOS target than the standalone CLI.
+        for manifest in ("Cargo.toml", "Cargo.lock"):
+            with self.subTest(manifest=manifest):
+                groups, _ = native.select([manifest], available, set())
+                self.assertIn("mac-distribution", groups.get("host", []))
+                self.assertIn("rust-selected", groups["cli"])
         self.assertIn("swift-tests", native.select(["new-shared-input"], available, set())[0]["app"])
         with self.assertRaises(ValueError):
             native.select(["macos/Sources/Multplx/ChatMarkdown.swift"], set(), set())

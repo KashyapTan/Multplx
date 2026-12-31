@@ -48,3 +48,9 @@ opt-level = 3
 codegen-units = 1
 lto = "thin"
 strip = "symbols"
+
+# rustc loads proc macros during compilation. With Xcode 27.3 and the macOS
+# 14 deployment target, stripping them can misalign the Mach-O string table.
+# Keep stripping the shipped binaries.
+[profile.release.build-override]
+strip = "none"

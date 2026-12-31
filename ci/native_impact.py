@@ -93,7 +93,7 @@ def select(files, available, methods):
         if ui - available:
             raise ValueError(f"Missing selected UI tests: {ui - available}")
         groups["app"] = checks + ["ui-selected"]
-    if any(p.startswith(("macos/build.sh", "macos/Packaging/", "macos/test-bundle.sh",
+    if any(p.startswith(("Cargo.toml", "Cargo.lock", "macos/build.sh", "macos/Packaging/", "macos/test-bundle.sh",
                          "packaging/homebrew/", "macos/Info.plist")) for p in native):
         groups["host"] = ["mac-distribution"]
     if shared or any(p.startswith("crates/") for p in native):
