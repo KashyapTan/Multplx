@@ -16,6 +16,20 @@ struct GitPullRequestViewerTests {
                                  issue: nil, loading: false)
     }
 
+    @Test func timelineCopiesTheFullCommitFromTheShortID() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let sha = String(repeating: "0123456789", count: 4)
+        let item = GitHubPullComment(id: "commit", author: "alex", body: "", created: "",
+                                     path: nil, line: nil, reviewState: nil, event: "committed",
+                                     detail: "Update tests", commitSHA: sha)
+        let row = PullTimelineRow(item: item, date: "Today", first: true, last: true, pasteboard: board) { EmptyView() }
+        let view = HostedView(row.environment(\.accessibilityEnabled, true), width: 530, height: 90)
+        defer { view.close() }
+        try await view.pressWidget("Copy commit 0123456")
+        #expect(board.string(forType: .string) == sha)
+    }
+
     @Test func unifiedPatchCountsBothSidesAndResetsBetweenHunks() {
         let lines = ["@@ -3,2 +8,2 @@", "-old", "+new", " context", "@@ -33 +48 @@", " next"]
         let positions = GitPatchPreview.positions(lines)

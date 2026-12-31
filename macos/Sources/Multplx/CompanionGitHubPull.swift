@@ -81,4 +81,5 @@ struct GitHubPullComment: Identifiable, Equatable, Sendable {
     let reviewState: String?
     var event: String?
     var detail: String?
+    var commitSHA: String?
 }

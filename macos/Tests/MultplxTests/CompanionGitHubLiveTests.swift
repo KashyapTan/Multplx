@@ -466,7 +466,8 @@ extension CompanionGitHubLiveTests {
         var warnings: [String] = []
         let result = try await api.activity(session.first, token: nil, warnings: &warnings)
         #expect(result.map(\.event) == ["committed","review_requested","labeled","commit-commented","merged","future_event"])
-        #expect(result.map(\.detail) == ["First", "mobile", "patch", "0123456", nil, nil])
+        #expect(result.map(\.detail) == ["First", "mobile", "patch", nil, nil, nil])
+        #expect(result.compactMap(\.commitSHA) == ["1234567", "0123456789"])
         #expect(result.first?.created == "2026-01-01")
         #expect(warnings.isEmpty)
         #expect(await session.peer.requests.first?.url?.path == "/repos/tools/common/issues/1/timeline")

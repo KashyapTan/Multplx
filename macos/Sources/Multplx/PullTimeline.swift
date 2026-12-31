@@ -16,7 +16,7 @@ extension GitHubAPI {
             let subject: String?
             switch event {
             case "committed": subject = message?.split(whereSeparator: \.isNewline).first.map(String.init)
-            case "commit-commented": subject = commitId.map { String($0.prefix(7)) }
+            case "commit-commented": subject = nil
             case "labeled", "unlabeled": subject = label?.name
             case "assigned", "unassigned": subject = assignee?.login
             case "review_requested", "review_request_removed": subject = requestedReviewer?.login ?? requestedTeam?.slug
@@ -24,10 +24,13 @@ extension GitHubAPI {
             default: subject = ref
             }
             let id = nodeId ?? sha ?? "\(index)"
-            let hash = (sha ?? commitId).map { String($0.prefix(7)) }
+            let hash = event == "committed" || event == "commit-commented" ? sha ?? commitId : nil
             return .init(id: "activity-\(event)-\(id)", author: String(name.prefix(100)),
-                         body: event == "committed" ? hash ?? "" : "", created: createdAt ?? committer?.date ?? author?.date ?? "",
-                         path: nil, line: nil, reviewState: nil, event: event, detail: subject.map { String($0.prefix(256)) })
+                         body: "", created: createdAt ?? committer?.date ?? author?.date ?? "",
+                         path: nil, line: nil, reviewState: nil, event: event, detail: subject.map { String($0.prefix(256)) },
+                         commitSHA: hash.flatMap { value in
+                             (7...64).contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit } ? value : nil
+                         })
         }
     }
 
@@ -49,7 +52,28 @@ struct PullTimelineRow<Content: View>: View {
     let item: GitHubPullComment
     let date: String
     let first, last: Bool
+    var pasteboard: NSPasteboard = .general
     @ViewBuilder let content: () -> Content
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityEnabled) private var accessible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var revealsMetadata: Bool { hovered || (focused && AstraInputMode.shared.keyboard) }
+
+    private func commitLink(_ sha: String) -> some View {
+        Button {
+            pasteboard.clearContents()
+            pasteboard.setString(sha, forType: .string)
+        } label: {
+            Text(verbatim: String(sha.prefix(7))).font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary).padding(.vertical, 3).contentShape(Rectangle())
+        }
+        .astraButtonStyle(.plain).focused($focused)
+        .help("Copy " + sha).accessibilityLabel("Copy commit " + String(sha.prefix(7)))
+        .opacity(revealsMetadata ? 1 : 0.001)
+        .allowsHitTesting(revealsMetadata || accessible)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: revealsMetadata)
+    }
 
     private var appearance: (symbol: String, title: String, color: Color) {
         let muted = AstraStyle.muted
@@ -106,26 +130,29 @@ struct PullTimelineRow<Content: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(verbatim: item.author).fontWeight(.semibold).lineLimit(1)
-                Text(verbatim: event.title).foregroundStyle(.secondary)
+                Text(verbatim: event.title).foregroundStyle(.secondary).accessibilityValue(Text(verbatim: date))
                 if let subject = item.detail, !commit {
                     Text(verbatim: subject).lineLimit(1).truncationMode(.middle)
                         .padding(.horizontal, 7).padding(.vertical, 2).background(AstraStyle.hover, in: Capsule())
                         .help(subject)
                 }
                 Spacer(minLength: 0)
+                if !commit, let sha = item.commitSHA { commitLink(sha) }
                 Text(verbatim: date).font(.astra(.caption)).foregroundStyle(.secondary).lineLimit(1)
+                    .accessibilityHidden(true).opacity(revealsMetadata ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: revealsMetadata)
             }.font(.astra(.callout)).frame(minHeight: 26)
             if commit {
                 HStack {
                     Text(verbatim: item.detail ?? "").lineLimit(2).textSelection(.enabled)
                     Spacer()
-                    Text(verbatim: item.body).font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary).textSelection(.enabled)
+                    if let sha = item.commitSHA { commitLink(sha) }
                 }.font(.astra(.callout))
             } else if !item.body.isEmpty || item.path != nil {
                 content()
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 40).padding(.bottom, last ? 0 : 17)
         .background(alignment: .topLeading) {
             ZStack(alignment: .top) {
@@ -137,5 +164,7 @@ struct PullTimelineRow<Content: View>: View {
                     .background(AstraStyle.hover, in: Circle()).background(AstraStyle.base, in: Circle())
             }.frame(width: 26)
         }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
     }
 }
