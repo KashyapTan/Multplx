@@ -376,7 +376,7 @@ extension MultplxUITests {
             entry.click()
         }
         func checkConnected(_ id: String) {
-            XCTAssertTrue(button("github-connect-" + id, app).waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["github-connect-" + id].waitForNonExistence(timeout: 8))
             XCTAssertFalse(element("github-repository-tools/common", app).exists)
             XCTAssertTrue(settings.buttons["settings-folders"].exists)
         }

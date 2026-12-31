@@ -86,7 +86,7 @@ import WebKit
             let rendered = view.views(WKWebView.self)
             guard rendered.count == 1,
                   let delegate = rendered[0].navigationDelegate as? ArtifactHTML.Coordinator else { return false }
-            return delegate.source?.hasPrefix("<p>Visual \(index)</p>") == true
+            return delegate.source?.hasPrefix("<!doctype html><p>Visual \(index)</p>") == true
         }
         try await view.wait(for: "first visual only") { loaded(0) }
         let first = try #require(view.views(WKWebView.self).first)

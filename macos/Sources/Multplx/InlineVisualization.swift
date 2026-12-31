@@ -33,7 +33,7 @@ private struct VisualizationInput: Hashable, Sendable {
         html, body { margin:0 !important; padding:0 !important; background:var(--chat-background) !important; }
         html { overflow:auto !important; }
         body { overflow:visible !important; }
-        :where(body) { color:var(--chat-text); font-family:system-ui; }
+        :where(body) { display:flow-root; color:var(--chat-text); font-family:system-ui; }
         :where(svg text:not([fill])) { fill:currentColor; }
         """
     }
@@ -61,7 +61,10 @@ private struct VisualizationDocument: Sendable {
     let dimensions: CGSize?
 
     init(html: String, theme: String) {
-        inline = html + "<style>" + theme + "</style>"
+        // In quirks mode short fragments fill the provisional WebKit viewport.
+        // Use standards layout for the preview only. Keep source and full view intact.
+        let hasDoctype = html.drop(while: { $0.isWhitespace }).prefix(9).lowercased() == "<!doctype"
+        inline = (hasDoctype ? "" : "<!doctype html>") + html + "<style>" + theme + "</style>"
         full = html
         dimensions = nil
     }

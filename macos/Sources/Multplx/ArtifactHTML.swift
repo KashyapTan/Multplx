@@ -124,8 +124,17 @@ struct ArtifactHTML: NSViewRepresentable {
             guard let fit, fit.width > 0, let navigation else { return }
             view.pageZoom = 1
             let script = """
-            [document.documentElement.scrollWidth,
-             Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight)]
+            (() => {
+                const body = document.body;
+                const root = document.documentElement;
+                // WebKit may still report the old viewport during a resize.
+                // Only shrink horizontally for real overflow. Never scale a
+                // responsive page against the previous viewport width.
+                const width = root.scrollWidth > root.clientWidth ? root.scrollWidth : 1;
+                const extent = Math.max(root.scrollHeight, body.scrollHeight);
+                const content = body.getBoundingClientRect().height;
+                return [width, Math.max(content, extent > window.innerHeight ? extent : 0)];
+            })()
             """
             view.evaluateJavaScript(script, in: nil, in: .defaultClient) { [weak self, weak view] result in
                 guard let self, let view, self.navigation === navigation, self.fit == fit,
