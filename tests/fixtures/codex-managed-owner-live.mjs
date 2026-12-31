@@ -1,6 +1,7 @@
 // Real Codex CLI with a synthetic localhost Responses model and disposable homes.
 // Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX] [--source-upgrade]
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -119,7 +120,9 @@ function tool(response, command, approval = false) {
     },
   ]);
 }
+let receivedRequests = 0;
 const server = http.createServer((request, response) => {
+  receivedRequests++;
   let data = '';
   request.on('data', (c) => (data += c));
   request.on('end', () => {
@@ -393,11 +396,18 @@ async function verifySourceUpgrade() {
 // Exercise native review only in this fixture's isolated CODEX_HOME. No model
 // request may be sent while the changed hook bundle awaits approval.
 async function reviewFixtureHooks(cwd, ...resume) {
-  const before = requests.length;
-  const rejected = main('--mx-app-server', ...resume);
-  assert.equal(rejected.status, 2, rejected.stderr);
-  assert.match(rejected.stderr, /need native review/);
-  assert.equal(requests.length, before);
+  // Keep the local HTTP listener responsive while the launcher runs, including
+  // requests whose bodies have not finished arriving when it exits.
+  const before = receivedRequests;
+  const rejected = start(launcher, ['chat', 'codex', '--mx-app-server', ...resume], {
+    stdio: ['ignore', log, 'pipe'],
+    timeout: 20000,
+  });
+  let stderr = '';
+  rejected.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  const [status] = await once(rejected, 'close');
+  assert.equal(status, 2, stderr);
+  assert.match(stderr, /need native review/);
   const flags = JSON.parse(fs.readFileSync(lab + '/flags.json'));
   const preflight = rpcStdio([...flags, 'app-server', '--listen', 'stdio://']);
   await preflight.call('initialize', init);
@@ -409,6 +419,8 @@ async function reviewFixtureHooks(cwd, ...resume) {
       .map((h) => [h.key, { trusted_hash: h.currentHash }]),
   );
   assert(Object.keys(trusted).length >= 6);
+  assert.equal(receivedRequests, before, 'request received before hook approval');
+  assert.equal(requests.length, before, 'model input received before hook approval');
   await preflight.call('config/value/write', {
     keyPath: 'hooks.state',
     value: trusted,
@@ -425,6 +437,8 @@ async function reviewFixtureHooks(cwd, ...resume) {
     mergeStrategy: 'replace',
   });
   preflight.child.kill('SIGTERM');
+  assert.equal(receivedRequests, before, 'request received during hook review');
+  assert.equal(requests.length, before, 'model input received during hook review');
 }
 
 async function verifyOwner() {
