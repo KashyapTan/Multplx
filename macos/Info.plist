@@ -7,6 +7,14 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <!-- Packaging supplies the channel, version, signing identity and bundle ID. -->
   <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>app.multplx.chat-reference</string>
+      <key>UTTypeDescription</key><string>Multplx chat reference</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    </dict>
+  </array>
   <key>NSDocumentsFolderUsageDescription</key><string>Multplx accesses registered projects and their worktrees in your Documents folder to show workspace status and coordinate work.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Multplx reads your selected calendars to show today's schedule and gaps on this Mac. Full Access also allows changes, but the widget only reads events.</string>
   <key>MultplxUpdateProtocol</key><string>1</string>

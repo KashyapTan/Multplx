@@ -469,16 +469,7 @@ struct MessageComposer: View {
             await tools.findChats(chatSearch, host: host, agent: recipient)
         }
         .dropDestination(for: ChatReferenceDrop.self, action: { items, _ in
-            guard items.count == 1, let chat = items.first?.resolve(host: host, recipient: recipient),
-                  visible, isEnabled, modelEditor == nil, !tools.open, !busy, !content.unconfirmed else { return false }
-            do {
-                try ComposerInvocation.chat(chat).apply(to: content)
-                focusRequest += 1
-                return true
-            } catch {
-                content.error = error.localizedDescription
-                return false
-            }
+            items.count == 1 && dropReference(items[0])
         })
         .onAppear { visible = true }
         .onDisappear {
@@ -531,8 +522,22 @@ struct MessageComposer: View {
         draft = text
     }
 
+    private func dropReference(_ item: ChatReferenceDrop) -> Bool {
+        guard let chat = item.resolve(host: host, recipient: recipient),
+              visible, isEnabled, modelEditor == nil, !tools.open, !busy, !content.unconfirmed else { return false }
+        do {
+            try ComposerInvocation.chat(chat).apply(to: content)
+            focusRequest += 1
+            return true
+        } catch {
+            content.error = error.localizedDescription
+            return false
+        }
+    }
+
     private var editor: some View {
         let rendered = prompt
+        let acceptChat: ((ChatReferenceDrop) -> Bool)? = recipient == nil ? nil : { dropReference($0) }
         return ComposerTextInput(text: Binding(get: { draft }, set: { editDraft($0) }), focused: $focused, control: editorControl,
                           draftOwner: compact ? nil : content, isWidgetDraft: content.isWidgetDraft,
                           placeholder: inputHint, identifier: editorID,
@@ -555,7 +560,7 @@ struct MessageComposer: View {
                                   else { dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target) }
                               }
                               return true
-                          })
+                          }, onReference: acceptChat)
             .task(id: rendered) {
                 guard let rendered, let deadline = rendered.expiresAt else { return }
                 do {
@@ -1443,6 +1448,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     let onCompletion: (Selector) -> Bool
     let suggestion: ComposerPromptSuggestion?
     let consume: (Bool) -> Bool
+    var onReference: ((ChatReferenceDrop) -> Bool)?
     var lines: ClosedRange<Int>?
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -1489,6 +1495,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.onSecret = onSecret
         editor.onPasteProblem = onPasteProblem
         scroll.documentView = editor
+        editor.registerChatDrop()
         return scroll
     }
 
@@ -1505,6 +1512,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.setAccessibilityLabel(placeholder)
         if editor.isEditable != context.environment.isEnabled {
             editor.isEditable = context.environment.isEnabled
+            if editor.isEditable { editor.registerChatDrop() }
         }
         if !editor.isEditable, let window = editor.window, window.firstResponder === editor {
             window.makeFirstResponder(nil)
@@ -1622,6 +1630,45 @@ private struct ComposerTextInput: NSViewRepresentable {
     }
 
     final class Editor: ComposerPasteEditor, AstraInlineDismissal {
+        // NSTextView owns drags over its text even when the surrounding SwiftUI
+        // composer accepts the type. Keep native text drops and handle only our
+        // local chat format here, using the same validation as the footer.
+        func registerChatDrop() {
+            let current = registeredDraggedTypes
+            if !current.contains(ChatReferenceDrop.pasteboardType) {
+                registerForDraggedTypes(current + [ChatReferenceDrop.pasteboardType])
+            }
+        }
+
+        private func referenceOperation(_ sender: NSDraggingInfo) -> NSDragOperation? {
+            guard sender.draggingPasteboard.availableType(from: [ChatReferenceDrop.pasteboardType]) != nil else { return nil }
+            guard sender.draggingSource != nil, sender.draggingSourceOperationMask.contains(.copy),
+                  isEditable, !hasMarkedText(), (delegate as? Coordinator)?.parent.onReference != nil else { return [] }
+            return .copy
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            referenceOperation(sender) ?? super.draggingEntered(sender)
+        }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            referenceOperation(sender) ?? super.draggingUpdated(sender)
+        }
+
+        override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            if let operation = referenceOperation(sender) { return operation == .copy }
+            return super.prepareForDragOperation(sender)
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            guard let operation = referenceOperation(sender) else { return super.performDragOperation(sender) }
+            guard operation == .copy,
+                  let handler = (delegate as? Coordinator)?.parent.onReference,
+                  let item = ChatReferenceDrop.read(from: sender.draggingPasteboard, local: sender.draggingSource != nil)
+            else { return false }
+            return handler(item)
+        }
+
         // A read-only NSTextView remains selectable and is normally a Tab
         // stop. A covered composer must preserve selection without accepting
         // keyboard focus from the foreground presentation.

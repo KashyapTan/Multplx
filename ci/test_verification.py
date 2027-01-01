@@ -123,6 +123,13 @@ class Evidence(unittest.TestCase):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], expected, set())
                 self.assertEqual(set(ui), expected)
 
+    def test_thread_sidebar_always_checks_avatar_drag_and_navigation(self):
+        expected = {native.SMOKE, "testThreadReferencesFixture", "testIndividualThreadDelegatesFixture",
+                    "testOpenTaskBoardFixture", "testActiveChatKeepsDraftFixture"}
+        _, ui = native.select(["macos/Sources/Multplx/AgentThreadsSidebar.swift"],
+                              expected | {"testSettingsSectionsFixture"}, set())
+        self.assertEqual(set(ui), expected)
+
     def test_drafts_widget_covers_thread_relaunch_and_existing_queues(self):
         expected = {native.SMOKE, "testIndividualThreadsStayIndependentFixture",
                     "testWorkerQueueSteerFixture", "testTaskTileCornersFixture"}

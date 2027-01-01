@@ -370,7 +370,6 @@ struct AgentThreadsSidebar: View {
             HStack(spacing: 8) {
                 AgentThreadAvatar(index: scope.model.orbitIndex(for: row.id), provider: row.provider,
                                   detail: row.modelDescription)
-                    .modifier(ChatReferenceDrag(agent: row.agent, suffix: row.node.task?.threadSuffix))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: row.node.title).font(.astra(size: 12.5, weight: active ? .semibold : .medium))
                     Text(verbatim: row.subtitle).font(.astra(size: 11)).foregroundStyle(AstraStyle.muted)
@@ -389,6 +388,9 @@ struct AgentThreadsSidebar: View {
             return .handled
         }
         .astraSelection(active)
+        .modifier(ChatReferenceDrag(chat: row.agent.chatReference?.labeled(row.node.task?.threadSuffix)) {
+            select(row.agent.target)
+        })
         .overlay {
             if focusedSearch, highlighted == row.id {
                 RoundedRectangle(cornerRadius: 10).strokeBorder(AstraStyle.muted)

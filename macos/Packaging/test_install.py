@@ -38,6 +38,10 @@ def check_install(source, scratch, verifier):
     plist = plistlib.loads((contents / "Info.plist").read_bytes())
     channel = plist["MultplxChannel"]
     require(channel in ("development", "release", "testing"), "Standalone app expected")
+    references = [entry for entry in plist.get("UTExportedTypeDeclarations", [])
+                  if entry.get("UTTypeIdentifier") == "app.multplx.chat-reference"]
+    require(len(references) == 1 and "public.data" in references[0].get("UTTypeConformsTo", []),
+            "Missing the chat reference drag type in the signed app")
     for path in contents.rglob("*"):
         require(not path.is_symlink() and path.name not in {
             "mx", "multplx", "package.tar.gz", "RuntimeSetup.sh", "Homebrew.sh", "codex", "tmux",

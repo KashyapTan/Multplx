@@ -244,6 +244,31 @@ struct ChatReferenceTests {
         #expect(await peer.peer.writes.isEmpty)
     }
 
+    @Test func theEditorAcceptsOnlyOneLocalChatRepresentation() throws {
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        func write(_ data: [Data]) throws {
+            let items = data.map { bytes in
+                let item = NSPasteboardItem()
+                item.setData(bytes, forType: ChatReferenceDrop.pasteboardType)
+                return item
+            }
+            board.clearContents()
+            try #require(board.writeObjects(items))
+        }
+        let valid = try JSONEncoder().encode(ChatReferenceDrop(id: first.id))
+        try write([valid])
+        #expect(ChatReferenceDrop.read(from: board, local: true)?.id == first.id)
+        #expect(ChatReferenceDrop.read(from: board, local: false) == nil)
+        try write([valid, valid])
+        #expect(ChatReferenceDrop.read(from: board, local: true) == nil)
+        try write([Data("broken".utf8)])
+        #expect(ChatReferenceDrop.read(from: board, local: true) == nil)
+        board.clearContents()
+        try #require(board.setString(first.id, forType: .string))
+        #expect(ChatReferenceDrop.read(from: board, local: true) == nil)
+    }
+
     @Test func sameNameReferencesMatchThreadsWithoutConfusingTheirOpaqueAddresses() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         func worker(_ key: String, _ id: String?) -> NativeAgent {
