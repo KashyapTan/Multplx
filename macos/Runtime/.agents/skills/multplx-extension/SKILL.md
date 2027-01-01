@@ -60,13 +60,13 @@ Allow 128 pieces and 192 KiB per field, 384 KiB after JSON escaping.
 Register once before load.
 
 - `multplx.initialize(async ({preview,theme,surface}) => { /* restore */ })`
-- `multplx.on('ready', ({preview}) => { if (preview) return; /* repaint status and controls */ })`
+- Enable controls on live `ready`.
 
 Read `preview`, `theme` and `surface` in callbacks only.
 Until `ready` or if `preview`, only read storage.
 Render promptly or throw on incompatible data.
 In `initialize`, use `if (!preview) multplx.on('destroy', multplx.data.subscribe(name, update))`.
-Data reads, writes and proposals need live `ready`.
+Never fetch in `initialize`. Writes and proposals need live `ready`.
 
 Declare each required source or action in `permissions`.
 No secrets, remote assets, direct network calls, inline event attributes, files or arbitrary commands.
@@ -86,11 +86,10 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
   `"permissions":["workspace.summary"]` → `await multplx.workspace.summary()` → `.data` `{agents,active,projects,pending}`.
   Declare `git.changes` for `await multplx.cli.run('git.changes')`. Staged files in `.data` `{staged,added,modified,deleted,other}`.
 - For public JSON add up to three `{name,url}` entries to manifest `sources`.
-  Use the `public.` prefix and the user’s public URL.
-  Use fixed DNS HTTPS URLs up to 256 ASCII bytes with static query pairs and no credentials, private data, ports, fragments, interpolation or redirects.
-  Call `multplx.http.get(name)` by name or subscribe.
-  Allow 64 KiB JSON and five minutes between refreshes.
-  Restage to change URLs.
+  Use `public.` names and fixed public HTTPS URLs (DNS, ≤256 ASCII bytes, static query pairs).
+  No credentials, private data, ports, fragments, interpolation or redirects.
+  Subscribe or use `multplx.on("ready",({preview})=>{if(!preview) multplx.http.get("public.feed").then(update,()=>update({data:null}))})`.
+  Max 64 KiB JSON, five minutes between reads. Restage URL changes.
 - Only when requested, declare up to three `{name,fields}` entries in `privateSources`.
   Use the `private.` prefix and an array of field names.
   Both source prefixes take a `[a-z][a-z0-9-]{0,31}` suffix.

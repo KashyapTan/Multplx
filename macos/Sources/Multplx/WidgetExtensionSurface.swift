@@ -11,7 +11,7 @@ import WebKit
     var current: Bool { get }
     func observeStorage(_ changed: (@MainActor (UInt64) -> Void)?)
     func request(_ encoded: Data) async throws -> Data
-    func ready() async throws
+    func ready(earlyReads: [String]) async throws
     func failed()
     func disposed()
 }
@@ -449,7 +449,7 @@ private final class WidgetBrowser: WKWebView {
             // startup deadline and deny effects while that receipt is pending.
             slot.receipt = Task { [weak self, weak slot] in
                 guard let slot, !Task.isCancelled else { reply(nil, "Inactive widget"); return }
-                do { try await slot.session.ready() }
+                do { try await slot.session.ready(earlyReads: event.earlyReads) }
                 catch {
                     reply(nil, "Widget startup failed")
                     if !Task.isCancelled { self?.fail(event.handle) }

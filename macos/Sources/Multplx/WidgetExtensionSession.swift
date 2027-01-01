@@ -107,7 +107,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         return entry.retainsMount(of: item, on: placement)
     }
 
-    func ready() async throws {
+    func ready(earlyReads: [String] = []) async throws {
         guard current, !acknowledging, !initializedOnce, !startupInterrupted else { throw NativeHostError.stale }
         acknowledging = true
         defer {
@@ -120,6 +120,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         }
         guard current, !Task.isCancelled else { throw NativeHostError.stale }
         initializedOnce = true
+        if !preview { registry?.data.reportEarlyReads(earlyReads, for: item) }
         storage.offer(in: self)
     }
 

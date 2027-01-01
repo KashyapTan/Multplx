@@ -69,6 +69,26 @@ import Testing
         #expect(status.help(for: malformed) == nil)
     }
 
+    @Test func earlyReadsRespectDeclarationsAndCannotReplaceCurrentReadsOrFailures() {
+        let status = WidgetExtensionData()
+        let item = widget()
+        status.reportEarlyReads(["public.unknown", "storage", "private.undeclared"], for: item)
+        status.reportEarlyReads(["public.scores"], for: widget(revoked: true))
+        #expect(status.problem(for: item) == nil)
+        let active = status.begin(feed, for: item)
+        status.reportEarlyReads(["public.scores"], for: item)
+        #expect(status.problem(for: item) == nil)
+        status.finish(active, with: missing)
+        status.reportEarlyReads(["public.scores"], for: item)
+        #expect(status.problem(for: item) == "No data available")
+        status.finish(status.begin(feed, for: item), with: fresh)
+        status.reportEarlyReads(["public.scores"], for: item)
+        #expect(status.problem(for: item) == "Data requested too early")
+        #expect(status.problem(for: widget(version: 3)) == nil)
+        status.retain([])
+        #expect(status.problem(for: item) == nil)
+    }
+
     @Test func changedProjectBindingCanBeRepairedWithTheSameProjectID() {
         let status = WidgetExtensionData()
         var item = widget()
@@ -190,10 +210,12 @@ import Testing
 private actor WidgetDataPeer: NativeHostTransport {
     let item: WidgetExtensionItem
     let chat: ChatPeer
+    let html: String
     var results: [Data]
     var calls = 0
 
-    init(item: WidgetExtensionItem, results: [Data]) {
+    init(item: WidgetExtensionItem, results: [Data], html: String = "<p>Test</p>") {
+        self.html = html
         self.item = item
         self.results = results
         var snapshot = ChatFixture.projection([ChatFixture.agent()])
@@ -225,7 +247,7 @@ private actor WidgetDataPeer: NativeHostTransport {
             let manifest = try JSONSerialization.jsonObject(with: JSONEncoder().encode(release.manifest))
             value = ["token": String(repeating: "a", count: 32), "id": item.id, "revision": item.revision,
                      "version": release.version, "generation": item.generation, "grants": item.grants,
-                     "manifest": manifest, "html": "<p>Test</p>", "preview": false] as Object
+                     "manifest": manifest, "html": html, "preview": false] as Object
         case "live_ready": value = NSNull()
         case "call":
             #expect(input["method"] as? String == "data.read")
@@ -240,6 +262,43 @@ private actor WidgetDataPeer: NativeHostTransport {
 }
 
 extension WidgetExtensionDataTests {
+    @Test func aCaughtInitializerReadOffersHelpWithoutCallingTheBroker() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = widget()
+        let peer = WidgetDataPeer(item: item, results: [fresh], html: """
+        <output></output>
+        <script>
+        multplx.initialize(async ({preview}) => {
+            if (preview) return;
+            try { await multplx.http.get("public.scores") }
+            catch { document.querySelector("output").textContent = "No data" }
+        });
+        </script>
+        """)
+        let host = NativeHostStore(home: root.appending(path: "Workspace"), transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        await registry.refresh()
+        let session = try await registry.mount(item, on: "widget")
+        let viewport = WidgetViewport(frame: .init(x: 0, y: 0, width: 320, height: 180))
+        let renderer = WidgetRenderer()
+        defer { renderer.stop() }
+        renderer.update(viewport, mounts: [.init(frame: viewport.bounds, session: session)], dark: false)
+        let limit = ContinuousClock.now + .seconds(8)
+        while !session.initialized && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.initialized && session.current)
+        #expect(await peer.calls == 0)
+        #expect(registry.data.problem(for: item) == "Data requested too early")
+        let help = try #require(registry.data.help(for: item))
+        #expect(help.contains("ready") && !help.contains("scores") && !help.contains("Untrusted"))
+        let call = try JSONSerialization.data(withJSONObject: ["method": "data.read", "args_json": feed])
+        #expect(try await session.request(call) == fresh)
+        #expect(registry.data.problem(for: item) == nil)
+        #expect(await peer.calls == 1)
+    }
+
     @Test func liveReadReportsAndClearsTheIssueWithoutChangingTheDocumentOrDisablingTheWidget() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

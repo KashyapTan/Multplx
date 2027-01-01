@@ -137,6 +137,8 @@ Render promptly and throw if the stored state is incompatible.
 During initialization, `storage.read()` is the only permitted host request.
 A live initializer can register subscriptions, but data requests wait for native acceptance.
 The SDK rejects direct data reads, writes and proposals during initialization, including calls through the read shorthands.
+If a live widget catches an early read and starts without a subscription to that declared source, Settings → Widgets offers **Get help**.
+The rejected read sends no data request. A successful live read clears the warning.
 
 Register the `ready` listener before load or inside the initializer.
 Both offscreen validation and live views can receive `ready`.

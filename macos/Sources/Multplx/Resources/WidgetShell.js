@@ -13,8 +13,8 @@
     document.documentElement.style.cssText = document.body.style.cssText =
         "overflow:hidden;background:transparent;margin:0";
 
-    function post(mount, type, request) {
-        const payload = JSON.stringify({handle: mount.handle, type, request});
+    function post(mount, type, request, earlyReads) {
+        const payload = JSON.stringify({handle: mount.handle, type, request, earlyReads});
         if (bytes.encode(payload).length > envelopeLimit) throw new Error("Request too large");
         return webkit.messageHandlers.multplx.postMessage(payload);
     }
@@ -114,9 +114,14 @@
             return pulse(mount);
         }
         if (raw === "error") return fail(mount);
-        if (raw === "ready" && !mount.announced) {
+        if ((raw === "ready" || raw?.type === "ready") && !mount.announced) {
+            const early = raw?.earlyReads;
+            if (raw !== "ready" && (mount.context.preview || !Array.isArray(early) ||
+                early.length < 1 || early.length > 8 || early.some(name =>
+                    typeof name !== "string" || !/^[a-z][a-z0-9-]{0,31}\.[a-z][a-zA-Z0-9-]{0,31}$/.test(name))))
+                return fail(mount);
             mount.announced = true;
-            const ack = JSON.parse(await post(mount, "ready"));
+            const ack = JSON.parse(await post(mount, "ready", undefined, early));
             if (mounts.get(mount.handle) !== mount) return;
             if (ack?.ok !== true) return fail(mount);
             mount.ready = true;
