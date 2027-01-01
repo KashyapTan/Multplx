@@ -623,20 +623,21 @@ fn opened_cursor_prediction_preserves_the_selected_effort_even_if_low_is_adverti
 fn cursor_prepares_once_without_opening_a_session_or_sending_text_until_reply() {
     let lab = Lab::new();
     lab.mark("enterprise");
+    lab.mark("trace-cursor-setup");
     let mut h = accounts::adopt(&lab, "cursor");
     let setup = accounts::verified(&mut h, &lab, "cursor");
     h.accept(accounts::select(&setup, "cursor"));
     lab.mark("hold-cursor-turn");
     h.queue("invoice testing");
     let live = held_sample(&mut h, &lab);
-    let before = count(&lab, "acp-catalog");
+    let before = count(&lab, "cursor/list_available_models");
     let opened = count(&lab, "open");
     let prepare = json!({"op":"prepare_prompt_suggestion","target":main_target(&live)});
     for _ in 0..2 {
         let reply = h.ask(prepare.clone());
         assert_eq!(reply["value"], json!({}), "{reply}");
     }
-    h.until(|_| count(&lab, "acp-catalog") > before);
+    h.until(|_| count(&lab, "cursor/list_available_models") > before);
     assert_eq!(count(&lab, "open"), opened);
     assert_eq!(lab.inputs(), ["invoice testing"]);
 
@@ -660,7 +661,11 @@ fn cursor_prepares_once_without_opening_a_session_or_sending_text_until_reply() 
     );
     assert!(h.ask(request)["value"]["text"].is_null());
     assert_eq!(count(&lab, "open"), opened + 1);
-    assert_eq!(count(&lab, "acp-catalog"), before + 1, "no second setup");
+    assert_eq!(
+        count(&lab, "cursor/list_available_models"),
+        before + 1,
+        "no second setup"
+    );
     assert_eq!(lab.inputs().len(), 2);
     h.quit();
     lab.no_children();
@@ -671,6 +676,7 @@ fn cursor_prepares_once_without_opening_a_session_or_sending_text_until_reply() 
 fn cursor_native_hint_or_explicit_withdrawal_prevents_an_extra_prediction() {
     let lab = Lab::new();
     lab.mark("enterprise");
+    lab.mark("trace-cursor-setup");
     let mut h = accounts::adopt(&lab, "cursor");
     let setup = accounts::verified(&mut h, &lab, "cursor");
     h.accept(accounts::select(&setup, "cursor"));
@@ -695,9 +701,10 @@ fn cursor_native_hint_or_explicit_withdrawal_prevents_an_extra_prediction() {
             .unwrap();
         let request =
             json!({"op":"read_prompt_suggestion","target":a["target"],"answer_id":answer["id"]});
-        let before = count(&lab, "acp-initialize");
+        let before = count(&lab, "initialize");
+        assert!(before > 0, "the original session must have initialized");
         assert!(h.ask(request)["value"]["text"].is_null());
-        assert_eq!(count(&lab, "acp-initialize"), before);
+        assert_eq!(count(&lab, "initialize"), before);
         assert_eq!(lab.inputs().len(), n + 1);
     }
     h.quit();

@@ -191,6 +191,7 @@ fn main() {
         "test-model"
     };
     let verify = trace.controls.join("verify-cursor-checkpoint").exists();
+    let trace_setup = trace.controls.join("trace-cursor-setup").exists();
     let close_barrier = trace.controls.join("cursor-close-barrier").exists();
     let mode = if args.windows(2).any(|w| w == ["--mode", "ask"]) {
         "ask"
@@ -234,8 +235,11 @@ fn main() {
         let id = &v["id"];
         let p = &v["params"];
         let method = v["method"].as_str().unwrap();
-        if verify {
+        if verify || trace_setup && matches!(method, "initialize" | "cursor/list_available_models")
+        {
             trace.record(method, Value::Null);
+        }
+        if verify {
             assert!(matches!(
                 method,
                 "initialize" | "cursor/list_available_models" | "session/list" | "session/load"
@@ -243,7 +247,6 @@ fn main() {
         }
         let result = match method {
             "initialize" => {
-                trace.record("acp-initialize", Value::Null);
                 let mut sessions = json!({"list":{}});
                 if close_barrier {
                     sessions["close"] = json!({});
@@ -252,7 +255,6 @@ fn main() {
                     "agentCapabilities":{"loadSession":true,"sessionCapabilities":sessions}})
             }
             "cursor/list_available_models" => {
-                trace.record("acp-catalog", Value::Null);
                 json!({"models":[{"value":model,"configOptions":controls}]})
             }
             "session/set_config_option" => {
