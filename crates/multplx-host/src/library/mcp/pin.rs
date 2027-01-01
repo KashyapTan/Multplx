@@ -352,6 +352,9 @@ pub(super) fn launch_at(
                 return Err(WRAPPER.into());
             }
         } else {
+            if name.starts_with("python") && script.starts_with('-') && script != "-c" {
+                return Err("Unsupported Python option. Use a script path with only -u, -B, -I or -E as separate flags.".into());
+            }
             if script.starts_with('-') || script.len() > 1024 {
                 return Err(WRAPPER.into());
             }

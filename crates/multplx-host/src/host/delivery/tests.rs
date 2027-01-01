@@ -890,7 +890,28 @@ fn sent_file_fixture(temp: &TempDir, bytes: &[u8]) -> (Host, Target, String) {
     let path = stage(&host);
     fs::write(&path, bytes).unwrap();
     let file = register(&mut host, &target, &path, "register");
-    handle(&mut host, FIRST, send(&target, vec![file.clone()]));
+    let files = vec![file.clone()];
+    let command = send(&target, files.clone());
+    if crate::attachments::mime(bytes) == "application/octet-stream" {
+        // New sends reject opaque data. Older versions could still save it,
+        // so retain the preview test for that historical queue record.
+        assert!(matches!(
+            host.handle(&request("rejected", command.clone())),
+            Err(Fault("invalid_state", _))
+        ));
+        let mut state = host.store.state().clone();
+        assert!(state.chat(&target).unwrap().queue.items().is_empty());
+        state.attachments.pin(&target, &files).unwrap();
+        state
+            .chat(&target)
+            .unwrap()
+            .apply(FIRST, &command)
+            .map_err(|e| e.1)
+            .unwrap();
+        host.store.commit(state).unwrap();
+    } else {
+        handle(&mut host, FIRST, command);
+    }
     fs::remove_file(path).unwrap();
     let mut state = host.store.state().clone();
     state.providers.insert(

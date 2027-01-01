@@ -116,6 +116,17 @@ enum ChatFileLinks {
         return result
     }
 
+    // A bare dotted identifier in code is often an API, not a file. Paths,
+    // line references, anchors and explicit Markdown links can use any suffix.
+    private static let fileSuffixes: Set<String> = [
+        "md", "mdx", "markdown", "txt", "text", "rtf", "rst", "log", "diff", "patch", "csv", "tsv",
+        "pdf", "png", "jpeg", "jpg", "gif", "webp", "heic", "tiff", "avif", "bmp", "svg", "ico",
+        "htm", "html", "css", "scss", "sass", "less", "svelte", "vue", "js", "ts", "tsx", "jsx", "mjs", "cjs",
+        "json", "jsonc", "jsonl", "xml", "plist", "yaml", "yml", "toml", "ini", "conf", "config", "env", "lock",
+        "c", "cpp", "cc", "cxx", "h", "hpp", "cs", "swift", "m", "mm", "metal", "xib", "storyboard",
+        "rs", "go", "java", "kt", "py", "rb", "php", "lua", "dart", "scala", "sh", "zsh", "bash", "sql", "proto"
+    ]
+
     private static func localURL(_ text: String, inlineCode: Bool = false) -> URL? {
         guard !text.isEmpty, text.utf8.count <= 4096,
               text.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
@@ -124,6 +135,8 @@ enum ChatFileLinks {
             // Keep command arguments, version numbers and expressions intact.
             guard text.range(of: #"\.\p{L}[\p{L}\p{N}]{0,19}(?::\d+(?::\d+)?)?(?:#[\w-]+)?$"#,
                              options: .regularExpression) != nil else { return nil }
+            if !text.contains("/"), !text.contains(":"), !text.contains("#"),
+               !fileSuffixes.contains((text as NSString).pathExtension.lowercased()) { return nil }
             let parts = text.split(separator: " ")
             if parts.count > 1 {
                 guard let first = parts.first, first.contains("/"), !first.contains("/bin/"),

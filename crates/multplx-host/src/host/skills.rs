@@ -113,8 +113,11 @@ impl State {
             library::skills::Delivery::Validate,
         )?;
         self.attachments.pin(target, &files)?;
-        self.attachments.resolve(home, target, &files)?;
-        Ok(())
+        let parts = self.attachments.resolve(home, target, &files)?;
+        crate::providers::validate_files(
+            &self.chats[&target.conversation_id].agent.provider,
+            &parts,
+        )
     }
 
     pub(super) fn turn_attachments(
@@ -148,8 +151,64 @@ impl State {
             library::skills::Delivery::Submit(bundles),
         )?;
         let mut parts = self.attachments.resolve(home, target, &files)?;
+        crate::providers::validate_files(
+            &self.chats[&target.conversation_id].agent.provider,
+            &parts,
+        )?;
         parts.extend(selected);
         Ok(parts)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn incompatible_files_fail_before_dispatch_and_claude_can_still_use_pdfs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir.path().join("workspace")).unwrap();
+    let mut state = host.store.state().clone();
+    let target = state.chats[MAIN].agent.target.clone();
+    let folder = host
+        .home
+        .parent()
+        .unwrap()
+        .join("Attachments/00000000-0000-4000-8000-000000000001");
+    crate::store::private_directory(&folder).unwrap();
+    let mut files = Vec::new();
+    for (name, data) in [
+        ("note.pdf", "a note"),
+        ("document.txt", "%PDF-1.6"),
+        ("raw", "x\0y"),
+    ] {
+        let file = folder.join(name);
+        std::fs::write(&file, data).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        files.push(
+            state
+                .attachments
+                .add(&host.home, &target, name, &file)
+                .unwrap(),
+        );
+    }
+    for provider in ["codex", "cursor", "claude"] {
+        let mut draft = state.clone();
+        draft.chats.get_mut(MAIN).unwrap().agent.provider = provider.into();
+        assert!(
+            draft
+                .pin_human(&host.home, &target, "Read", &files[..1])
+                .is_ok()
+        );
+        assert_eq!(
+            draft
+                .pin_human(&host.home, &target, "Read", &files[..2])
+                .is_ok(),
+            provider == "claude"
+        );
+        assert!(
+            draft
+                .pin_human(&host.home, &target, "Read", &files[2..])
+                .is_err()
+        );
     }
 }
 

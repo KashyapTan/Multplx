@@ -108,7 +108,7 @@ struct ArtifactList: View {
                 Spacer()
                 WorkspaceToolbarButton(symbol: "x", label: "Close artifacts") { dismiss() }
             }
-            TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search")
+            TaskSearchField(prompt: "Search artifacts", text: $search, id: "artifact-search", focusOnOpen: true)
             Text(project).font(.astra(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(AstraStyle.muted)
                 .help(project)
             AstraScrollView {

@@ -1,5 +1,13 @@
 import Foundation
 
+struct WidgetReviewDelay: Error { let seconds: Int }
+
+// Only these public operation names may cross the frame boundary in an error.
+enum WidgetMissingPermission: String, Error, CaseIterable {
+    case workspace = "workspace.summary"
+    case git = "git.changes"
+}
+
 struct WidgetExtensionProposal: Identifiable, Equatable, Sendable {
     let id: UUID
     let item: WidgetExtensionItem
@@ -154,6 +162,10 @@ struct WidgetExtensionRPC: Decodable, Sendable {
         switch rpc.method {
         case "data.read":
             let read = registry.data.begin(rpc.args_json, for: item)
+            if read == nil, let manifest = item.active?.manifest,
+               let args = try? JSONDecoder().decode([String: String].self, from: Data(rpc.args_json.utf8)),
+               args.count == 1, let name = args["name"], let missing = WidgetMissingPermission(rawValue: name),
+               !manifest.permissions.contains(name) { throw missing }
             do {
                 let result = try await call(rpc.method, arguments: rpc.args_json)
                 registry.data.finish(read, with: result)
@@ -212,7 +224,7 @@ struct WidgetExtensionRPC: Decodable, Sendable {
             guard current else { throw NativeHostError.stale }
             return result
         case "agent.draft", "window.open", "notifications.propose":
-            guard registry.mayReview else { throw NativeHostError.overloaded }
+            try registry.checkReviewAvailability()
             let data = try await call(rpc.method, arguments: rpc.args_json)
             let accepted = try await registry.review(self, method: rpc.method, data: data)
             guard current, !Task.isCancelled else { throw NativeHostError.stale }

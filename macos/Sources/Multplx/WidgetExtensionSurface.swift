@@ -485,6 +485,10 @@ private final class WidgetBrowser: WKWebView {
                     response = WidgetFrameMessage.reply(try await slot.session.request(request))
                 } catch is WidgetStorageConflict where event.method == "storage.write" && !slot.session.preview {
                     response = WidgetFrameMessage.storageConflict
+                } catch let delay as WidgetReviewDelay where !slot.session.preview {
+                    response = WidgetFrameMessage.reviewDelayed(delay)
+                } catch let missing as WidgetMissingPermission where event.method == "data.read" && !slot.session.preview {
+                    response = WidgetFrameMessage.missingPermission(missing)
                 } catch {
                     response = nil
                 }

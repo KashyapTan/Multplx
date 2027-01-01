@@ -96,7 +96,7 @@ private struct SessionActions: View {
             }
             .font(.astra(.callout)).lineLimit(3).textSelection(.enabled)
             Spacer(minLength: 0)
-            if warning != nil || failure != nil || controller.outcome(for: agent, includeDelivery: false) != nil {
+            if warning != nil || failure != nil || controller.actionFailed(for: agent) {
                 let pausedWork = agent.hasPausedAssignment
                 AstraIconButton(pausedWork ? "Refresh status" : "Check delivery", icon: "refresh") {
                     perform(pausedWork ? "Refreshing status…" : "Checking delivery…") { await controller.refresh() }

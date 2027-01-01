@@ -55,12 +55,10 @@ fn guide_example_stages_once_and_exact_edits_are_atomic() {
     let (_tmp, mut host, main) =
         fixture_with_message("Build a custom interface I can keep on Home");
     let guide = widget(&mut host, &main, "guide", "widget_guide", json!({})).unwrap();
-    assert!(
-        guide["guide"]
-            .as_str()
-            .unwrap()
-            .contains("multplx.initialize")
-    );
+    let instructions = guide["guide"].as_str().unwrap();
+    assert!(instructions.contains("multplx.initialize"));
+    assert!(instructions.contains(r#""permissions":["workspace.summary"]"#));
+    assert!(instructions.contains("{agents,active,projects,pending}"));
     assert!(
         widget(
             &mut host,

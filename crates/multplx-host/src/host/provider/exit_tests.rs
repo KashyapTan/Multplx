@@ -369,6 +369,30 @@ fn delayed_guard_reap_rechecks_target_and_a_racing_queue_before_isolation() {
 }
 
 #[test]
+fn rejected_before_start_can_be_isolated_without_replaying_input() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = open(&tmp);
+    let (old, _, _) = failed(
+        &mut host,
+        Some(Error::Unsupported),
+        Stage::BeforeAck { stop: false },
+        None,
+    );
+    automatic(&mut host, &old);
+    assert_eq!(
+        host.snapshot().agents[0].turn_verification,
+        Some(TurnVerification::ExitedBeforeAck)
+    );
+    host.handle(&request("verify", Command::Reconcile { target: old }))
+        .unwrap_or_else(|e| panic!("{}", e.1));
+    let chat = &host.store.state().chats[MAIN];
+    assert!(chat.queue.paused() && !chat.queue.ready());
+    assert!(chat.queue.active().is_none() && !chat.queue.has_pending());
+    assert_eq!(chat.agent.messages[0].status, "uncertain");
+    assert!(recovery::DeliveryFailure::from_error(Error::Unsupported, true).is_none());
+}
+
+#[test]
 fn exit_before_start_needs_explicit_recovery_even_if_stop_was_requested() {
     for stage in [
         Stage::BeforeAck { stop: false },

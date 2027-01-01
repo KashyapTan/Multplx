@@ -107,6 +107,38 @@ struct SentAttachmentTests {
         #expect(await peer.reads == 1)
     }
 
+    @Test func openPreviewSurvivesTurnSettlementOnlyWhileTheFileIsStillAuthorized() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let main = sender()
+        var busy = ChatFixture.agent()
+        busy.questionAccountMatches = true
+        busy.sentFilePreviews = main.sentFilePreviews
+        busy.messages = main.messages
+        let peer = SentFilePeer(busy)
+        let host = NativeHostStore(home: root.appending(path: "workspace"), transport: peer)
+        await host.refresh()
+        let item = try #require(SentAttachment(target: busy.target, messageID: "original", file: ChatAttachment(reference: file)))
+        try #require(host.canRead(item))
+        await peer.pauseNextRead()
+        let loading = Task { await host.preview(item) }
+        await peer.waitUntilReading()
+        await peer.replace(main)
+        await host.refresh()
+        await peer.resume()
+        #expect(host.canRead(item))
+        guard case .text = await loading.value else {
+            Issue.record("A settled turn closed a still-authorized sent file")
+            return
+        }
+        var changed = main
+        changed.sentFilePreviews = []
+        await peer.replace(changed)
+        await host.refresh()
+        #expect(!host.canRead(item))
+        #expect(await peer.reads == 1)
+    }
+
     @Test func staleReplyCannotFollowAnotherSelection() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

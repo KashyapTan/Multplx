@@ -22,6 +22,27 @@ fn settle(state: &mut State, child: &Target) -> Target {
 }
 
 #[test]
+fn a_direct_answer_settles_only_the_matching_child_wait_without_a_duplicate_wake() {
+    let (_tmp, host, _, child) = fixture();
+    let mut state = host.store.state().clone();
+    let idle = settle(&mut state, &child);
+    state.tree.ask(&idle, "pick", "Which city?").unwrap();
+    assert!(!state.tree.wait(&idle, "city", "pick", Some(5)).unwrap());
+    assert!(
+        !state
+            .tree
+            .wait(&idle, "other", "separate", Some(10))
+            .unwrap()
+    );
+    let answer = state.tree.answer(&idle, "human", "pick", "Kyoto").unwrap();
+    state.route(&idle, answer).unwrap();
+    assert!(state.tree.due(6).is_empty());
+    assert!(state.tree.wait(&idle, "later", "pick", None).unwrap());
+    assert_eq!(state.tree.due(11).len(), 1);
+    assert_eq!(state.chats[&idle.conversation_id].queue.items().len(), 1);
+}
+
+#[test]
 fn pre_start_quota_keeps_the_exact_decision_through_redispatch_and_restart() {
     let (tmp, mut host, _, child) = fixture();
     let mut state = host.store.state().clone();

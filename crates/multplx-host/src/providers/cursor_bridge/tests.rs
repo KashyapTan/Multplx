@@ -123,6 +123,38 @@ fn a_denied_permission_cannot_be_bypassed_on_the_separate_mcp_channel() {
 }
 
 #[test]
+fn composite_cursor_tool_ids_stay_bound_to_the_permission_and_private_rpc() {
+    let mut calls = Calls::default();
+    let wire = "call-a-1\nfc_b_0";
+    let args = json!({"text":"Which?"});
+    let permission = json!({"id":42,"method":"session/request_permission",
+        "params":{"toolCall":{"toolCallId":wire}}});
+    calls.observe(&permission).unwrap();
+    let mut update = frame(wire, "mx_ask", args.clone());
+    update["params"]["update"]["sessionUpdate"] = json!("tool_call_update");
+    calls.observe(&update).unwrap();
+    calls.receive(json!(17), "mx_ask".into(), args, 73).unwrap();
+    assert_eq!(calls.next(true), Ok(None));
+    calls.decide("num-42", true).unwrap();
+    let Some(Event::Call { id, .. }) = calls.next(true).unwrap() else {
+        panic!()
+    };
+    assert!(!id.chars().any(char::is_control));
+    assert_eq!(calls.reply(&id), Ok(json!(17)));
+    for invalid in [
+        "bad\ncommand",
+        "\nfc_b",
+        "call-1\r\nfc_b",
+        "call-1\nfc_b\nfc_b",
+    ] {
+        assert_eq!(
+            Calls::default().observe(&frame(invalid, "mx_ask", json!({}))),
+            Err(Error::Protocol)
+        );
+    }
+}
+
+#[test]
 fn rpc_order_is_independent_of_active_acp_call_ids() {
     let mut calls = Calls::default();
     let ask = json!({"text":"Which?", "choices":["one","two"]});

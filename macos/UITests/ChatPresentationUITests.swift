@@ -40,6 +40,12 @@ final class ChatUITests: WorkspaceUITestCase {
         search.click()
         search.typeText("Release documents")
         button("Browse artifacts", app).click()
+        let inner = app.textFields["artifact-search"]
+        try requireSetup(inner.existsOrWait(timeout: 5), "Missing artifact search")
+        inner.click()
+        inner.typeText("Release")
+        expect(inner, NSPredicate(format: "value == %@", "Release"))
+        expect(search, NSPredicate(format: "value == %@", "Release documents"))
         let entry = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "artifact-result-", "Release documents")).element
         try requireSetup(entry.existsOrWait(timeout: 8) && entry.isHittable, "Missing verified release report")

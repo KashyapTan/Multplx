@@ -484,6 +484,7 @@ import Testing
         }
         #expect(chat.outcome(for: original) == nil)
         #expect(chat.outcome(for: next) == "Saved")
+        #expect(!view.widgetElements().contains { $0.id == "chat-check-delivery" })
         #expect(local.draft.text == "Keep me")
         #expect(await peer.chat.writes.map(\.target) == [original.target, target])
     }

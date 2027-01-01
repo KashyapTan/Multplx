@@ -32,6 +32,7 @@ import Testing
     let (chat, peer) = try await ChatFixture.open(ChatFixture.projection([paused]))
     #expect(!chat.canSend(paused))
     try await chat.resume(paused.target)
+    #expect(chat.outcome(for: paused, includeDelivery: false) == nil)
     #expect(await peer.writes.map(\.op) == ["resume"])
 }
 

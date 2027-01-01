@@ -166,7 +166,13 @@ extension LibrarySettings {
             HStack {
                 Button("Cancel") { model.back() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("library-cancel")
                 Spacer()
-                Button("Remove", role: .destructive) { Task { await model.remove(host: host) } }
+                Button("Remove", role: .destructive) {
+                    Task {
+                        if let removed = await model.remove(host: host), inspecting?.id == removed, !protection.protected {
+                            inspecting = nil
+                        }
+                    }
+                }
                     .buttonStyle(AstraButtonStyle(primary: true)).accessibilityIdentifier("library-confirm-remove")
                     .disabled(!connected || model.scanning)
             }

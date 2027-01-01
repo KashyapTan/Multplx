@@ -101,8 +101,26 @@ import Testing
         #expect(await peer.writes.last?.op == "send")
         #expect(main.text == "Keep this draft")
         let answer = try #require(chat.transcript(for: active).first)
+        let view = HostedView(MessageComposer(placeholder: "Message", editorID: "worker-composer",
+                                              retainedDraft: main) { _, _ in
+            Issue.record("Adding a side reply sent the draft")
+        }, width: 600, height: 155)
+        defer { view.close() }
+        let editor = try #require(view.views(NSTextView.self).first { $0.accessibilityIdentifier() == "worker-composer" })
         try state.add(answer, from: active.target, to: parent.target, source: source, chat: chat)
         #expect(main.text == "Keep this draft\n\n> One\n> Two\n\n")
+        let withQuote = main.text
+        try await view.wait(for: "side reply in parent editor") { editor.string == withQuote }
+        try #require(view.window.makeFirstResponder(editor))
+        // The detached test window has no application Edit menu. Use its
+        // actual responder actions instead of calling UndoManager directly.
+        for redo in [false, true] {
+            let action = NSSelectorFromString(redo ? "redo:" : "undo:")
+            let item = NSMenuItem(title: redo ? "Redo" : "Undo", action: action, keyEquivalent: "z")
+            try #require(editor.validateUserInterfaceItem(item))
+            #expect(view.window.firstResponder?.tryToPerform(action, with: item) == true)
+            #expect(main.text == (redo ? withQuote : "Keep this draft"))
+        }
         #expect(main.chatReferences.isEmpty && main.attachments.isEmpty)
         #expect(await peer.writes.count == 2)
     }

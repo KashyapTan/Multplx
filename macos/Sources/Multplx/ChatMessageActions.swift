@@ -122,7 +122,7 @@ struct ChatMessageActions: View {
         init(request: Presentation, close: @escaping () -> Void) {
             self.request = request
             self.close = close
-            _draft = State(initialValue: request.message.text)
+            _draft = State(initialValue: request.message.promptContents.prompt)
         }
 
         private var replay: ChatReplay {
@@ -145,15 +145,16 @@ struct ChatMessageActions: View {
                     ComposerReplyInput(text: $draft, placeholder: "Edited message", identifier: "chat-message-edit-draft",
                                        textSize: textSize, height: 125, focusOnAppear: true)
                         .disabled(submitted)
-                } else if !request.message.text.isEmpty {
+                } else if !request.message.promptContents.prompt.isEmpty {
                     ViewThatFits(in: .vertical) {
                         retryText.fixedSize(horizontal: false, vertical: true)
                         AstraScrollView { retryText }
                     }
                     .frame(maxHeight: 160)
                 }
-                if !request.message.attachments.isEmpty || !request.message.chatReferences.isEmpty {
-                    AttachmentRow(attachments: request.message.attachments, chats: request.message.chatReferences)
+                let secrets = request.message.promptContents.references
+                if !request.message.attachments.isEmpty || !request.message.chatReferences.isEmpty || !secrets.isEmpty {
+                    AttachmentRow(attachments: request.message.attachments, chats: request.message.chatReferences, secrets: secrets)
                 }
                 if let error {
                     AstraLabel(error, icon: "circle-alert")
@@ -186,7 +187,7 @@ struct ChatMessageActions: View {
         }
 
         private var retryText: some View {
-            Text(verbatim: request.message.text)
+            Text(verbatim: request.message.promptContents.prompt)
                 .font(.astra(size: textSize))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

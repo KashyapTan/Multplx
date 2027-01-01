@@ -59,12 +59,19 @@ struct FilePreviewRoutingTests {
         let display = ChatFileLinks.display(AttributedString(source))
         #expect(String(display.characters) == "Checks: passed\nScope: plan.md\nUnfinished: notes.txt\n- **literal**\n")
         #expect(display.runs.compactMap { $0.link?.absoluteString } == ["docs/plan.md", "/tmp/notes.txt"])
-        let commands = ["1.2.3", "./bin/mx run /tmp/report.md", "git checkout index.md", "/bin/sh script.sh"]
+        let commands = ["1.2.3", "./bin/mx run /tmp/report.md", "git checkout index.md", "/bin/sh script.sh",
+                        "workspace.summary", "data.active", "user.profile.name", "widget.initialize"]
         for text in commands {
             let code = try #require(ChatMarkdownBlock.parse("\u{60}\(text)\u{60}").first?.text.chatInlineText)
             #expect(String(code.characters) == text)
             #expect(code.runs.allSatisfy { $0.link == nil })
         }
+        for path in ["Package.swift", "field.counts.json", "plan.md", "report.PDF", "src/domain.rs",
+                     "docs/data.active", "manual.customtype:23", "manual.customtype#start"] {
+            let code = try #require(ChatMarkdownBlock.parse("\u{60}\(path)\u{60}").first?.text.chatInlineText)
+            #expect(code.runs.contains { $0.link != nil }, "Missing inline file link for \(path)")
+        }
+        #expect(ChatFileLinks.actions(in: "[Source](workspace.summary)").count == 1)
     }
 
     @Test func receiptLinksDoNotAdoptAnotherAssignmentsWorkingDirectory() throws {

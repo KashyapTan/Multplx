@@ -438,6 +438,10 @@ impl Chat {
                 };
                 if item.routed == Some(false) {
                     item.client_message_id = Some(id.to_owned());
+                } else if item.routed == Some(true)
+                    && let Some(answer) = state.tree.queued_answer(&agent.target, id, &item.text)
+                {
+                    item.text = format!("Answer · {answer}");
                 }
             }
         }

@@ -439,10 +439,18 @@ import Observation
         retry = UUID()
     }
 
-    var mayReview: Bool { pending == nil && ContinuousClock.now >= reviewAfter }
+    func checkReviewAvailability() throws {
+        guard pending == nil else { throw NativeHostError.overloaded }
+        let remaining = ContinuousClock.now.duration(to: reviewAfter)
+        if remaining > .zero {
+            let (seconds, fraction) = remaining.components
+            throw WidgetReviewDelay(seconds: Int(seconds) + (fraction > 0 ? 1 : 0))
+        }
+    }
 
     func review(_ session: WidgetExtensionSession, method: String, data: Data) async throws -> Bool {
-        guard mayReview, session.current else { throw NativeHostError.overloaded }
+        guard session.current else { throw NativeHostError.overloaded }
+        try checkReviewAvailability()
         let text = try JSONDecoder().decode(WidgetExtensionReview.Arguments.self, from: data).text
         let request = WidgetExtensionProposal(id: UUID(), item: session.item, method: method,
                                               text: text, placement: session.placement)

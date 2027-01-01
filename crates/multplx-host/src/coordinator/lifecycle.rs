@@ -522,11 +522,13 @@ impl Tree {
         Ok(node.target.clone())
     }
 
-    pub(crate) fn can_isolate_interrupt(&self, target: &Target) -> bool {
+    pub(crate) fn can_isolate_interrupt(&self, target: &Target, check_saved_answers: bool) -> bool {
         self.node(target).is_ok_and(|node| {
             node.admitted
                 && matches!(node.phase, Phase::Open | Phase::Failed)
-                && !node.inbox.pending(target)
+                // The caller must also prove every saved answer against its
+                // never-released queue item and decision receipt.
+                && (check_saved_answers || !node.inbox.pending(target))
                 && !node.inbox.has_wait(target)
         })
     }

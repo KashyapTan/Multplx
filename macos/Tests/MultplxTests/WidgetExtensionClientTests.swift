@@ -545,6 +545,29 @@ struct WidgetExtensionClientTests {
         #expect(await peer.calls == ["catalog", "mount", "live_ready", "call", "runtime_error", "catalog"])
     }
 
+    @Test func builtInReadsExplainMissingDeclarationsWithoutCallingHost() async throws {
+        let peer = ExtensionPeer()
+        await peer.update(1)
+        let host = NativeHostStore(transport: peer)
+        let registry = WidgetExtensionRegistry()
+        registry.bind(host, handoff: WidgetHandoff()) { true }
+        await host.refresh()
+        try await eventually { !registry.items.isEmpty }
+        let session = try await registry.mount(try #require(registry.items.first), on: "widget")
+        try await session.ready()
+        for name in WidgetMissingPermission.allCases {
+            let bytes = try rpc("data.read", #"{"name":"\#(name.rawValue)"}"#)
+            await #expect(throws: name) { try await session.request(bytes) }
+            let message = WidgetFrameMessage.missingPermission(name)
+            #expect(message.contains(name.rawValue) && message.contains("manifest permissions"))
+        }
+        #expect(await peer.calls == ["catalog", "mount", "live_ready"])
+        #expect(WidgetMissingPermission(rawValue: "private.account") == nil)
+        #expect(WidgetFrameMessage.reviewDelayed(.init(seconds: 1)).contains("1 second."))
+        #expect(WidgetFrameMessage.reviewDelayed(.init(seconds: 30)).contains("30 seconds."))
+        session.disposed()
+    }
+
     @Test func nativeReviewRevalidatesOnceAndThrottlesRepeatedRequests() async throws {
         let peer = ExtensionPeer()
         await peer.update(1)
@@ -560,6 +583,7 @@ struct WidgetExtensionClientTests {
         try await eventually { registry.proposal != nil }
         let proposal = try #require(registry.proposal)
         #expect(proposal.text == "review")
+        await #expect(throws: NativeHostError.overloaded) { try await session.request(bytes) }
         var applied = 0
         let accepted = await registry.resolve(proposal, accepted: true) { applied += 1; return true }
         #expect(accepted)
@@ -567,7 +591,7 @@ struct WidgetExtensionClientTests {
         #expect(await !registry.resolve(proposal, accepted: true))
         #expect(applied == 1)
         #expect(await peer.calls == ["catalog", "mount", "live_ready", "call", "call"])
-        await #expect(throws: NativeHostError.overloaded) { try await session.request(bytes) }
+        await #expect(throws: WidgetReviewDelay.self) { try await session.request(bytes) }
         session.disposed()
     }
 
@@ -780,7 +804,12 @@ struct WidgetExtensionClientTests {
         let result = await registry.resolve(proposal, accepted: false) { Issue.record("Unexpected effect"); return true }
         #expect(!result)
         #expect(try await draft.value == Data(#"{"accepted":false}"#.utf8))
-        await #expect(throws: NativeHostError.overloaded) { try await session.request(bytes) }
+        do {
+            _ = try await session.request(bytes)
+            Issue.record("A declined action should enter cooldown")
+        } catch let delay as WidgetReviewDelay {
+            #expect((1...30).contains(delay.seconds))
+        }
         #expect(await peer.calls == ["catalog", "mount", "live_ready", "call"])
         session.disposed()
     }

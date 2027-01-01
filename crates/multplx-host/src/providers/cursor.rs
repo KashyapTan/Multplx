@@ -110,6 +110,32 @@ fn field<'a>(object: &'a Value, key: &str) -> Result<&'a str, Error> {
         .filter(|s| identifier(s))
         .ok_or(Error::Protocol)
 }
+
+// Cursor can join a call handle and a function handle with LF. Keep both
+// parts in the identity without ever passing a newline into the host. Map
+// literal IDs in our reserved namespace too, so they cannot alias a pair.
+pub(super) fn tool_id(call: &Value) -> Result<String, Error> {
+    const PREFIX: &str = "cursor-call-";
+    let id = call["toolCallId"].as_str().ok_or(Error::Protocol)?;
+    if identifier(id) {
+        if !id.starts_with(PREFIX) {
+            return Ok(id.to_owned());
+        }
+    } else if id.len() > 256
+        || !id.split_once('\n').is_some_and(|(first, second)| {
+            first.starts_with("call-")
+                && first.len() > 5
+                && identifier(first)
+                && second.starts_with("fc_")
+                && second.len() > 3
+                && identifier(second)
+        })
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(format!("{PREFIX}{:x}", Sha256::digest(id.as_bytes())))
+}
+
 fn explicit_model(model: &str) -> bool {
     identifier(model)
         && !model.starts_with('-')

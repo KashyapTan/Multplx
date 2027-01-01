@@ -57,7 +57,13 @@ struct ChatActionScope: Hashable {
     }
     @Published private var sending: [String: Sender] = [:]
     @Published private var writing = Set<ChatActionScope>()
-    @Published private var outcomes: [String: (NativeTarget, String)] = [:]
+    private struct Outcome {
+        let target: NativeTarget
+        let text: String
+        let failed: Bool
+        let stop: Bool
+    }
+    @Published private var outcomes: [String: Outcome] = [:]
     private(set) var host: NativeHostStore?
     private var recoveredSelections: [String: (original: NativeTarget, current: NativeTarget)] = [:]
     let workspaceSelection = WorkspaceSessionSelection()
@@ -182,8 +188,15 @@ struct ChatActionScope: Hashable {
         if includeDelivery, host != nil, let detail = drafts.drafts(for: agent.target).deliveries.last?.detail {
             return detail
         }
-        guard let (target, text) = outcomes[agent.id], ChatActionScope(agent.target) == ChatActionScope(target) else { return nil }
-        return text
+        return currentOutcome(for: agent)?.text
+    }
+
+    func actionFailed(for agent: NativeAgent) -> Bool { currentOutcome(for: agent)?.failed == true }
+
+    private func currentOutcome(for agent: NativeAgent) -> Outcome? {
+        guard let result = outcomes[agent.id], ChatActionScope(agent.target) == ChatActionScope(result.target),
+              !result.stop || result.target == agent.target else { return nil }
+        return result
     }
 
     func questions(for agent: NativeAgent) -> [NativeQuestion] {
@@ -405,6 +418,9 @@ struct ChatActionScope: Hashable {
               !agent.messages.contains(where: { $0.id == id }),
               !agent.queue.contains(where: { $0.clientMessageID == id }) else { throw NativeHostError.stale }
         try validate(text, attachments: attachments)
+        if let host, !attachments.isEmpty {
+            try ChatAttachmentStore(home: host.home).validateDelivery(attachments, provider: agent.provider)
+        }
         // The composer already showed the effective action. If the capability
         // changed, keep the draft instead of silently switching actions.
         guard BusyFollowUp.isCurrent(mode, for: agent) else { throw NativeHostError.stale }
@@ -769,6 +785,9 @@ struct ChatActionScope: Hashable {
         }
         try validate(text, attachments: attachments)
         guard let destination = agent(for: target) else { throw NativeHostError.stale }
+        if item != nil, let host, !attachments.isEmpty {
+            try ChatAttachmentStore(home: host.home).validateDelivery(attachments, provider: destination.provider)
+        }
         try ChatReference.validate(chatReferences, for: destination)
         let chatIDs = chatReferences.isEmpty ? nil : chatReferences.map(\.id)
         let original = try submissionAccount(target, editing: item != nil)
@@ -837,10 +856,10 @@ struct ChatActionScope: Hashable {
         if !submission { writing.insert(scope) }
         if outcomes[key] != nil { outcomes[key] = nil }
         defer { if !submission { writing.remove(scope) } }
-        func record(_ message: String, for destination: NativeTarget) {
+        func record(_ message: String, for destination: NativeTarget, failed: Bool = false) {
             guard !submission, destination.ownerID == target.ownerID, destination.epoch == target.epoch,
                   agent(for: destination) != nil else { return }
-            outcomes[key] = (destination, message)
+            outcomes[key] = Outcome(target: destination, text: message, failed: failed, stop: stoppingTurn)
         }
         do {
             let receipt = try await request(host)
@@ -848,14 +867,16 @@ struct ChatActionScope: Hashable {
             case "uncertain": throw ChatFailure.uncertain(receipt.message)
             case "failed", "cancelled": throw ChatFailure.unavailable(receipt.message)
             case "saved", "sent", "acknowledged", "answered", "queued", "held", "completed", "interrupted":
-                let label = receipt.status.capitalized
-                let detail = receipt.message.isEmpty || label == receipt.message ? label : label + " · " + receipt.message
                 if recovery, let current = displayedAgent(for: target) {
                     let message = current.state == "cancelled"
                         ? "Previous session closed. The assignment remains cancelled."
                         : "Previous session closed. Review pending messages before resuming."
                     record(message, for: current.target)
-                } else { record(detail, for: target) }
+                } else if stoppingTurn {
+                    let label = receipt.status.capitalized
+                    let detail = receipt.message.isEmpty || label == receipt.message ? label : label + " · " + receipt.message
+                    record(detail, for: target)
+                }
             default: throw ChatFailure.uncertain("Check delivery. The workspace returned an unknown receipt.")
             }
         } catch {
@@ -874,7 +895,7 @@ struct ChatActionScope: Hashable {
                 failure = error
             }
             let destination = recovery ? displayedAgent(for: target)?.target ?? target : target
-            record(failure.localizedDescription, for: destination)
+            record(failure.localizedDescription, for: destination, failed: true)
             throw failure
         }
     }
