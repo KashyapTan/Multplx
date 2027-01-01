@@ -16,7 +16,8 @@ struct FilePreviewLinkActions: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
-                let title = "Open " + action.label
+                let hasVerb = action.label.range(of: "Open ", options: [.anchored, .caseInsensitive]) != nil
+                let title = hasVerb ? action.label : "Open " + action.label
                 let active = focused == action.url
                 Button { activate(action.url) } label: {
                     Text(verbatim: title)

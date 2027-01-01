@@ -4,7 +4,7 @@ import WebKit
 /// Render only the UTF-8 content provided by the offline viewer.
 /// An ephemeral in-memory origin serves exactly one document. Its response
 /// applies the sandbox before any embedded resources can be requested.
-struct ArtifactHTML: NSViewRepresentable {
+struct ArtifactHTML: View {
     let source: String
     var ask: ((String) -> Void)? = nil
     struct Fit: Equatable {
@@ -20,51 +20,84 @@ struct ArtifactHTML: NSViewRepresentable {
     var onPaint: ((NSImage?) -> Void)? = nil
     let onFailure: () -> Void
 
-    private static let scheme = "mx-artifact"
+    @State private var linkNotice: UUID?
 
-    func makeCoordinator() -> Coordinator { Coordinator(onFailure: onFailure) }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.setURLSchemeHandler(context.coordinator, forURLScheme: Self.scheme)
-        let view = Preview(frame: .zero, configuration: configuration)
-        view.underPageBackgroundColor = .clear
-        view.allowsLinkPreview = false
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
-        return view
+    var body: some View {
+        Surface(page: self, onBlockedLink: { linkNotice = UUID() })
+            .overlay(alignment: .bottom) {
+                if let linkNotice {
+                    let message = "Links are disabled in this preview."
+                    Text(message)
+                        .font(.astra(size: 13, weight: .medium))
+                        .foregroundStyle(AstraStyle.base)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(AstraStyle.text, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(8)
+                        .accessibilityIdentifier("preview-disabled-link")
+                        .allowsHitTesting(false)
+                        .task(id: linkNotice) {
+                            AccessibilityNotification.Announcement(message).post()
+                            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+                            if self.linkNotice == linkNotice { self.linkNotice = nil }
+                        }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .onChange(of: source) { linkNotice = nil }
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.onFailure = onFailure
-        (view as? Preview)?.ask = ask
-        coordinator.onHeight = onHeight
-        coordinator.onPaint = onPaint
-        let resized = fit != coordinator.fit
-        coordinator.fit = fit
-        guard source != coordinator.source else {
-            if resized && !view.isLoading { coordinator.measure(view) }
-            return
+    private struct Surface: NSViewRepresentable {
+        let page: ArtifactHTML
+        let onBlockedLink: () -> Void
+        private static let scheme = "mx-artifact"
+
+        func makeCoordinator() -> Coordinator { Coordinator(onFailure: page.onFailure) }
+
+        func makeNSView(context: Context) -> WKWebView {
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+            configuration.setURLSchemeHandler(context.coordinator, forURLScheme: Self.scheme)
+            let view = Preview(frame: .zero, configuration: configuration)
+            view.underPageBackgroundColor = .clear
+            view.allowsLinkPreview = false
+            view.navigationDelegate = context.coordinator
+            view.uiDelegate = context.coordinator
+            return view
         }
-        coordinator.source = source
-        guard let url = URL(string: "\(Self.scheme)://preview/\(UUID().uuidString)") else { return }
-        coordinator.address = url
-        coordinator.navigation = view.load(URLRequest(url: url))
-    }
 
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
-        (view as? Preview)?.ask = nil
-        coordinator.onHeight = nil
-        coordinator.onPaint = nil
-        coordinator.navigation = nil
-        coordinator.address = nil
-        coordinator.source = nil
-        view.navigationDelegate = nil
-        view.uiDelegate = nil
-        view.stopLoading()
+        func updateNSView(_ view: WKWebView, context: Context) {
+            let coordinator = context.coordinator
+            coordinator.onFailure = page.onFailure
+            coordinator.onBlockedLink = onBlockedLink
+            (view as? Preview)?.ask = page.ask
+            coordinator.onHeight = page.onHeight
+            coordinator.onPaint = page.onPaint
+            let resized = page.fit != coordinator.fit
+            coordinator.fit = page.fit
+            guard page.source != coordinator.source else {
+                if resized && !view.isLoading { coordinator.measure(view) }
+                return
+            }
+            coordinator.source = page.source
+            guard let url = URL(string: "\(Self.scheme)://preview/\(UUID().uuidString)") else { return }
+            coordinator.address = url
+            coordinator.navigation = view.load(URLRequest(url: url))
+        }
+
+        static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+            (view as? Preview)?.ask = nil
+            coordinator.onBlockedLink = nil
+            coordinator.onHeight = nil
+            coordinator.onPaint = nil
+            coordinator.navigation = nil
+            coordinator.address = nil
+            coordinator.source = nil
+            view.navigationDelegate = nil
+            view.uiDelegate = nil
+            view.stopLoading()
+        }
     }
 
     private final class Preview: WKWebView {
@@ -117,6 +150,7 @@ struct ArtifactHTML: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKURLSchemeHandler, WKUIDelegate {
         var address: URL?
         var onFailure: () -> Void
+        var onBlockedLink: (() -> Void)?
         var source: String?
         var navigation: WKNavigation?
         var fit: Fit?
@@ -155,6 +189,10 @@ struct ArtifactHTML: NSViewRepresentable {
         init(onFailure: @escaping () -> Void) { self.onFailure = onFailure }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if action.navigationType == .linkActivated {
+                onBlockedLink?()
+                return .cancel
+            }
             guard let address, action.navigationType == .other, !action.shouldPerformDownload,
                   action.targetFrame?.isMainFrame == true, action.request.url == address
             else { return .cancel }

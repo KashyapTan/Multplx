@@ -59,7 +59,8 @@ extension WidgetExtensionRegistry {
         guard session.current, !session.preview, session.initialized, !Task.isCancelled,
               let source = session.item.privateReadOptions.first(where: { $0.source.name == name })?.source
         else { return WidgetPrivateProjection.unavailable }
-        guard trackPrivateReader(session), let context = session.gateway.privateContext else {
+        guard trackPrivateReader(session), let context = await session.gateway.readyPrivateContext(until: deadline),
+              session.current, !Task.isCancelled else {
             return WidgetPrivateProjection.unavailable
         }
         do {
@@ -132,7 +133,8 @@ struct WidgetPrivateContext: Equatable, Sendable, WidgetSecretRedacted {
             let next = ContinuousClock.now.advanced(by: .milliseconds(500))
             guard next < deadline else { throw NativeHostError.timedOut }
             try await Task.sleep(until: next, clock: .continuous)
-            guard current else { throw NativeHostError.stale }
+            guard await session.gateway.readyPrivateContext(until: deadline) == context,
+                  current else { throw NativeHostError.stale }
             let poll = try await session.gateway.reservePrivate(until: deadline)
             defer { poll.release() }
             reply = try await send(.init(target: context.target, token: session.token, revision: revision,

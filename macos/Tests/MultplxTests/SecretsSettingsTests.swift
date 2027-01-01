@@ -257,6 +257,34 @@ struct SecretsSettingsTests {
         #expect(dismissed)
     }
 
+    @Test func editingAnInvalidWidgetAddressClearsOnlyItsWarning() async throws {
+        let page = model()
+        let record = try await page.vault.add(alias: "work", input: input(), in: scope)
+        await page.load()
+        page.open(.authorize(record))
+        let opened = try #require(page.review)
+        let view = HostedView(SecretReviewSheet(model: page, opened: opened).environment(\.accessibilityEnabled, true),
+                              width: 464, height: 390)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try await view.selectAstraMenu("secret-request", option: "Sample · private.summary")
+        try await view.wait(for: "private address field") { !view.views(SecretEntryField.self).isEmpty }
+        let field = try #require(view.views(SecretEntryField.self).first)
+        func warning() -> Bool {
+            view.widgetElements().contains { ($0.label + $0.value).contains("Enter a direct HTTPS address") }
+        }
+        field.stringValue = "https://api.example.com/summary?view=full"
+        field.submit?()
+        try await view.wait(for: "invalid widget destination") { warning() }
+        #expect(field.byteCount == 0)
+        try field.editTestDestination(binding().destination)
+        try await view.wait(for: "cleared widget warning") { !warning() }
+        #expect(page.review?.binding == nil)
+        field.submit?()
+        try await view.wait(for: "explicit widget review") { page.review?.binding == binding() }
+        #expect(try await page.vault.list(in: scope) == [record])
+    }
+
     @Test func addAndReplaceMountBlankNativeInputsAndReviewsMountNone() async throws {
         let page = model()
         let record = try await page.vault.add(alias: "work", input: input(), in: scope)

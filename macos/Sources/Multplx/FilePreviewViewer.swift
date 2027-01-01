@@ -88,7 +88,8 @@ private struct FilePreviewDocument: View {
             }
             if canToggleSource {
                 if case .html = result, !source {
-                    AstraInfoButton("About HTML previews", detail: "Scripts, downloads and external resources are disabled.")
+                    AstraInfoButton("About HTML previews",
+                                    detail: "Links, scripts, downloads and external resources are disabled.")
                         .foregroundStyle(AstraStyle.muted)
                 }
                 AstraIconButton(source ? "Preview" : "View source", icon: source ? "eye" : "file-code", size: 17) {

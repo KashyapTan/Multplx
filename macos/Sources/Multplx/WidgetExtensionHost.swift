@@ -229,6 +229,19 @@ struct WidgetExtensionFailure: LocalizedError, Sendable {
         return WidgetPrivateContext(target: target, scope: scope)
     }
 
+    // A workspace change can arrive between live_ready and the first read.
+    // Join the pending projection before opening the vault. Never follow a
+    // different account or target, or repeat an exchange that has started.
+    func readyPrivateContext(until deadline: ContinuousClock.Instant) async -> WidgetPrivateContext? {
+        if let current = privateContext { return current }
+        guard available, !host.isReady, let target = host.snapshot?.main?.target,
+              let scope = host.widgetSecretScope, scope.principal != nil,
+              await host.readySnapshot(for: target, until: deadline) != nil,
+              let current = privateContext, current.target == target, current.scope == scope
+        else { return nil }
+        return current
+    }
+
     // Reserve before vault resolution. A slot is returned unused when
     // authorization fails, or consumed by exactly one native exchange.
     @MainActor final class PrivateSlot {

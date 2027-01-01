@@ -15,7 +15,13 @@ struct FilePreviewViewerTests {
     }
 
     @Test func accessibleLinksUseTheOriginalDocumentAndRestoreItOnBack() async throws {
-        let plan = try document("Plan.md", text: "# Rollout checklist\n\nRead the [Notes.txt](Notes.txt) before shipping.")
+        let plan = try document("Plan.md", text: """
+        # Rollout checklist
+
+        Read the [Notes.txt](Notes.txt) before shipping.
+
+        [Open the platform guide](Board.md)
+        """)
         defer { try? FileManager.default.removeItem(at: plan.deletingLastPathComponent()) }
         let notes = plan.deletingLastPathComponent().appending(path: "Notes.txt")
         try "Review finished".write(to: notes, atomically: true, encoding: .utf8)
@@ -30,6 +36,9 @@ struct FilePreviewViewerTests {
         }
         try await view.wait(for: "accessible file link") { link()?.isEnabled == true }
         #expect(link()?.label == "Open Notes.txt")
+        #expect(view.widgetElements().contains {
+            $0.id == "file-preview-link-1" && $0.label == "Open the platform guide · Board.md"
+        })
         #expect(view.displayedText("Read the Notes.txt before shipping.") != nil)
         try await view.clickButton("View source")
         try await view.wait(for: "no active links in raw source") { link() == nil }
@@ -42,6 +51,48 @@ struct FilePreviewViewerTests {
         try await view.wait(for: "original document") { navigation.current?.request.path == plan.path && link() != nil }
         try await view.clickButton("Close preview")
         #expect(!navigation.isPresented)
+    }
+
+    @Test(arguments: [true, false])
+    func staticHTMLExplainsBlockedLinksWithoutNavigating(inline: Bool) async throws {
+        let html = """
+        <style>body{margin:0} a{display:block;padding:32px}</style>
+        <a href="Board.md">Morning train</a>
+        """
+        let view = HostedView(Group {
+            if inline {
+                InlineVisualization(language: "html", source: html)
+            } else {
+                FilePreviewViewer(request: .init(inlineHTML: html), store: PortfolioStore(preview: true), close: {})
+            }
+        }.environment(\.accessibilityEnabled, true), width: 640, height: 360)
+        defer { view.close() }
+        try await view.wait(for: "offline preview") {
+            guard let web = view.views(WKWebView.self).first else { return false }
+            return !web.isLoading && web.estimatedProgress == 1
+        }
+        let web = try #require(view.views(WKWebView.self).first)
+        let original = try #require(web.url)
+        let message = "Links are disabled in this preview."
+        func feedback() -> Bool {
+            view.widgetElements().contains {
+                $0.id == "preview-disabled-link" && ($0.label == message || $0.value == message)
+            }
+        }
+        #expect(!feedback())
+        // Activate the actual anchor in the test host's isolated content world.
+        // The preview document itself is never granted JavaScript.
+        _ = try await web.evaluateJavaScript("document.querySelector('a').click()", contentWorld: .defaultClient)
+        try await view.wait(for: "blocked link feedback") { feedback() }
+        #expect(view.views(WKWebView.self).first === web)
+        #expect(web.url == original)
+        #expect(!web.canGoBack && !web.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        if !inline {
+            try await view.clickButton("View source")
+            try await view.wait(for: "dismissal on source view") {
+                view.views(WKWebView.self).isEmpty && !feedback()
+            }
+        }
     }
 
     @Test func linkedTextPreservesUnicodeAndRevealsSourceLine() async throws {

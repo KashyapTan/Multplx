@@ -26,6 +26,21 @@ private actor PrivateWidgetPeer: NativeHostTransport {
     private var digest = PrivateWidgetPeer.digest
     private let generation = 1
     private var cursor = 1
+    private var onChange: (@Sendable (NativeHostChange) -> Void)?
+    private var previousCatalog: Int?
+    private var projection: CheckedContinuation<Void, Never>?
+    var syncing: Bool { projection != nil }
+    func advanceWithoutEditingWidgets() {
+        previousCatalog = cursor
+        cursor += 1
+        onChange?(.changed(owner: owner, cursor: UInt64(cursor)))
+    }
+
+    func publishProjection(replace: Bool = false) {
+        if replace { account = "replacement" }
+        projection?.resume()
+        projection = nil
+    }
     private var wrongDigest = false
     private var waiting: CheckedContinuation<Void, Never>?
     private var stalling = false
@@ -65,9 +80,15 @@ private actor PrivateWidgetPeer: NativeHostTransport {
             "attempt_id": "a", "generation": 1, "revision": 1, "execution_id": "e"
         ]
         if operation == "hello" || operation == "snapshot" {
+            onChange = observe
+            let catalog = previousCatalog ?? cursor
+            if previousCatalog != nil {
+                previousCatalog = nil
+                await withCheckedContinuation { projection = $0 }
+            }
             let snapshot: Object = [
                 "owner_id": owner, "home_id": "lab", "cursor": cursor, "service": "foreground",
-                "read_only": false, "observed_at_ms": 2, "widget_revision": cursor, "workspace_session_id": "main",
+                "read_only": false, "observed_at_ms": 2, "widget_revision": catalog, "workspace_session_id": "main",
                 "workspace_sessions": [["id": "main", "title": "Test", "updated_at_ms": 1,
                                         "active_count": 0, "pending_count": 0]],
                 "providers": [["id": "codex", "state": "connected", "account": account, "execution_blocked": blocked]],
@@ -214,6 +235,16 @@ private actor PrivateWidgetPeer: NativeHostTransport {
         return try await session.request(rpc)
     }
 
+    func holdWorkspaceRefresh() async throws {
+        await peer.advanceWithoutEditingWidgets()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !(await peer.syncing) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!host.isReady)
+    }
+
     func fillGateway(_ session: WidgetExtensionSession) async throws -> [Task<Data, Error>] {
         await peer.stallOrdinary()
         let frames = (0..<6).map { _ in
@@ -313,6 +344,59 @@ private actor PrivateWidgetPeer: NativeHostTransport {
         #expect(newSession.current)
         #expect(await fixture.peer.starts == 1)
         #expect(await fixture.peer.polls == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func privateReadDuringSyncWaitsOnlyForTheSameAccount(replace: Bool) async throws {
+        let fixture = try await PrivateWidgetFixture()
+        try await fixture.grant()
+        let session = try await fixture.mount()
+        await fixture.peer.respond(.immediate)
+        try await fixture.holdWorkspaceRefresh()
+        let release = Task {
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(await fixture.peer.starts == 0)
+            await fixture.peer.publishProjection(replace: replace)
+        }
+        let output = await fixture.registry.readPrivate(PrivateWidgetPeer.name, for: session)
+        try await release.value
+        #expect((output == WidgetPrivateProjection.unavailable) == replace)
+        #expect(await fixture.peer.starts == (replace ? 0 : 1))
+        #expect(await fixture.peer.polls == 0)
+    }
+
+    @Test func aWorkspaceChangeDuringThePollDelayDoesNotResendTheCredential() async throws {
+        let fixture = try await PrivateWidgetFixture()
+        try await fixture.grant()
+        let session = try await fixture.mount()
+        let request = Task { try await fixture.read(session) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await fixture.peer.starts == 0 {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await fixture.holdWorkspaceRefresh()
+        try await Task.sleep(for: .milliseconds(550))
+        #expect(await fixture.peer.polls == 0)
+        await fixture.peer.publishProjection()
+        let value = try await request.value
+        #expect(value != WidgetPrivateProjection.unavailable)
+        #expect(await fixture.peer.starts == 1)
+        #expect(await fixture.peer.polls == 1)
+    }
+
+    @Test func waitingForAProjectionRespectsAShorterReadDeadline() async throws {
+        let fixture = try await PrivateWidgetFixture()
+        try await fixture.grant()
+        let session = try await fixture.mount()
+        try await fixture.holdWorkspaceRefresh()
+        let began = ContinuousClock.now
+        let output = await fixture.registry.readPrivate(PrivateWidgetPeer.name, for: session, within: .milliseconds(75))
+        let elapsed = began.duration(to: .now)
+        await fixture.peer.publishProjection()
+        #expect(elapsed >= .milliseconds(75) && elapsed < .seconds(1))
+        #expect(output == WidgetPrivateProjection.unavailable)
+        #expect(await fixture.peer.starts == 0)
     }
 
     @Test func untrustedErrorsAndLostReceiptsNeverRetryTheCredential() async throws {

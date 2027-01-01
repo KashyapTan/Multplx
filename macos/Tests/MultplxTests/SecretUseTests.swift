@@ -4,9 +4,65 @@ import SwiftUI
 import Testing
 @testable import Multplx
 
+extension SecretEntryField {
+    @MainActor func editTestDestination(_ text: String) throws {
+        try #require(window?.makeFirstResponder(self) == true)
+        let editor = try #require(currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try #require(byteCount == text.utf8.count)
+    }
+}
+
 @MainActor struct SecretUseTests {
     private let destination = SecretActionRecipient.https("https://api.example.org/stats")
     private let sequence = ["claim", "private_https_execute", "finish"]
+
+    @Test func switchingBackToHTTPSStartsWithAFreshEditor() async throws {
+        let f = try await SecretUseFixture()
+        let decision = try await f.decision()
+        let view = HostedView(SecretUseSheet(decision: decision).environment(\.accessibilityEnabled, true),
+                              width: 488, height: 454)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        func press(_ label: String) throws {
+            let tab = try #require(view.widgetElements(scanVisibleContent: true).first { $0.label == label }?.frame)
+            let rect = view.host.convert(view.window.convertFromScreen(tab), from: nil)
+            try view.click(CGPoint(x: rect.midX, y: rect.midY))
+        }
+        try await view.wait(for: "HTTPS editor") { !view.views(SecretEntryField.self).isEmpty }
+        try #require(view.views(SecretEntryField.self).first).submit?()
+        try await view.wait(for: "invalid field") {
+            view.widgetElements(scanVisibleContent: true).contains { $0.id == "secret-use-invalid-address" }
+        }
+        try press("Local program")
+        try await view.wait(for: "local picker") { view.views(SecretEntryField.self).isEmpty }
+        try press("HTTPS GET")
+        try await view.wait(for: "fresh field") { !view.views(SecretEntryField.self).isEmpty }
+        #expect(!view.widgetElements(scanVisibleContent: true).contains { $0.id == "secret-use-invalid-address" })
+        #expect(await f.peer.calls.isEmpty)
+    }
+
+    @Test func correctedAddressStillRequiresReviewAndExplicitApproval() async throws {
+        let f = try await SecretUseFixture()
+        let decision = try await f.decision()
+        let view = HostedView(SecretUseSheet(decision: decision).environment(\.accessibilityEnabled, true),
+                              width: 488, height: 454)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        func warning() -> Bool {
+            view.widgetElements(scanVisibleContent: true).contains { $0.id == "secret-use-invalid-address" }
+        }
+        try await view.wait(for: "agent address field") { !view.views(SecretEntryField.self).isEmpty }
+        let field = try #require(view.views(SecretEntryField.self).first)
+        field.submit?()
+        try await view.wait(for: "empty agent destination") { warning() }
+        try field.editTestDestination("https://api.example.org/stats")
+        try await view.wait(for: "cleared agent warning") { !warning() }
+        #expect(decision.review == nil)
+        field.submit?()
+        try await view.wait(for: "explicit agent review") { decision.review?.recipient == destination }
+        #expect(await f.peer.calls.isEmpty)
+    }
 
     @Test func resultKeepsTheReviewedThreadNameWhenItsTurnEnds() async throws {
         struct Review: View {

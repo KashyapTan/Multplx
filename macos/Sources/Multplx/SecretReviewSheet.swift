@@ -144,7 +144,9 @@ struct SecretReviewSheet: View {
     }
 
     private func field(destination: Bool) -> some View {
-        SecretEntry(handle: entry, purpose: destination ? .destination : .token, submit: destination ? reviewAddress : submit)
+        SecretEntry(handle: entry, purpose: destination ? .destination : .token,
+                    lengthChanged: destination ? { _ in validation = nil } : nil,
+                    submit: destination ? reviewAddress : submit)
             .frame(height: 20).astraField().privacySensitive()
     }
 
@@ -172,6 +174,7 @@ struct SecretReviewSheet: View {
                 AstraChoice(Optional($0.source), $0.settingsTitle + " · " + $0.source.name)
             }, placeholder: "Choose a widget request…")
             .accessibilityIdentifier("secret-request")
+            .onChange(of: source) { validation = nil }
             if let source, model.available(source) {
                 field(destination: true).id(source)
                 note("Get the address directly from the service. No signed links, queries or sign-in details. The address stays hidden until review.")
@@ -258,6 +261,7 @@ struct SecretReviewSheet: View {
               let source, model.available(source) else { return }
         guard let destination = entry.takeDestination() else {
             validation = "Enter a direct HTTPS address with a public domain and a plain path."
+            entry.focus()
             return
         }
         validation = nil
