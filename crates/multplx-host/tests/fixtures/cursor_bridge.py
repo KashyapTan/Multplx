@@ -139,17 +139,37 @@ def update(**fields):
     send(method="session/update", params=dict(sessionId="saved", update=fields))
 
 
-if case == 'denied':
-    # A later stdio request from the provider cannot overrule a denied ACP grant.
+if case in ('denied', 'preview-allowed', 'preview-denied'):
     args = dict(id="b"*64)
-    call = dict(toolCallId="read", kind="other", title="multplx: mx_read_skill",
-                rawInput=dict(providerIdentifier="multplx", toolName="mx_read_skill", args=args))
-    update(sessionUpdate="tool_call", status="pending", **call)
+    raw = dict(providerIdentifier="multplx", toolName="mx_read_skill", args=args)
+    if case == 'denied':
+        call = dict(toolCallId="read", kind="other", title="multplx: mx_read_skill", rawInput=raw)
+        update(sessionUpdate="tool_call", status="pending", **call)
+    else:
+        # Cursor fills in the tool identity after requesting approval.
+        key = "call-read\nfc_0"
+        update(sessionUpdate="tool_call", status="pending", toolCallId=key, kind="other",
+               title="MCP: tool", rawInput={})
+        preview = dict(type="text", text="```json\n" + json.dumps(args, indent=2) + "\n```")
+        call = dict(toolCallId=key, kind="other", status="pending", title="multplx-mx_read_skill: mx_read_skill",
+                    content=[dict(type="content", content=preview)])
     send(id=42, method="session/request_permission", params=dict(
          sessionId="saved", toolCall=call, options=[
              dict(optionId="yes", kind="allow_once", name="Allow"),
              dict(optionId="no", kind="reject_once", name="Reject")]))
+    if case != 'denied':
+        update(sessionUpdate="tool_call_update", toolCallId=key, title="multplx: mx_read_skill", rawInput=raw)
+        update(sessionUpdate="tool_call_update", toolCallId=key, status="in_progress")
     decision = json.loads(input())
+    if case == 'preview-allowed':
+        assert decision["id"] == 42 and decision["result"]["outcome"]["optionId"] == "yes"
+        response = mcp("tools/call", dict(name="mx_read_skill", arguments=args), 3)["result"]
+        assert json.loads(response["content"][0]["text"]) == dict(ok=True)
+        update(sessionUpdate="tool_call_update", toolCallId=key, status="completed")
+        send(id=turn["id"], result=dict(stopReason="end_turn"))
+        assert not sys.stdin.read()
+        sys.exit(0)
+    # A later stdio request from the provider cannot overrule a denied ACP grant.
     assert decision["id"] == 42 and decision["result"]["outcome"]["optionId"] == "no"
     helper.stdin.write(rpc(method="tools/call", params=dict(name="mx_read_skill", arguments=args), id=3))
     helper.stdin.flush()

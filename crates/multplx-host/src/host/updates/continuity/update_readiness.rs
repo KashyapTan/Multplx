@@ -248,6 +248,42 @@ fn no_session_still_fences_runnable_work_decisions_and_notices() {
 }
 
 #[test]
+fn first_bundle_review_survives_its_own_compaction_hold_but_not_new_work() {
+    let tmp = TempDir::new().unwrap();
+    let host = open(&tmp);
+    let mut state = host.store.state().clone();
+    state.upgrades = Default::default();
+    let first = crate::upgrade::Runtime::test_bundle(tmp.path(), 41);
+    state
+        .upgrades
+        .inspect_test_bundle(&first, &state.inventory());
+    assert!(state.upgrades.blocked("codex").is_none());
+    let mut target = state.chats[MAIN].agent.target.clone();
+    target.session_id = Some("existing-session".into());
+    state.chats.get_mut(MAIN).unwrap().agent.target = target.clone();
+    state.tree.update_target(&target).unwrap();
+    let before = state.chats[MAIN].project(&state).compact_unavailable;
+    state.upgrades.simulate_previous_owner_exit();
+    let next = crate::upgrade::Runtime::test_bundle(tmp.path(), 42);
+    let reviewed = state
+        .upgrades
+        .inspect_test_bundle(&next, &state.inventory());
+    assert!(!state.upgrades.bundle_current());
+    assert_ne!(
+        before,
+        state.chats[MAIN].project(&state).compact_unavailable
+    );
+    // Recover rechecks the installation after showing the user the review.
+    let inventory = state.inventory();
+    state.upgrades.inspect_test_bundle(&next, &inventory);
+    let mut changed = inventory.clone();
+    changed[0].target.revision += 1;
+    assert!(state.upgrades.apply(&reviewed, &changed).is_err());
+    state.upgrades.apply(&reviewed, &inventory).unwrap();
+    assert!(state.upgrades.bundle_current());
+}
+
+#[test]
 fn homebrew_handoff_consumes_only_the_previous_settled_update_quit() {
     use crate::upgrade::homebrew::tests::{ID, command, install};
     for requested in [true, false] {

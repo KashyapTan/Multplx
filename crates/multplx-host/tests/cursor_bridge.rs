@@ -195,7 +195,17 @@ fn missing_connection_wrong_token_or_pre_prompt_action_fail_closed() {
 
 #[test]
 fn declined_acp_tool_cannot_return_on_the_stdio_channel() {
-    let (_tmp, config) = fixture("denied");
+    review_skill("denied", false);
+}
+
+#[test]
+fn cursor_progress_before_review_does_not_decide_the_stdio_call() {
+    review_skill("preview-denied", false);
+    review_skill("preview-allowed", true);
+}
+
+fn review_skill(case: &str, allow: bool) {
+    let (_tmp, config) = fixture(case);
     let mut d = start(config);
     assert!(matches!(
         next(&mut d).unwrap().as_slice(),
@@ -218,12 +228,47 @@ fn declined_acp_tool_cannot_return_on_the_stdio_channel() {
     let [Event::Permission { id, .. }] = permission.as_slice() else {
         panic!("Missing approval request")
     };
+    if case.starts_with("preview-") {
+        // Deliberately leave the prompt open until both updates arrive.
+        for _ in 0..2 {
+            assert!(matches!(
+                next(&mut d).unwrap().as_slice(),
+                [Event::Tool { active: true, .. }]
+            ));
+        }
+    }
     d.input(Input::Decide {
         id: id.clone(),
-        allow: false,
+        allow,
     })
     .unwrap();
-    assert_eq!(next(&mut d), Err(Error::Policy));
+    if allow {
+        let events = next(&mut d).unwrap();
+        let [Event::Call { id, name, args }] = events.as_slice() else {
+            panic!("Expected a single reviewed call, got {events:?}");
+        };
+        assert_eq!(name, "mx_read_skill");
+        assert_eq!(*args, json!({"id": "b".repeat(64)}));
+        d.input(Input::ToolResult {
+            id: id.clone(),
+            result: json!({"ok": true}),
+            error: false,
+        })
+        .unwrap();
+        assert!(matches!(
+            next(&mut d).unwrap().as_slice(),
+            [Event::Tool { active: false, .. }]
+        ));
+        assert!(matches!(
+            next(&mut d).unwrap().as_slice(),
+            [Event::Ended {
+                status: End::Completed,
+                ..
+            }]
+        ));
+    } else {
+        assert_eq!(next(&mut d), Err(Error::Policy));
+    }
     d.stop().unwrap();
 }
 

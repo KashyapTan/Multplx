@@ -257,18 +257,18 @@ struct MCPSettingsPane: View {
         case .list: EmptyView()
         case .add:
             title(model.draft.editing == nil ? "Add MCP server" : "Edit MCP server")
-            AstraScrollView { MCPServerForm(draft: $model.draft).disabled(model.busy) }
+            AstraScrollView(gutter: .reserved) { MCPServerForm(draft: $model.draft).disabled(model.busy) }
             controls("Review", reviewing: true)
         case .confirmLocal(let review):
             title("Review server")
-            AstraScrollView { libraryReview(review) }
+            AstraScrollView(gutter: .reserved) { libraryReview(review) }
             controls(review.editing == nil ? "Add server" : "Save changes", back: true,
                      disabled: review.requiresApproval && !model.approveEnvironment)
         case .confirmAdd(let draft):
             // SwiftUI may still render disclosure rows after the editable draft has been cleared.
             // Render and submit the same immutable snapshot, including repeated argument values.
             title("Review server")
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
                         AstraIcon(draft.remote ? "network" : "square-terminal", size: 22)
@@ -324,7 +324,7 @@ struct MCPSettingsPane: View {
         case .changeCodex(let server, let review):
             let disabling = server.codexEnabled == true
             title(disabling ? "Disable in Codex" : "Enable in Codex")
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(verbatim: server.name).fontWeight(.semibold)
                     if disabling {
@@ -351,7 +351,7 @@ struct MCPSettingsPane: View {
             controls(disabling ? "Disable in Codex" : "Enable in Codex")
         case .remove(let server):
             title("Remove server")
-            AstraScrollView {
+            AstraScrollView(gutter: .reserved) {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Remove \(server.name) from \(server.harnesses.map(\.name).formatted())?")
                         .fontWeight(.semibold)

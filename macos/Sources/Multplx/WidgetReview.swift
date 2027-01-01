@@ -44,7 +44,7 @@ enum WidgetReviewAction: Equatable {
 
     @MainActor func insert(into drafts: ChatDrafts) -> Bool {
         guard case .draft(let text) = self, Self.canInsert(into: drafts) else { return false }
-        drafts.draft.text = text
+        drafts.draft.insertWidgetDraft(text)
         return true
     }
 }

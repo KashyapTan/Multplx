@@ -394,6 +394,7 @@ struct ComposerSecretPasteTests {
         #expect(draft.edit?.secretReferences == [secret])
         #expect(draft.edit?.submissionText == text)
         let row = ChatMessage(id: "message", role: .user, text: text)
+        #expect(row.disclosureLabel == prompt + "\n" + secret.alias)
         #expect(try ChatReplay(original: row).validatedContent() == text)
         #expect(!ChatReplay(original: row, editedText: prompt).hasEdits)
         #expect(try ChatReplay(original: row, editedText: "New").validatedContent() ==
@@ -401,6 +402,8 @@ struct ComposerSecretPasteTests {
         let only = ComposerSecretReference.message("", references: [secret])
         #expect(ChatMessage(id: "name", role: .user, text: only).promptPreview == "Secret · " + secret.alias)
         #expect(ChatMessage(id: "quoted", role: .assistant, text: only).promptPreview == only)
+        #expect(ChatMessage(id: "name", role: .user, text: only).disclosureLabel == "Secret · " + secret.alias)
+        #expect(ChatMessage(id: "quoted", role: .assistant, text: only).disclosureLabel == only)
         let ordinary = text + " Additional instructions."
         let other = ChatDrafts()
         other.beginEditing(NativeQueueItem(id: "other@1", text: ordinary, held: true, routed: false))

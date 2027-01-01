@@ -411,6 +411,37 @@ struct ComposerPromptSuggestionTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func approvedWidgetDraftIsOneUndoableEditWithoutSending(home: Bool) async throws {
+        let agent = recipient("orchestrator")
+        let (controller, peer) = try await ChatFixture.open(projection(agent))
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let drafts = controller.drafts.drafts(for: agent.target)
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                                onDraftStateChanged: { _ in }, compact: home,
+                                                stopTarget: home ? agent.target : nil, inChatModal: !home)
+            .environment(host), width: 540, height: 150)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        let text = "Review the chart\n📈"
+        try #require(view.window.makeFirstResponder(nil))
+        try #require(WidgetReviewAction.draft(text).insert(into: drafts))
+        try await view.wait(for: "approved text") { field.string == text }
+        try #require(view.window.makeFirstResponder(field))
+        field.insertText(" now", replacementRange: field.selectedRange())
+        #expect(drafts.draft.text == text + " now" && !drafts.draft.isWidgetDraft)
+        try performEdit("undo:", in: field)
+        #expect(field.string == text && drafts.draft.text == text)
+        try performEdit("undo:", in: field)
+        #expect(field.string.isEmpty && drafts.draft.text.isEmpty)
+        try performEdit("redo:", in: field)
+        #expect(field.string == text && drafts.draft.text == text)
+        try performEdit("redo:", in: field)
+        #expect(field.string == text + " now" && drafts.draft.text == text + " now")
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func undoBelongsOnlyToTheFocusedCurrentDraft() async throws {
         let agent = recipient("orchestrator")
         let (controller, peer) = try await ChatFixture.open(projection(agent))

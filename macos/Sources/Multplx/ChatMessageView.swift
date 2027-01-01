@@ -50,6 +50,8 @@ extension ChatMessage {
         role == .user ? ComposerSecretReference.contents(text) : .init(prompt: text, references: [])
     }
 
+    var disclosureLabel: String { text.isEmpty ? promptPreview : promptContents.label }
+
     /// This label is never used for copying, replaying or editing.
     var promptPreview: String {
         let trimmed = promptContents.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -394,7 +396,7 @@ struct ChatMessageView<Actions: View>: View {
             // A folded answer can hide a destination on a later line.
             let foldedLink = compact && mayContainLinks && message.text.contains(where: \.isNewline)
             return local || foldedLink ? reading.label : nil
-        } ?? (message.text.isEmpty ? message.promptPreview : message.text)
+        } ?? message.disclosureLabel
         Group {
             if visuals {
                 // Let VoiceOver enter the card controls instead of announcing

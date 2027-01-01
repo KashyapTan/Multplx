@@ -1,3 +1,4 @@
+import ScrollChrome
 import SwiftUI
 import Testing
 @testable import Multplx
@@ -29,6 +30,35 @@ private let commandPreview = """
 """
 
 extension ExtensionSettingsTests {
+    @Test(arguments: [true, false])
+    func mcpScrollableServerFormKeepsTheTrailingControlsVisible(remote: Bool) async throws {
+        let peer = ExtensionSettingsPeer([.catalog(savedCommand)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        model.show(.add)
+        model.draft = MCPDraft(name: "reports", remote: remote, address: "url-missing",
+                               command: "example", arguments: [.init("one"), .init("two")])
+        let view = HostedView(MCPSettingsPane(model: model, host: host).astraPanel().padding(16)
+            .workspaceScale(remote ? 1 : 1.3).frame(width: 600, height: 500), width: 600, height: 500)
+        defer { view.close() }
+        if remote {
+            model.review()
+            try #require(model.error != nil)
+        }
+        try await view.wait(for: "MCP form with a vertical scroll track") {
+            view.host.layoutSubtreeIfNeeded()
+            guard let scroll = view.views(NSScrollView.self).first,
+                  let bar = scroll.verticalScroller as? AstraScroller else { return false }
+            return !bar.isHidden && (scroll.documentView?.frame.height ?? 0) > scroll.contentView.bounds.height
+        }
+        let scroll = try #require(view.views(NSScrollView.self).first)
+        let document = try #require(scroll.documentView)
+        let clip = scroll.contentView
+        #expect(document.frame.width <= clip.bounds.width + 1)
+        #expect(abs(clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 100, dy: 0)).minX) < 1)
+    }
+
     @Test func mcpCloseBeforeActivationTaskStartsRequiresOneNewReview() async throws {
         let off = savedWorkspace.replacingOccurrences(of: #""codexEnabled":true"#, with: #""codexEnabled":false"#)
         let review = #"{"revision":"r1.http","url":"https://old.invalid/reports"}"#
@@ -132,6 +162,28 @@ extension ExtensionSettingsTests {
         await model.confirm(host: host)
         #expect(model.browsing && model.error == nil && model.inventory?.servers.first?.codexEnabled == true)
         #expect(await peer.kinds == ["mcp", "review_mcp", "mcp", "review_mcp", "set_mcp_enabled", "mcp"])
+    }
+
+    @Test func mcpEditingTheDraftRetiresOnlyItsOldReview() async throws {
+        let peer = ExtensionSettingsPeer([.catalog(savedCommand), .catalog(commandDefinition),
+                                          .rejected, .catalog(commandPreview)])
+        let host = await peer.connect()
+        let model = MCPSettingsModel()
+        await model.refresh(host: host)
+        let server = try #require(model.inventory?.servers.first)
+        await model.edit(server, host: host)
+        model.draft.arguments = [.init("bad.js")]
+        await model.reviewLocal(host: host)
+        try #require(model.error != nil)
+        model.draft.arguments[0].value = "next.js"
+        #expect(model.error == nil)
+        await peer.beforeNextSettingsReply { model.draft.command = "changed" }
+        await model.reviewLocal(host: host)
+        guard case .add = model.screen else {
+            Issue.record("A delayed review must not authorize the next edit")
+            return
+        }
+        #expect(model.draft.command == "changed" && model.error == nil && !model.busy)
     }
 
     @Test func mcpSupersededEditErrorAndLocalPreviewCannotReplaceCurrentIntent() async throws {

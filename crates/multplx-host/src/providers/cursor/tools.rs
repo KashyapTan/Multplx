@@ -21,6 +21,70 @@ struct Pending {
     tool: String,
     allow: String,
     reject: String,
+    cursor_mcp: Option<CursorMcpReview>,
+}
+
+// Cursor announces a placeholder, asks for consent with a JSON preview,
+// then fills in the structured input, sometimes before the user replies.
+// Compare that input to what the user actually reviewed. Do not infer
+// consent from progress or treat arbitrary tool updates as metadata.
+struct CursorMcpReview {
+    name: String,
+    args: Value,
+}
+
+impl CursorMcpReview {
+    fn preview(call: &Value) -> Option<Self> {
+        if call["kind"] != "other" || call["status"] != "pending" || !call["rawInput"].is_null() {
+            return None;
+        }
+        let (provider, name) = call["title"].as_str()?.split_once(": ")?;
+        if !identifier(name) || provider.strip_prefix("multplx-")? != name {
+            return None;
+        }
+        let [part] = call["content"].as_array()?.as_slice() else {
+            return None;
+        };
+        let preview = part["content"]["text"]
+            .as_str()?
+            .strip_prefix("```json\n")?
+            .strip_suffix("\n```")?;
+        let args: Value = serde_json::from_str(preview).ok()?;
+        args.is_object().then(|| Self {
+            name: name.into(),
+            args,
+        })
+    }
+
+    fn matches(&self, update: &Value) -> bool {
+        let Some(fields) = update.as_object() else {
+            return false;
+        };
+        if update["sessionUpdate"] != "tool_call_update"
+            || fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "sessionUpdate" | "toolCallId" | "status" | "title" | "rawInput"
+                )
+            })
+            || fields
+                .get("status")
+                .is_some_and(|s| s != "pending" && s != "in_progress")
+        {
+            return false;
+        }
+        match (fields.get("title"), fields.get("rawInput")) {
+            (None, None) => fields.contains_key("status"),
+            (Some(title), Some(input)) => {
+                title.as_str().and_then(|t| t.strip_prefix("multplx: ")) == Some(self.name.as_str())
+                    && input.as_object().is_some_and(|o| o.len() == 3)
+                    && input["providerIdentifier"] == "multplx"
+                    && input["toolName"] == self.name
+                    && input["args"] == self.args
+            }
+            _ => false,
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Activity {
@@ -113,7 +177,13 @@ impl Activity {
     pub(super) fn observe(&mut self, update: &Value, initial: bool) -> Result<Event, Error> {
         let id = tool_id(update)?;
         // Don't let an outstanding grant silently change its scope.
-        if self.permissions.values().any(|p| p.tool == id) {
+        if let Some(pending) = self.permissions.values().find(|p| p.tool == id)
+            && (initial
+                || !pending
+                    .cursor_mcp
+                    .as_ref()
+                    .is_some_and(|m| m.matches(update)))
+        {
             return Err(Error::Uncertain);
         }
         let tool = self.record(update, &id, initial)?;
@@ -283,6 +353,11 @@ impl Activity {
                 tool: tool_id,
                 allow: yes,
                 reject: no,
+                cursor_mcp: if self.cursor {
+                    CursorMcpReview::preview(call)
+                } else {
+                    None
+                },
             },
         );
         Ok(Event::Permission {
@@ -338,6 +413,85 @@ impl Adapter {
         let mut out = self.started()?;
         out.push(Output::Event(permission));
         Ok(out)
+    }
+}
+
+#[test]
+fn cursor_mcp_progress_during_review_keeps_the_original_one_shot_decision() {
+    let id = "call-hello-1\nfc_a_0";
+    let announced = json!({"sessionUpdate":"tool_call","toolCallId":id,
+        "kind":"other","title":"MCP: tool","rawInput":{},"status":"pending"});
+    let progress = json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+        "status":"in_progress"});
+    let end = json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+        "status":"completed","rawOutput":{"success":true}});
+    for (name, args, allow) in [
+        ("mx_inspect", json!({}), true),
+        ("mx_ask", json!({"text":"Which tile?"}), false),
+    ] {
+        let mut calls = Activity {
+            cursor: true,
+            ..Default::default()
+        };
+        calls.observe(&announced, true).unwrap();
+        let permission = json!({"toolCall":{"toolCallId":id,"kind":"other",
+            "title":format!("multplx-{name}: {name}"),"status":"pending",
+            "content":[{"type":"content","content":{"type":"text",
+                "text":format!("```json\n{args:#}\n```")}}]},
+            "options":[{"kind":"allow_once","optionId":"once","name":"Allow"},
+                {"kind":"reject_once","optionId":"no","name":"Deny"}]});
+        let policy = McpPolicy::new(crate::protocol::FileAccess::FullAccess);
+        assert!(
+            matches!(calls.request(&json!(0), &permission, policy).unwrap(),
+            Event::Permission { id, .. } if id=="num-0")
+        );
+        let metadata = json!({"sessionUpdate":"tool_call_update","toolCallId":id,
+            "title":format!("multplx: {name}"),
+            "rawInput":{"providerIdentifier":"multplx","toolName":name,"args":args}});
+        for patch in [&metadata, &progress] {
+            assert!(matches!(
+                calls.observe(patch, false).unwrap(),
+                Event::Tool { active: true, .. }
+            ));
+            assert!(!calls.settled());
+        }
+        for (key, value) in [
+            ("/rawInput/toolName", json!("mx_send")),
+            ("/rawInput/args", json!({"text":"changed"})),
+            ("/rawInput/providerIdentifier", json!("elsewhere")),
+            ("/title", json!("multplx: mx_send")),
+        ] {
+            let mut changed = metadata.clone();
+            *changed.pointer_mut(key).unwrap() = value;
+            assert_eq!(calls.observe(&changed, false).err(), Some(Error::Uncertain));
+        }
+        for bad in [
+            json!({"locations":[]}),
+            json!({"content":[]}),
+            json!({"_meta":{}}),
+        ] {
+            let mut patch = progress.clone();
+            patch
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
+            assert_eq!(calls.observe(&patch, false).err(), Some(Error::Uncertain));
+        }
+        assert_eq!(calls.observe(&end, false).err(), Some(Error::Uncertain));
+        assert_eq!(
+            calls.observe(&announced, true).err(),
+            Some(Error::Uncertain)
+        );
+        let reply = calls.decide("num-0", allow).unwrap();
+        assert!(
+            matches!(&reply[..], [Output::Send(answer), Output::Event(Event::Resolved(key))]
+            if key == "num-0" && answer["id"] == 0
+            && answer["result"]["outcome"]["optionId"] == if allow {"once"} else {"no"})
+        );
+        assert_eq!(calls.decide("num-0", true).err(), Some(Error::Stale));
+        assert!(!calls.settled());
+        calls.observe(&end, false).unwrap();
+        assert!(calls.settled());
     }
 }
 
@@ -464,6 +618,7 @@ mod image_tests {
                 tool: "t".into(),
                 allow: "yes".into(),
                 reject: "no".into(),
+                cursor_mcp: None,
             },
         );
         assert_eq!(calls.observe(&patch, false).err(), Some(Error::Uncertain));

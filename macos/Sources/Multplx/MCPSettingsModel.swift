@@ -100,7 +100,15 @@ struct MCPDraft {
     private(set) var result: String?
     private(set) var screen = Screen.list
     var approveEnvironment = false
-    var draft = MCPDraft()
+    var draft = MCPDraft() {
+        didSet {
+            // An error or a late preview applies only to the fields reviewed.
+            guard case .add = screen else { return }
+            pendingReview = nil
+            approveEnvironment = false
+            error = nil
+        }
+    }
     private(set) var suspendedDraft: MCPDraft?
     var search = ""
     var filters = MCPFilters()

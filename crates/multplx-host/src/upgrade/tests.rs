@@ -972,6 +972,20 @@ fn automatic_stages_are_recoverable_without_replaying_or_overriding_defer() {
 }
 
 impl Upgrades {
+    // Hold provider installations constant while the paired app and host change.
+    pub(crate) fn inspect_test_bundle(
+        &mut self,
+        runtime: &Runtime,
+        work: &[Agent],
+    ) -> UpdateAction {
+        self.inspect(runtime.observe(), |id| Some(identity(id)), work);
+        UpdateAction::Recover {
+            approve_codex_hooks: false,
+            component: "app".into(),
+            expected: self.expected("app"),
+        }
+    }
+
     // A previously checkpointed executable disappeared before catalog sync.
     pub(crate) fn missing_after_checkpoint(agent: &Agent) -> (Self, crate::owner::ExitProof) {
         let mut old = identity("old");

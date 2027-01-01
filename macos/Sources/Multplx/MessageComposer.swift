@@ -63,8 +63,8 @@ struct ComposerBackdrop: View {
 
 /// State follows the original recipient when switching chats during an operation.
 @Observable final class MessageDraft {
-    var text = "" { didSet { changed?() } }
-    var attachments: [ChatAttachment] = [] { didSet { changed?() } }
+    var text = "" { didSet { isWidgetDraft = false; changed?() } }
+    var attachments: [ChatAttachment] = [] { didSet { checkAttachmentError(); changed?() } }
     var chatReferences: [ChatReference] = [] { didSet { changed?() } }
     var secretReferences: [ComposerSecretReference] = [] { didSet { changed?() } }
     var submissionText: String { ComposerSecretReference.message(text, references: secretReferences) }
@@ -74,7 +74,30 @@ struct ComposerBackdrop: View {
     var sending = false
     var changingSettings = false
     var importing = false
-    var error: String?
+    private var failure: ChatFailure?
+    var error: String? {
+        get { failure?.localizedDescription }
+        set { failure = newValue.map(ChatFailure.unavailable) }
+    }
+
+    func showSendError(_ error: Error) {
+        failure = (error as? ChatFailure) ?? .unavailable(error.localizedDescription)
+    }
+
+    func checkAttachmentError(provider: String? = nil) {
+        guard case .attachment(let id, _, let supportedBy) = failure else { return }
+        if !attachments.contains(where: { $0.id == id }) || (provider != nil && provider == supportedBy) {
+            failure = nil
+        }
+    }
+
+    // Approval may happen while the editor is behind a sheet or unmounted.
+    // The next edit, send or replacement ends the widget's undo scope.
+    private(set) var isWidgetDraft = false
+    func insertWidgetDraft(_ value: String) {
+        text = value
+        isWidgetDraft = true
+    }
     var busy: Bool { sending || importing }
     var hasReferences: Bool { !chatReferences.isEmpty || !secretReferences.isEmpty }
     var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || hasReferences }
@@ -383,6 +406,9 @@ struct MessageComposer: View {
             popup.map { ChatReferenceAnchor.Item(bounds: bounds, menu: $0) }
         }
         .onChange(of: busy) { _, value in onBusyChanged(value) }
+        .onChange(of: recipient?.provider, initial: true) { _, provider in
+            content.checkAttachmentError(provider: provider)
+        }
         .onChange(of: isEnabled) { _, enabled in if !enabled { tools.update(nil) } }
         .onChange(of: tools.chatFilter != nil) { _, open in
             guard !open else { return }
@@ -467,7 +493,7 @@ struct MessageComposer: View {
     private var editor: some View {
         let rendered = prompt
         return ComposerTextInput(text: Binding(get: { draft }, set: { editDraft($0) }), focused: $focused, control: editorControl,
-                          draftOwner: compact ? nil : content,
+                          draftOwner: compact ? nil : content, isWidgetDraft: content.isWidgetDraft,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments,
@@ -758,7 +784,7 @@ struct MessageComposer: View {
                 if draft.text.isEmpty { editorControl.clear() }
                 if !focused { focusRequest += 1 }
             } catch {
-                draft.error = error.localizedDescription
+                draft.showSendError(error)
             }
             return
         }
@@ -779,7 +805,7 @@ struct MessageComposer: View {
                 onSent?()
             } catch {
                 if (error as? ChatFailure)?.isDeliveryUnconfirmed != true { draft.deliveryID = nil }
-                draft.error = error.localizedDescription
+                draft.showSendError(error)
                 if !visible && retainedDraft == nil { draft.discardAttachments(using: store) }
             }
         }
@@ -1351,6 +1377,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     @Binding var focused: Bool
     let control: ComposerEditor
     var draftOwner: MessageDraft? = nil
+    var isWidgetDraft = false
     let placeholder: String
     let identifier: String
     let focusOnAppear: Bool
@@ -1439,7 +1466,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.setAccessibilityEnabled(editor.isEditable)
         if editor.font?.pointSize != textSize { editor.font = .astra(ofSize: textSize) }
         if editor.string != text {
-            editor.replaceDraft(with: text)
+            editor.replaceDraft(with: text, widget: isWidgetDraft)
         }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -1605,11 +1632,22 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         // An external replacement can invalidate every range in AppKit's
         // undo stack. Ordinary edits already match the binding and keep it.
-        func replaceDraft(with text: String) {
+        func replaceDraft(with text: String, widget: Bool = false) {
             breakUndoCoalescing()
             history.removeAllActions()
+            setDraft(text, undoTo: widget ? "" : nil)
+        }
+
+        // A widget is only allowed to insert into an empty draft. Never use
+        // the previous editor contents, which may belong to another chat.
+        private func setDraft(_ text: String, undoTo previous: String?) {
             string = text
             setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            if let previous {
+                history.registerUndo(withTarget: self) { editor in
+                    editor.setDraft(previous, undoTo: text)
+                }
+            }
         }
 
         // The window's Edit menu otherwise targets the window undo manager.
