@@ -196,9 +196,17 @@ struct ChatReferenceChip: View {
 struct ChatReferenceDrop: Codable, Transferable {
     let id: String
 
+    static let type = UTType(exportedAs: "app.multplx.chat-reference", conformingTo: .data)
+    static let pasteboardType = NSPasteboard.PasteboardType(type.identifier)
+
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "app.multplx.chat-reference"))
+        CodableRepresentation(contentType: type)
             .visibility(.ownProcess)
+    }
+
+    @MainActor static func read(from board: NSPasteboard, local: Bool) -> Self? {
+        guard local, board.pasteboardItems?.count == 1, let data = board.data(forType: pasteboardType) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 
     @MainActor func resolve(host: NativeHostStore?, recipient: NativeAgent?) -> ChatReference? {
@@ -213,14 +221,25 @@ struct ChatReferenceDrop: Codable, Transferable {
     }
 }
 
+/// A button tracks the pointer before a drag inside its label can start.
+/// Give the avatar its own gesture surface outside the button. The row stays
+/// the single keyboard and accessibility target.
 struct ChatReferenceDrag: ViewModifier {
-    let agent: NativeAgent
-    let suffix: String?
+    let chat: ChatReference?
+    let select: () -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
-        if let chat = agent.chatReference {
-            content.draggable(ChatReferenceDrop(id: chat.id))
-                .help("Drag to another chat’s composer to reference \(chat.labeled(suffix).title)")
+        if let chat {
+            content.overlay(alignment: .leading) {
+                Color.clear.aspectRatio(1, contentMode: .fit)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: select)
+                    .draggable(ChatReferenceDrop(id: chat.id)) {
+                        ChatReferenceChip(chat: chat, title: chat.title)
+                    }
+                    .help("Drag to another chat’s composer to reference \(chat.title)")
+                    .accessibilityHidden(true)
+            }
         } else {
             content
         }

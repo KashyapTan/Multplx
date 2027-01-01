@@ -563,6 +563,32 @@ extension MultplxUITests {
         XCTAssertEqual(editor.value as? String, "Keep @Writerxyz")
         XCTAssertFalse(chip.exists)
 
+        // Status has no tree indentation. Drag the current worker's avatar,
+        // leaving both the selected recipient and the unsent text alone.
+        let status = button("agent-threads-status", app)
+        status.click()
+        let head = button("agent-thread-graph:orchestrator", app)
+        let worker = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", title)).element
+        try requireSetup(status.isSelected && head.isSelected && worker.existsOrWait(timeout: 5)
+                         && worker.isHittable && editor.isHittable && ownsForeground(app), "Cannot drag a chat")
+        let avatar = worker.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: worker.frame.height * 0.44, dy: 0))
+        let dropPoint = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        avatar.click(forDuration: 0.3, thenDragTo: dropPoint,
+                     withVelocity: XCUIGestureVelocity(rawValue: 550), thenHoldForDuration: 0.3)
+        let attached = remove.existsOrWait(timeout: 4) && chip.exists
+        let dragProof = XCTAttachment(screenshot: window.screenshot())
+        dragProof.name = "Thread reference after drop"
+        dragProof.lifetime = .keepAlways
+        add(dragProof)
+        try requireSetup(attached, "Avatar drag did not attach the chat")
+        XCTAssertTrue(head.isSelected && !worker.isSelected)
+        expect(chip, NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "Current", "Current"))
+        XCTAssertEqual(editor.value as? String, "Keep @Writerxyz")
+        remove.click()
+        try requireSetup(chip.waitForNonExistence(timeout: 5), "Dropped chat was not removed")
+
         draft("Compare @Writer", in: app)
         try requireSetup(current.existsOrWait(timeout: 8) && earlier.exists, "Missing chat matches")
         XCTAssertTrue(current.isSelected)
@@ -578,15 +604,10 @@ extension MultplxUITests {
         XCTAssertFalse(suggestions.exists)
         // Check both rows before typing or changing modes. Rebuilding the list
         // can conceal a stale selection even when the composer already switched.
-        let status = button("agent-threads-status", app)
-        status.click()
-        let head = button("agent-thread-graph:orchestrator", app)
-        let worker = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label == %@", "agent-thread-", title)).element
         try requireSetup(worker.existsOrWait(timeout: 5) && worker.isHittable, "Missing current Writer")
         expect(worker, NSPredicate(format: "value CONTAINS %@", "Waiting"))
         try requireSetup(status.isSelected && head.isSelected && !worker.isSelected, "Expected Orchestrator in Status")
-        worker.click()
+        avatar.click()
         transcript(app, recipient: title)
         try requireSetup(worker.wait(for: \.isSelected, toEqual: true, timeout: 5)
                          && head.exists && !head.isSelected && status.isSelected, "Status did not switch to Writer")

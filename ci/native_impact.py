@@ -20,6 +20,7 @@ JOURNEYS = (
     ("^ComposerPromptSuggestion$|^MessageComposer$", ("testPromptSuggestionFollowsMain",)),
     ("^Chat(QueueComposer|ActivityIndicator|TurnActivity|WorkView|View)$", ("testChatActivityFollows",)),
     ("^Agent(RailSubagents|Threads?|ThreadRail|ThreadSplit|ThreadsSidebar)$", ("testIndividualThreadDelegates",)),
+    ("^AgentThreadsSidebar$", ("testThreadReferences",)),
     ("^Chat(MessageView|Transcript)$|^MessageComposer$", ("testAskInSideChatQuotes",)),
     ("project|checkout", ("testProjectsRegister",)),
     ("settings|runtimesetup|preferences", ("testSettingsSections",)),
