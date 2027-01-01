@@ -123,6 +123,20 @@ class Evidence(unittest.TestCase):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], expected, set())
                 self.assertEqual(set(ui), expected)
 
+    def test_drafts_widget_covers_thread_relaunch_and_existing_queues(self):
+        expected = {native.SMOKE, "testIndividualThreadsStayIndependentFixture",
+                    "testWorkerQueueSteerFixture", "testTaskTileCornersFixture"}
+        available = expected | {"testSettingsSectionsFixture", "testConsecutiveRepliesFixture"}
+        _, ui = native.select(["macos/Sources/Multplx/DraftsQueuesWidget.swift"], available, set())
+        self.assertEqual(set(ui), expected)
+
+    def test_worker_previews_check_draft_recovery_model_choice_and_provider_readiness(self):
+        expected = {native.SMOKE, "testActiveChatKeepsDraftFixture", "testOpenTaskBoardFixture",
+                    "testIndividualThreadsStayIndependentFixture", "testWorkerModelAndEffortFixture",
+                    "testConnectProvidersFixture"}
+        _, ui = native.select(["macos/Sources/Multplx/WorkerThread.swift"], expected, set())
+        self.assertEqual(set(ui), expected)
+
     def test_pointer_changes_cover_the_affected_controls_without_test_edits(self):
         header = {"testChatKeepsItsNavigationFixture", "testLightSystemKeepsLightHeaderFixture"}
         menu = {"testMenuBarActivityAndReopenFixture", "testMenuBarActivityStaysFixture"}
