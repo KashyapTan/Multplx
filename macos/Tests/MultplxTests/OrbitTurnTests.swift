@@ -137,6 +137,28 @@ import SwiftUI
     }
 }
 
+@Test @MainActor func orbitBackingRasterTracksTheDisplayProfileAtFixedDimensions() throws {
+    let bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+    let tile = try #require(OrbitSurface.Raster(bounds: bounds, coverage: bounds, scale: 2))
+    let standard = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    let wide = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+    let first = try #require(tile.bitmap(reusing: nil, colorSpace: standard))
+    #expect(first.makeImage()?.colorSpace == standard)
+    first.fill(bounds)
+    let reused = try #require(tile.bitmap(reusing: first, colorSpace: standard))
+    #expect(reused === first)
+    let contents = try #require(reused.data)
+    #expect(UnsafeRawBufferPointer(start: contents, count: reused.height * reused.bytesPerRow).allSatisfy { $0 == 0 })
+
+    let moved = try #require(tile.bitmap(reusing: reused, colorSpace: wide))
+    #expect(moved !== reused)
+    #expect(moved.makeImage()?.colorSpace == wide)
+    let fallback = try #require(tile.bitmap(reusing: moved, colorSpace: CGColorSpaceCreateDeviceGray()))
+    #expect(fallback !== moved)
+    #expect(fallback.colorSpace == CGColorSpaceCreateDeviceRGB())
+    #expect(tile.bitmap(reusing: fallback) === fallback)
+}
+
 @Test @MainActor func orbitBackingRasterPreservesFractionalMotionAtBothDisplayScales() throws {
     let bounds = CGRect(x: 0, y: 0, width: 961, height: 559)
     let coverage = CGRect(x: 438.2, y: 241.7, width: 73.1, height: 86.4)
@@ -330,6 +352,7 @@ extension NativeSessionTests {
                        focus: nil, resetSequence: 0, working: true)
         #expect(OrbitSurface.preferredRate(conservingPower: false, workersMoving: true) == 60)
         #expect(OrbitSurface.preferredRate(conservingPower: true, workersMoving: true) == 30)
+        window.colorSpace = .displayP3
         var time = 200.0
         surface.advance(at: time)
         let start = surface.clock.time
@@ -337,7 +360,11 @@ extension NativeSessionTests {
         #expect(surface.wantsUpdateLayer && layer.contentsGravity == .center)
         #expect(layer.contentsScale == window.backingScaleFactor)
         let first = try #require(layer.contents)
-        #expect(CFGetTypeID(first as CFTypeRef) == CGImage.typeID)
+        try #require(CFGetTypeID(first as CFTypeRef) == CGImage.typeID)
+        let initialImage = first as! CGImage
+        #expect(initialImage.colorSpace == NSColorSpace.displayP3.cgColorSpace)
+        // Moving to a different display can change the profile at the same scale.
+        window.colorSpace = .sRGB
         for rate in [120.0, 60, 48, 59.94, 30] {
             time += 1 / rate
             surface.advance(at: time)
@@ -345,6 +372,9 @@ extension NativeSessionTests {
         }
         let last = try #require(layer.contents)
         #expect(first as AnyObject !== last as AnyObject)
+        try #require(CFGetTypeID(last as CFTypeRef) == CGImage.typeID)
+        let movedImage = last as! CGImage
+        #expect(movedImage.colorSpace == NSColorSpace.sRGB.cgColorSpace)
         let held = surface.clock.time
         let button = try #require((surface.accessibilityChildren() as? [NSAccessibilityElement])?.last)
         button.setAccessibilityFocused(true)
