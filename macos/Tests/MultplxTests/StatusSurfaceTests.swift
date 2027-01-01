@@ -156,6 +156,25 @@ struct StatusSurfaceTests {
         }
     }
 
+    @Test func activityActionsStayAccessibleWhileTabbing() async throws {
+        try await withPanel(activitySnapshot()) { _, view, notices, returns in
+            view.window.simulatesKeyWindow = true
+            let alerts = notices.enabled ? "Turn alerts off" : "Enable alerts"
+            for _ in 0..<3 {
+                let previous = view.window.firstResponder
+                view.window.selectNextKeyView(nil)
+                try #require(view.window.firstResponder !== previous)
+                try await view.wait(for: "Activity actions remain accessible") {
+                    let controls = view.widgetElements().filter { $0.role == .button && $0.isEnabled }
+                    return [alerts, "Quit Multplx"].allSatisfy { name in
+                        controls.contains { $0.label == name && $0.frame?.isEmpty == false }
+                    }
+                }
+            }
+            #expect(returns() == 0)
+        }
+    }
+
     @Test func permissionOpensExactWorkerAndReturningToMainKeepsItsDraft() async throws {
         var snapshot = activitySnapshot()
         let owner = AgentFixture.target("leaf")

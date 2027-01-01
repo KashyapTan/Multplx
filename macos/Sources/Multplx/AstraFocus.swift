@@ -51,9 +51,9 @@ private struct AstraKeyboardFocus: ViewModifier {
         // environment describes a surrounding focus region, if any.
         let hasFocus = controlFocused ?? focused
         content
-            // Suppress the ring on the control itself. Disabling it on the
-            // entire window also removes accessibility targets in scroll views.
-            .focusEffectDisabled(controlFocused != nil || focused || !(input ?? .shared).keyboard)
+            // Use the inherited focus region for the system effect. Suppressing it
+            // on every icon removes accessibility targets inside scroll views.
+            .focusEffectDisabled(focused || !(input ?? .shared).keyboard)
             .overlay {
                 if hasFocus && enabled && (input ?? .shared).keyboard {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)

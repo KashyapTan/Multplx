@@ -222,6 +222,9 @@ struct StatusPanel: View {
             AstraIconButton("Quit Multplx", icon: "power", size: 20) { confirmQuit = true }
         }
         .astraButtonStyle(.plain)
+        // Use the custom keyboard cue in the panel's fixed action bar.
+        // The scrolling task list must retain its native accessibility tree.
+        .focusEffectDisabled()
     }
 
     @ViewBuilder

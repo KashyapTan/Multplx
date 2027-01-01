@@ -299,10 +299,17 @@ struct ComposerSessionFooterTests {
         draft.text = "Draft"
         #expect(AstraResources.icon("composer-send", size: ComposerMetrics.sendSize)?.isTemplate == true)
         for dark in [false, true] {
+            // AppKit can put keyboard focus on Attach before the first draw.
+            // Measure artwork in pointer mode. AstraInputFeedbackTests measures
+            // the keyboard cue separately, including the transition to a click.
+            let input = AstraInputMode()
+            input.observe(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
             let content = MessageComposer(placeholder: "Message", editorID: "test", retainedDraft: draft,
                                           recipient: main, compact: compact) { _, _ in Issue.record("Unexpected send") }
                 .frame(width: 396, height: 90)
                 .background(dark ? Color.black : Color.white)
+                .environment(input)
                 .environment(store)
                 .environment(\.colorScheme, dark ? .dark : .light)
                 .environment(\.accessibilityEnabled, true)
