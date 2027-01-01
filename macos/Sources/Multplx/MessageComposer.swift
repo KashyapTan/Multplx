@@ -1149,6 +1149,7 @@ private struct DraftChipFocus: ViewModifier {
 }
 
 struct AttachmentRow: View {
+    @Environment(Workspace.self) private var workspace: Workspace?
     let attachments: [ChatAttachment]
     var onRemove: ((ChatAttachment) -> Void)? = nil
     var chats: [ChatReference] = []
@@ -1194,18 +1195,21 @@ struct AttachmentRow: View {
     }
 
     private func chips(reveal: ((Int) -> Void)? = nil) -> some View {
-        let titles = ChatReference.chipTitles(chats, width: onRemoveChat == nil ? 150 : DraftChipMetrics.textWidth,
+        let labels = chats.map { $0.displayed(in: workspace?.store.snapshot) }
+        let titles = ChatReference.chipTitles(labels, width: onRemoveChat == nil ? 150 : DraftChipMetrics.textWidth,
                                               font: .astra(ofSize: onRemoveChat == nil ? 11 : 9, weight: .medium))
         return HStack(spacing: onRemove == nil ? 6 : DraftChipMetrics.gap) {
-            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+            ForEach(Array(labels.enumerated()), id: \.element.id) { index, chat in
                 if let onRemoveChat {
                     DraftChip(removeLabel: "Remove chat reference \(chat.title), \(chat.context)",
-                              removeID: "chat-reference-remove", remove: { onRemoveChat(chat) }) {
-                        DraftChipLabel(name: titles[index], truncation: .tail) { ChatReferenceAvatar(chat: chat, size: $0) }
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
-                            .accessibilityIdentifier("chat-reference")
-                            .help(chat.help)
+                              removeID: "chat-reference-remove", remove: { onRemoveChat(chats[index]) }) {
+                        DraftChipLabel(name: titles[index], truncation: chat.threadSuffix == nil ? .tail : .middle) {
+                            ChatReferenceAvatar(chat: chat, size: $0)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
+                        .accessibilityIdentifier("chat-reference")
+                        .help(chat.help)
                     }
                     .modifier(DraftChipFocus(index: index, reveal: reveal))
                 } else {

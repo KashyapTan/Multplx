@@ -23,14 +23,15 @@ private actor ReferencePeer: NativeHostTransport {
     private(set) var queries = [String]()
 
     init(initialRows: [ChatReference]? = nil, messages: [NativeMessage] = [], needsDiscovery: Bool = false,
-         shareable: Bool = true, background: UInt64? = nil, cursor: UInt64 = 2) {
+         shareable: Bool = true, background: UInt64? = nil, cursor: UInt64 = 2,
+         workers: [NativeAgent]? = nil) {
         self.needsDiscovery = needsDiscovery
         self.initialRows = initialRows
         var main = ChatFixture.agent(state: "idle", turn: nil)
         main.messages = messages
         var worker = ChatFixture.agent("Writer")
         worker.chatReference = shareable ? Self.current : nil
-        var snapshot = ChatFixture.projection([main, worker], cursor: cursor)
+        var snapshot = ChatFixture.projection([main] + (workers ?? [worker]), cursor: cursor)
         snapshot.workspaceSessionID = main.id
         snapshot.workspaceBackgroundActiveCount = background
         snapshot.workspaceSessions = [.init(id: main.id, title: "Today", updatedAtMs: 3,
@@ -75,7 +76,7 @@ private actor ReferencePeer: NativeHostTransport {
                 rows = [Self.other]
             default:
                 rows = request.before == nil ? (initialRows ?? [Self.current, Self.earlier]).filter {
-                    $0.id != destination.chatReference?.id
+                    $0.id != destination.chatReference?.id && (query.isEmpty || $0.matches(query))
                 } : [Self.other]
             }
             value = ["owner_id": query == "wrong" ? "wrong" : state.ownerID, "workspace_session_id": "main",
@@ -240,6 +241,62 @@ struct ChatReferenceTests {
         #expect(drag.resolve(host: host, recipient: main) == first)
         #expect(drag.resolve(host: host, recipient: worker) == nil)
         #expect(ChatReferenceDrop(id: second.id).resolve(host: host, recipient: main) == nil)
+        #expect(await peer.peer.writes.isEmpty)
+    }
+
+    @Test func sameNameReferencesMatchThreadsWithoutConfusingTheirOpaqueAddresses() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        func worker(_ key: String, _ id: String?) -> NativeAgent {
+            var agent = NativeAgent(target: ChatFixture.agent(key).target, name: "Dial", role: "researcher",
+                                    provider: "codex", state: "completed", parentID: "main")
+            if let id {
+                agent.chatReference = ChatReference(id: id, name: "Dial", role: agent.role, sessionTitle: "Coffee timer",
+                                                    state: agent.state, updatedAtMs: 3, currentSession: true)
+            }
+            return agent
+        }
+        let reset = worker("chat-ca3e", "opaque-one")
+        let start = worker("chat-800e", "opaque-two")
+        let workers = [reset, start, worker("chat-fa111", nil), worker("chat-ea111", "opaque-three")]
+        let peer = ReferencePeer(initialRows: workers.compactMap(\.chatReference), workers: workers)
+        let host = NativeHostStore(home: home, transport: peer)
+        await host.refresh()
+        let main = try #require(host.snapshot?.main)
+        let tools = ComposerTools()
+        func search(_ text: String, recipient: NativeAgent) async -> [ChatReference] {
+            tools.update(token(text))
+            let request = ChatReferencePage.Search(host: host, agent: recipient, token: tools.token, anchors: [])
+            await tools.findChats(request, host: host, agent: recipient, debounce: false)
+            return tools.results.compactMap(\.chat)
+        }
+        let rows = await search("@Dial", recipient: main)
+        #expect(rows.map(\.title) == ["Dial · ca3e", "Dial · 800e", "Dial · ea111"])
+        #expect(rows.map(\.id) == ["opaque-one", "opaque-two", "opaque-three"])
+        #expect(rows.map(\.name) == ["Dial", "Dial", "Dial"])
+        let dropped = ChatReferenceDrop(id: "opaque-one").resolve(host: host, recipient: main)
+        #expect(dropped?.title == "Dial · ca3e")
+        #expect(dropped?.id == rows.first?.id)
+        #expect(await search("@ca3e", recipient: main).map(\.id) == ["opaque-one"])
+        #expect(await search("@ca3e", recipient: reset).isEmpty)
+        let full = "@Dial · ca3e"
+        let mention = ComposerToken.edited(full, from: "", selection: NSRange(location: full.utf16.count, length: 0),
+                                            continuing: nil)
+        #expect(mention?.query == "Dial · ca3e")
+        let draft = MessageDraft()
+        draft.text = full
+        try ComposerInvocation.chat(try #require(dropped)).apply(to: draft, replacing: mention)
+        #expect(draft.text.isEmpty && draft.chatReferences.map(\.id) == ["opaque-one"])
+        let stored = try JSONEncoder().encode(draft.chatReferences)
+        let restored = try JSONDecoder().decode([ChatReference].self, from: stored)
+        #expect(draft.chatReferences == restored)
+        let snapshot = try PortfolioSnapshot(native: #require(host.snapshot), home: home)
+        #expect(restored.first?.displayed(in: snapshot).title == "Dial · ca3e")
+        #expect(second.labeled("ca3e").title == second.name)
+        #expect(!String(decoding: stored, as: UTF8.self).contains("ca3e"))
+        let filter = try #require(ChatReferencePage.Search(host: host, agent: main, token: nil,
+                                                            anchors: [], filter: "Dial · 800e"))
+        let exact = try await ChatReferencePage.read(filter, host: host, agent: main)
+        #expect(exact.rows.map(\.id) == ["opaque-two"])
         #expect(await peer.peer.writes.isEmpty)
     }
 

@@ -115,6 +115,14 @@ class Evidence(unittest.TestCase):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
                 self.assertEqual(set(ui), {native.SMOKE, existing, expected})
 
+    def test_reference_changes_cover_existing_chats_and_unsent_threads(self):
+        expected = {native.SMOKE, "testConsecutiveRepliesFixture", "testThreadReferencesFixture",
+                    "testIndividualThreadsStayIndependentFixture"}
+        for source in ("ChatReference", "ChatReferenceView", "ComposerInvocation"):
+            with self.subTest(source=source):
+                _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], expected, set())
+                self.assertEqual(set(ui), expected)
+
     def test_pointer_changes_cover_the_affected_controls_without_test_edits(self):
         header = {"testChatKeepsItsNavigationFixture", "testLightSystemKeepsLightHeaderFixture"}
         menu = {"testMenuBarActivityAndReopenFixture", "testMenuBarActivityStaysFixture"}

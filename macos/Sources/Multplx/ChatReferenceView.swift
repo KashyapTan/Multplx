@@ -2,8 +2,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ChatReference {
+    func displayed(in snapshot: PortfolioSnapshot?) -> Self {
+        guard currentSession, let snapshot else { return self }
+        let task = snapshot.tasks.first { $0.nativeAgent?.chatReference?.id == id }
+        return labeled(task?.threadSuffix)
+    }
+
     var title: String {
-        role == "orchestrator" ? sessionTitle : name
+        if role == "orchestrator" { return sessionTitle }
+        return threadSuffix.map { name + " · " + $0 } ?? name
     }
 
     // Session titles often come from the same prompt as the agent name.
@@ -28,6 +35,7 @@ extension ChatReference {
         }
         return titles.indices.map { index in
             let title = titles[index]
+            if let suffix = chats[index].threadSuffix, !fits(title) { return suffix }
             let others = titles.indices.filter { $0 != index }
             if fits(title), !others.contains(where: { normalized(titles[$0]) == normalized(title) }) {
                 return title
@@ -135,6 +143,7 @@ struct ChatReferenceEntry: View {
                 ChatReferenceAvatar(chat: chat, size: 29)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: chat.title).font(.astra(size: 12, weight: .semibold))
+                        .truncationMode(chat.threadSuffix == nil ? .tail : .middle)
                     if let subtitle = chat.subtitle {
                         Text(verbatim: subtitle).font(.astra(size: 11)).foregroundStyle(.secondary)
                     }
@@ -164,7 +173,7 @@ struct ChatReferenceChip: View {
         HStack(spacing: 5) {
             ChatReferenceAvatar(chat: chat, size: 20)
             Text(verbatim: title)
-                .lineLimit(1).truncationMode(.tail)
+                .lineLimit(1).truncationMode(chat.threadSuffix == nil ? .tail : .middle)
                 .frame(maxWidth: 150, alignment: .leading)
                 .accessibilityLabel("Referenced chat \(chat.title), \(chat.context)")
                 .accessibilityIdentifier("chat-reference")
@@ -200,17 +209,18 @@ struct ChatReferenceDrop: Codable, Transferable {
               let source = state.agents.first(where: { $0.chatReference?.id == id }),
               source.id != recipient.id, let chat = source.chatReference, chat.currentSession, chat.valid
         else { return nil }
-        return chat
+        return chat.labeled(state.chatReferenceSuffixes[chat.id])
     }
 }
 
 struct ChatReferenceDrag: ViewModifier {
     let agent: NativeAgent
+    let suffix: String?
 
     @ViewBuilder func body(content: Content) -> some View {
         if let chat = agent.chatReference {
             content.draggable(ChatReferenceDrop(id: chat.id))
-                .help("Drag to another chat’s composer to reference \(chat.title)")
+                .help("Drag to another chat’s composer to reference \(chat.labeled(suffix).title)")
         } else {
             content
         }

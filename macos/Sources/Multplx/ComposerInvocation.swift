@@ -58,7 +58,7 @@ struct ComposerToken: Equatable {
         let term = token.dropFirst()
         if marker == "@", term.contains(" ") {
             guard term.utf8.count <= 256, !term.hasPrefix(" "), !term.contains("  "),
-                  term.allSatisfy({ $0 == " " || Self.allowed($0) }) else { return nil }
+                  term.allSatisfy({ $0 == " " || $0 == "·" || Self.allowed($0) }) else { return nil }
         } else {
             guard term.utf8.count <= 128, term.allSatisfy(Self.allowed) else { return nil }
         }
@@ -115,7 +115,8 @@ enum ComposerInvocation: Equatable, Sendable {
                 guard message.chatReferences.count < ChatReference.limit else {
                     throw ChatFailure.unavailable("Remove a chat reference to add another. You can attach up to four.")
                 }
-                message.chatReferences.append(chat)
+                // Labels follow the live graph. Keep the archived reference identical to the host's.
+                message.chatReferences.append(chat.labeled(nil))
             }
         case .attach(let reference):
             guard ChatAttachment.skillName(reference) != nil else { throw NativeHostError.stale }
