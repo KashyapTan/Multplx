@@ -131,6 +131,8 @@ fn real_clock_owner_restarts_and_lost_publication_do_not_duplicate_delivery() {
     assert_eq!(state.timing.pending(), ["chat"]);
     let completion = state.timing.complete(&state.worker).unwrap();
     assert_eq!(completion.id, first.id);
+    assert!(completion.summary.contains("elapsed time only"));
+    assert!(first.summary.contains("elapsed time only"));
     let receipt: serde_json::Value = serde_json::from_str(&completion.artifact).unwrap();
     assert_eq!(receipt["source"], "runtime");
     assert_eq!(receipt["sleep_policy"], "pause");

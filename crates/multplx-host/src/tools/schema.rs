@@ -69,7 +69,7 @@ fn registrations(role: &str) -> Vec<(Capability, Value)> {
             "project_id":{"type":"string","minLength":1,"maxLength":512,"description":"One ID from mx_inspect.projects. A coordinator can delegate project work only within that project. Omit for a project-free assignment."},
             "priority":{"type":"integer","minimum":-32,"maximum":32},
             "depends_on":{"type":"array","maxItems":127,"items":text(64),"description":"Prerequisite task ids in this batch. To review an earlier delivered implementation, use its current direct-child binding from mx_inspect instead. One implementation per reviewer."},
-            "hold_seconds":{"type":"integer","minimum":0,"maximum":86400,"description":"Researcher only. Nonzero for an explicit timed hold."}
+            "hold_seconds":{"type":"integer","minimum":0,"maximum":86400,"description":"Researcher only. A positive value delegates a runtime timer for elapsed time only. Omit for commands or any worker result, even if the work includes a delay."}
         }),
         &["id", "name", "role", "text"],
     );

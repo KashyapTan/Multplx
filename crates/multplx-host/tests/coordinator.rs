@@ -507,6 +507,12 @@ fn timing_is_service_authored_and_late_callbacks_cannot_revive_jobs() {
         )
         .unwrap();
     let w = &targets[0];
+    let timer = t.brief(w).unwrap();
+    let normal = t.brief(&targets[1]).unwrap();
+    assert!(timer.contains("mx_start_hold") && timer.contains("blocked"));
+    assert!(!timer.contains("Return the requested text"));
+    assert!(normal.contains("Return the requested text"));
+    assert!(!normal.contains("mx_start_hold"));
     t.record(w, artifact(w, "clock")).unwrap();
     assert!(
         t.report(w, "early", "done", "I waited", Some("clock"))

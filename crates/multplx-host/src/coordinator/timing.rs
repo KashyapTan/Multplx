@@ -368,7 +368,7 @@ impl Timing {
             let delay = a.ticks_ns - f.ticks_ns;
             let seconds = |ns: u64| ns as f64 / SECOND as f64;
             let summary = format!(
-                "Runtime hold completed in {:.3} s of awake time. Overshoot {:.3} s. Report delay {:.3} s.",
+                "Runtime hold completed in {:.3} s of awake time. Overshoot {:.3} s. Report delay {:.3} s. This receipt verifies elapsed time only. It contains no command output or worker answer.",
                 seconds(elapsed),
                 seconds(overshoot),
                 seconds(delay)
