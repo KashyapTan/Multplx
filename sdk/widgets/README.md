@@ -166,7 +166,7 @@ Use `multplx.on(event, listener)` to receive context on `mount`, `ready`, `chang
 Call the returned function to unsubscribe.
 The SDK exposes `surface`, `preview` and `theme` after mounting and sets `data-theme` on the document root.
 Use responsive CSS, accessible labels and visible focus states.
-Try compact viewports such as 288 × 184 CSS pixels on Home or 350 × 210 in Composer.
+Try compact viewports such as 288 × 144 and 288 × 184 CSS pixels on Home or 350 × 210 in Composer.
 Sizes vary, so reserve room for primary actions before sizing artwork or secondary text.
 Check the actual view because automatic startup validation cannot verify that controls fit.
 In short, wide views, reflow content as the height changes and let users scroll to anything that overflows.
@@ -235,6 +235,7 @@ Never substitute invented results.
 Label stale data as cached, and distinguish valid empty lists or zero counts from missing data.
 `multplx.data.subscribe(name, listener)` returns a synchronous unsubscribe function.
 It delivers changed snapshots, reports request failures with null data and stops refreshing while suspended.
+Render the snapshot in the callback. Reading the same source again can delay the update.
 The SDK coalesces pending reads and follows the broker's refresh delays.
 A single data request to the native bridge has a 25-second timeout.
 A one-shot read waits up to 45 seconds including time spent waiting for the broker.
@@ -242,8 +243,8 @@ Keep network, polling, process and credential handling in the host.
 
 | Read shorthand | Projection |
 | --- | --- |
-| `multplx.cli.run("git.changes")` | Aggregate change counts for the selected project |
-| `multplx.workspace.summary()` | Declare `"permissions":["workspace.summary"]`. Read `data.agents`, `data.active`, `data.projects` and `data.pending` (questions and approvals). |
+| `multplx.cli.run("git.changes")` | Declare `"permissions":["git.changes"]`. Read the total staged count in `data.staged` and the breakdown in `data.added`, `data.modified`, `data.deleted` and `data.other`. Unstaged and untracked files are excluded. |
+| `multplx.workspace.summary()` | Declare `"permissions":["workspace.summary"]`. Read numeric counts from `data.agents`, `data.active`, `data.projects` and `data.pending` (questions and approvals). Use `data?.active ?? "—"` to preserve zero. |
 | `multplx.http.get("public.readings")` | JSON from a fixed destination you declare in the manifest |
 
 The host enables these built-in and public sources after validation, subject to project restrictions.

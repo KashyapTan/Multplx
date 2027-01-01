@@ -77,14 +77,14 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
   Save promptly, one at a time. Queue the latest valid edit. Skip transient blanks.
   In `initialize` register `multplx.storage.onChange(revision => …)` in every live view.
   Reread on change, conflict or timeout. Ignore stale replies, preserve edits, never replay writes.
-- `await multplx.data.read(name)` is a snapshot. Subscribe for live updates.
-  Catch failed reads and handle `{data,asOf,stale,error}`.
-  Label cached data and distinguish empty results from missing data.
-  For missing data show **No data** and keep the widget usable.
+- `await multplx.data.read(name)` reads once. Catch failures.
+  Subscribers receive `{data,asOf,stale,error}`. Render directly. No rereads.
+  Label cached data. For `data === null` show **No data**. Keep controls usable.
   Explain the required connection and point to Settings > Widgets > Get help.
   Never invent results.
-  For `await multplx.workspace.summary()` set manifest `"permissions":["workspace.summary"]`. Read `.data` as `{agents,active,projects,pending}`.
-  Declare `git.changes` for `multplx.cli.run('git.changes')` (project counts).
+  Built-in fields are numeric counts. Preserve zero (`data?.active ?? '—'`).
+  `"permissions":["workspace.summary"]` → `await multplx.workspace.summary()` → `.data` `{agents,active,projects,pending}`.
+  Declare `git.changes` for `await multplx.cli.run('git.changes')`. Staged files in `.data` `{staged,added,modified,deleted,other}`.
 - For public JSON add up to three `{name,url}` entries to manifest `sources`.
   Use the `public.` prefix and the user’s public URL.
   Use fixed DNS HTTPS URLs up to 256 ASCII bytes with static query pairs and no credentials, private data, ports, fragments, interpolation or redirects.
@@ -112,7 +112,7 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
 Avoid polling and idle animation.
 Pause on suspend, resume once, clean up on destroy.
 Virtualize long lists. Update changed elements.
-Fit key actions before artwork at Home 288×184 and Composer 350×210. Scroll overflow.
+Fit controls first at Home 288×144 and Composer 350×210. Scroll overflow.
 Omit repeated titles and debug text.
 Use transparent backgrounds and `:root[data-theme=dark]`. Check 4.5:1 text contrast in both themes.
 Use Montserrat, visible focus, keyboard access, reduced motion and clear loading, empty and error states.

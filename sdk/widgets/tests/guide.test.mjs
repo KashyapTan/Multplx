@@ -189,3 +189,38 @@ test("a sibling save during an outstanding write never replays the attempted cha
         ["storage.read", "storage.write", "storage.read"]);
     f.api.dispose();
 });
+
+test("signed counter example distinguishes a quiet workspace from missing data", async () => {
+    const expression = guide.split("`").find(s => s.startsWith("data?.active"));
+    assert.ok(expression, "the guide needs an executable active count example");
+    const snapshots = [
+        null,
+        {agents: 12, active: 0, projects: 3, pending: 0},
+        {agents: 12, active: 1, projects: 3, pending: 0},
+    ];
+    let reads = 0;
+    const f = fixture([plan()], ({request}) => {
+        if (!request) return {ok: true, value: null};
+        assert.equal(request.method, "data.read");
+        assert.equal(JSON.parse(request.args_json).name, "workspace.summary");
+        return {ok: true, value: {data: snapshots[reads++], version: reads, stale: false, retry_after_ms: 1000}};
+    });
+    const output = {};
+    const child = f.child(0, {querySelector: () => output});
+    child.run(`multplx.initialize(({preview}) => {
+        if (preview) return;
+        multplx.on("destroy", multplx.data.subscribe("workspace.summary", ({data}) => {
+            document.querySelector("output").textContent = String(${expression});
+        }));
+    });`);
+    child.load();
+    await f.advance(16);
+    assert.equal(output.textContent, "—");
+    await f.advance(1000);
+    assert.equal(output.textContent, "0");
+    await f.advance(1000);
+    assert.equal(output.textContent, "1");
+    assert.equal(reads, 3);
+    f.api.dispose();
+    assert.equal(f.tasks.size, 0);
+});
