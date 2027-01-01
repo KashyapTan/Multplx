@@ -167,12 +167,13 @@ struct SecretVaultAccessSheet: View {
     @State private var password = SecretEntryHandle()
     @State private var confirmation = SecretEntryHandle()
     @State private var byteCount = 0
+    @State private var hasConfirmation = false
     @State private var issue: String?
     @State private var operation: Task<Void, Never>?
 
     private var setup: Bool { request == .setup }
     private var busy: Bool { operation != nil }
-    var canSubmit: Bool { isCurrent() && (!setup || (20...256).contains(byteCount)) }
+    var canSubmit: Bool { isCurrent() && (!setup || ((20...256).contains(byteCount) && hasConfirmation)) }
 
     static func guidance(for byteCount: Int) -> String {
         switch byteCount {
@@ -199,7 +200,10 @@ struct SecretVaultAccessSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             SecretEntry(handle: password, purpose: setup ? .setup : .unlock,
-                        lengthChanged: setup ? { byteCount = $0 } : nil,
+                        lengthChanged: { count in
+                            if setup { byteCount = count }
+                            issue = nil
+                        },
                         submit: setup ? confirmation.focus : submit)
                 .frame(height: 20).astraField().privacySensitive()
             if setup {
@@ -209,7 +213,10 @@ struct SecretVaultAccessSheet: View {
                     .help(Text(verbatim: lengthHelp))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: Self.guidance(for: byteCount) + " " + lengthHelp))
-                SecretEntry(handle: confirmation, purpose: .confirmation, submit: submit)
+                SecretEntry(handle: confirmation, purpose: .confirmation, lengthChanged: { count in
+                    hasConfirmation = count > 0
+                    issue = nil
+                }, submit: submit)
                     .frame(height: 20).astraField().privacySensitive()
             }
             if let issue {
@@ -245,6 +252,7 @@ struct SecretVaultAccessSheet: View {
         password.clear()
         confirmation.clear()
         byteCount = 0
+        hasConfirmation = false
     }
 
     private func cancel() {
@@ -257,6 +265,7 @@ struct SecretVaultAccessSheet: View {
         guard !busy, canSubmit, let input = password.takeInput() else { return }
         let repeated = setup ? confirmation.takeInput() : nil
         byteCount = 0
+        hasConfirmation = false
         issue = nil
         operation = Task {
             defer { operation = nil }

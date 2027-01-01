@@ -13,7 +13,8 @@ private final class WitnessFixture {
 
     private func archive(_ parent: String) -> WidgetSecretArchive {
         let folder = root.appending(path: parent, directoryHint: .isDirectory)
-        return WidgetSecretArchive(directory: folder.appending(path: "vault", directoryHint: .isDirectory))
+        return WidgetSecretArchive(directory: folder.appending(path: "vault", directoryHint: .isDirectory),
+                                   createCacheRoot: parent == "Caches")
     }
     var file: URL { separate.directory.appending(path: "vault.aea") }
 
@@ -33,6 +34,33 @@ private final class WitnessFixture {
 }
 
 struct WidgetSecretPolicyWitnessTests {
+    @Test func freshProfileWithoutCachesCanRememberButEvictionCannotRestoreOldGrants() throws {
+        let lab = try WitnessFixture()
+        let caches = lab.separate.directory.deletingLastPathComponent()
+        try FileManager.default.removeItem(at: caches)
+        let setup = try lab.open(nil, creating: true)
+        try #require(setup.canRemember && !setup.needsRepair)
+        let token = try #require(try setup.advancing(password: lab.password).token)
+        #expect(try lab.open(token).matches)
+        try FileManager.default.removeItem(at: caches)
+        let evicted = try lab.open(token)
+        #expect(!evicted.matches && evicted.requiresAdvance)
+    }
+
+    @Test func cacheProvisioningRefusesLinksAndUntrustedParents() throws {
+        let lab = try WitnessFixture()
+        let fm = FileManager.default
+        let caches = lab.separate.directory.deletingLastPathComponent()
+        try fm.removeItem(at: caches)
+        try fm.createSymbolicLink(at: caches, withDestinationURL: lab.vault.directory.deletingLastPathComponent())
+        #expect(try lab.open(nil, creating: true).needsRepair)
+        #expect(!fm.fileExists(atPath: lab.vault.directory.path))
+        try fm.removeItem(at: caches)
+        try fm.setAttributes([.posixPermissions: 0o720], ofItemAtPath: lab.root.path)
+        #expect(try lab.open(nil, creating: true).needsRepair)
+        #expect(!fm.fileExists(atPath: caches.path))
+    }
+
     @Test func relaunchMatchesOnlyTheCurrentEncryptedRevision() throws {
         let lab = try WitnessFixture()
         let empty = try lab.open(nil, creating: true)

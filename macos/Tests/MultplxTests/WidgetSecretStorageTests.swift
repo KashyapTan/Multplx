@@ -318,6 +318,59 @@ struct WidgetSecretStorageTests {
         #expect(try await page.vault.list(in: first).isEmpty)
     }
 
+    @Test func correctingVaultConfirmationClearsTheOldFailureBeforeSubmitting() async throws {
+        let vault = WidgetSecretVault.encrypted(using: SettingsArchive())
+        let view = HostedView(SecretVaultAccessSheet(vault: vault, scope: scope, request: .setup, isCurrent: { true })
+            .environment(\.accessibilityEnabled, true), width: 420, height: 390)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        try await view.wait(for: "passphrase fields") { view.views(SecretEntryField.self).count == 2 }
+        let fields = view.views(SecretEntryField.self)
+        let first = try #require(fields.first { $0.accessibilityIdentifier() == "secret-setup" })
+        let repeatField = try #require(fields.first { $0.accessibilityIdentifier() == "secret-confirm-passphrase" })
+        func canCreate() -> Bool? {
+            view.widgetElements().first { $0.id == "secret-open-vault" }?.isEnabled
+        }
+        func mismatch() -> Bool {
+            view.widgetElements().contains { $0.value == WidgetSecretError.mismatch.errorDescription }
+        }
+        let sample = String(repeating: "L", count: 24)
+        try first.editTestDestination(sample)
+        try await view.wait(for: "length hint") { view.widgetElements().contains { $0.label.contains("Long enough") } }
+        #expect(canCreate() == false)
+        try repeatField.editTestDestination(sample + "!")
+        try await view.wait(for: "confirmation") { canCreate() == true }
+        repeatField.submit?()
+        try await view.wait(for: "mismatch") { mismatch() }
+        #expect(first.byteCount == 0 && repeatField.byteCount == 0)
+        try repeatField.editTestDestination(sample)
+        try await view.wait(for: "correcting confirmation") { !mismatch() }
+        #expect(canCreate() == false)
+        try first.editTestDestination(sample)
+        try await view.wait(for: "corrected entry") { canCreate() == true }
+        #expect(!mismatch())
+    }
+
+    @Test func editingAfterFailedUnlockClearsWarningButLeavesVaultLocked() async throws {
+        let vault = WidgetSecretVault.encrypted(using: SettingsArchive())
+        try await open(vault)
+        await vault.lock()
+        let view = HostedView(SecretVaultAccessSheet(vault: vault, scope: scope, request: .unlock, isCurrent: { true })
+            .environment(\.accessibilityEnabled, true), width: 420, height: 280)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        let field = try #require(view.views(SecretEntryField.self).first)
+        func warning() -> Bool {
+            view.widgetElements().contains { $0.value == WidgetSecretError.locked.errorDescription }
+        }
+        try field.editTestDestination(String(repeating: "K", count: 24))
+        field.submit?()
+        try await view.wait(for: "failed unlock") { warning() }
+        try field.editTestDestination(String(repeating: "L", count: 24))
+        try await view.wait(for: "clear old warning") { !warning() }
+        #expect(await vault.status(in: scope) == .locked)
+    }
+
     @Test func setupAndUnlockUseOnlyProtectedNativeFields() throws {
         let vault = WidgetSecretVault.encrypted(using: SettingsArchive())
         func fields(in view: NSView) -> [SecretEntryField] {

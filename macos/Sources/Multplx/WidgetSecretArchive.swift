@@ -26,6 +26,12 @@ struct WidgetSecretArchive: Sendable {
     }
 
     let directory: URL
+    private let createCacheRoot: Bool
+
+    init(directory: URL, createCacheRoot: Bool = false) {
+        self.directory = directory
+        self.createCacheRoot = createCacheRoot
+    }
 
     func exists() throws -> Bool {
         guard let folder = try openDirectory(create: false, exclusive: false) else { return false }
@@ -139,6 +145,30 @@ struct WidgetSecretArchive: Sendable {
         } catch { throw Failure.locked }
     }
 
+    private func trustedRoot(_ fd: Int32) throws -> Int32 {
+        guard fd >= 0 else { throw Failure.unavailable }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
+            close(fd)
+            throw Failure.unavailable
+        }
+        return fd
+    }
+
+    private func openRoot(_ parent: String) throws -> Int32 {
+        let flags = O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
+        let root = open(parent, flags)
+        guard root < 0, errno == ENOENT, createCacheRoot, parent.hasSuffix("/Caches") else {
+            return try trustedRoot(root)
+        }
+        // A new profile may have no Caches yet. Create just this directory
+        // beneath a pinned, trusted Library. Never recreate a missing grant.
+        let library = try trustedRoot(open(String(parent.dropLast("/Caches".count)), flags))
+        defer { close(library) }
+        if mkdirat(library, "Caches", 0o700) != 0, errno != EEXIST { throw Failure.unavailable }
+        return try trustedRoot(openat(library, "Caches", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
+    }
+
     // Pin the directory and serialize cooperating app instances across rename.
     private func openDirectory(create: Bool, exclusive: Bool) throws -> Int32? {
         let name = directory.lastPathComponent
@@ -146,13 +176,9 @@ struct WidgetSecretArchive: Sendable {
         guard directory.isFileURL, parent.hasPrefix("/"), !parent.contains("\0"), !name.isEmpty,
               ![".", ".."].contains(name), !name.contains("/"), !name.contains("\0") else { throw Failure.unavailable }
         if parent.hasPrefix("/tmp/") || parent.hasPrefix("/var/") { parent = "/private" + parent }
-        let root = open(parent, O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
-        guard root >= 0 else { throw Failure.unavailable }
+        let root = try openRoot(parent)
         defer { close(root) }
         var info = stat()
-        guard fstat(root, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
-            throw Failure.unavailable
-        }
         if create, mkdirat(root, name, 0o700) != 0, errno != EEXIST { throw Failure.unavailable }
         let folder = openat(root, name, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         if folder < 0, !create, errno == ENOENT { return nil }

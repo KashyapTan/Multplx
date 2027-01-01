@@ -28,7 +28,8 @@ extension WidgetSecretVault {
             guard let base = FileManager.default.urls(for: location, in: .userDomainMask).first
             else { throw WidgetSecretError.unavailable }
             let suffix = home.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
-            return WidgetSecretArchive(directory: base.appending(path: id + ".secrets." + suffix, directoryHint: .isDirectory))
+            let directory = base.appending(path: id + ".secrets." + suffix, directoryHint: .isDirectory)
+            return WidgetSecretArchive(directory: directory, createCacheRoot: location == .cachesDirectory)
         }
         let storage = WidgetEncryptedSecrets(
             witnessLocation: { try archive($0, in: .cachesDirectory) },
