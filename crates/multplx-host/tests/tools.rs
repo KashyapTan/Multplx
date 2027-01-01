@@ -336,6 +336,33 @@ fn project_names_in_a_brief_never_bind_a_project_free_coordinator() {
 }
 
 #[test]
+fn delegation_keeps_timers_separate_from_worker_results() {
+    let s = fixture();
+    for (index, agent) in s.agents.iter().enumerate() {
+        let tools = schemas(&agent.role);
+        let delegate = tools.iter().find(|t| t["name"] == "mx_delegate").unwrap();
+        let item = &delegate["inputSchema"]["properties"]["items"]["items"];
+        let help = item["properties"]["hold_seconds"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(help.contains("elapsed time only") && help.contains("worker result"));
+        let Action::Batch(items) = call(
+            &s,
+            index,
+            "mx_delegate",
+            json!({"items":[
+                {"id":"read","name":"Read","role":"researcher","text":"Report an observation after a pause"},
+                {"id":"timer","name":"Timer","role":"researcher","text":"Measure elapsed time","hold_seconds":5}
+            ]}),
+        ).unwrap() else {
+            panic!()
+        };
+        assert_eq!(items[0].hold_seconds, 0);
+        assert_eq!(items[1].hold_seconds, 5);
+    }
+}
+
+#[test]
 fn nested_batches_keep_scope_and_provider_and_reject_identity_injection() {
     let s = fixture();
     let mut item = json!({"id":"facts","name":"Research","role":"researcher","provider":"codex","model":"supported","text":"Find dates","hold_seconds":120});

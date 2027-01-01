@@ -482,6 +482,9 @@ impl Tree {
             AssignmentRole::SubOrchestrator => {
                 "Scoped coordinator. Delegate substantive work and return a coordination report."
             }
+            AssignmentRole::Researcher if a.item.hold_seconds > 0 => {
+                "Researcher. The runtime timer is the entire assignment. Its receipt is the completion report."
+            }
             AssignmentRole::Researcher => {
                 "Researcher. Return the requested text. Include sources and limitations for research."
             }
@@ -497,7 +500,7 @@ impl Tree {
             String::new()
         } else {
             format!(
-                "\nAccept the {} second hold through the hold tool and yield. The service records expiry.",
+                "\nFor this {} second hold, call mx_start_hold once and end the turn. Do not wait separately. If the brief requires another result, report the conflict as blocked instead of starting the timer.",
                 a.item.hold_seconds
             )
         };
