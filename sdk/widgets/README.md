@@ -109,6 +109,8 @@ In **Settings → Widgets**, use the layout menu next to the widget's switch.
 | `window` | Open in | New window |
 
 New widgets appear on Home by default when they declare `widget`.
+Users choose the side on Home. Right-click the widget title and choose **Move to left** or **Move to right**.
+The manifest cannot choose a side or add content to the Threads list.
 Updates preserve existing placement choices for supported surfaces.
 Adding a surface to an existing widget makes it available in the menu.
 **Enlarge** on Home uses `expanded` when declared and falls back to `widget`.
@@ -310,6 +312,10 @@ multplx.initialize(({preview}) => {
   if (preview) return;
   const output = document.querySelector("output");
   const stop = multplx.data.subscribe("private.stats", ({data}) => {
+    if (data === null) {
+      output.textContent = "No data · Check Settings → Secrets";
+      return;
+    }
     const count = data?.count;
     output.textContent = Number.isSafeInteger(count) ? String(count) : "No data";
   });
@@ -345,7 +351,7 @@ When a private subscription is waiting to refresh, new subscribers and one-time 
 The SDK retains no private snapshot for late callers.
 A one-time read can reach its 45-second deadline before the next refresh without disturbing subscribers.
 For a continuously displayed value, subscribe once and update the display from the callback.
-An unavailable connection can return `data: null` without disclosing the reason.
+An unavailable connection can return `data: null` and an error together without disclosing the reason.
 Keep the widget usable and direct the user to **Settings → Secrets** to check the connection.
 The [offline tests](tests/private.test.mjs) run the example with simulated responses.
 
