@@ -39,6 +39,13 @@ function mountGuide({preview = false, surface = "widget", saved = {revision: 0, 
     return {...f, button, status, writes, saved, click: () => click?.()};
 }
 
+test("the signed Home instructions point to the side controls in the title menu", () => {
+    assert.ok(manifest.surfaces.includes("widget"));
+    assert.equal(manifest.side, undefined);
+    assert.match(guide, /Home[^\n]*Move to left[^\n]*right/i);
+    assert.doesNotMatch(guide, /No left rail widgets/i);
+});
+
 test("signed SDK skeleton stays read-only until ready and restores saved state", async () => {
     assert.ok(Buffer.byteLength(guide) <= 8192);
     assert.ok(Buffer.byteLength(JSON.stringify(stage)) <= 32768);

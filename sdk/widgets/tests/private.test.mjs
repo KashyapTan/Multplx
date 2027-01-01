@@ -144,7 +144,9 @@ test("live subscriptions wait for readiness, send only a name and handle unavail
     acknowledge(ok(null));
     await f.advance(59999);
     assert.deepEqual(requests(f), [expected]);
-    assert.equal(output.textContent, "No data");
+    // A missing binding also sets error. Keep a usable recovery path in that state.
+    assert.equal(output.textContent, "No data · Check Settings → Secrets");
+    assert.match(guide, /data === null[^\n]*\n?[^\n]*Settings > Secrets/);
     await f.advance(1);
     assert.equal(output.textContent, "0");
     await f.advance(60000);
