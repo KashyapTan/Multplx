@@ -704,6 +704,14 @@ impl Projects {
     /// Called after the reservation is durable. A crash between Git and host
     /// commit replays the same acquisition request and checks its exact receipt.
     pub fn prepare(&mut self, target: &Target) -> R<Option<Checkout>> {
+        self.prepare_with_side_chats(target, &[])
+    }
+
+    pub(crate) fn prepare_with_side_chats(
+        &mut self,
+        target: &Target,
+        borrowers: &[crate::owner::ProcessProof],
+    ) -> R<Option<Checkout>> {
         let Some(plan) = self.reservation(target)? else {
             return Ok(None);
         };
@@ -738,7 +746,10 @@ impl Projects {
         };
         plan.verify(&store, &active)?;
         store
-            .verify_launch_allocation(&active.binding, &plan.root)
+            .verify_launch_with_borrowers(&active.binding, &plan.root, |pids| {
+                plan.allocation.as_ref() == Some(&active)
+                    && crate::owner::owns_occupants(borrowers, pids)
+            })
             .map_err(
                 |_| "Worktree occupied or ownership uncertain. Review the original allocation.",
             )?;

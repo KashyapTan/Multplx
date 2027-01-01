@@ -57,6 +57,7 @@ struct Peer {
     text: String,
     login: bool,
     waiting: Option<&'static str>,
+    checkout_reader: Option<process::Child>,
     call: Option<String>,
     history: Vec<Value>,
     script: Vec<Value>,
@@ -897,6 +898,21 @@ impl Peer {
                 self.tool("mx_wait", json!({"trigger":"later-correlation"}))
             }
             "wait" => {
+                if self.controls.join("side-checkout-reader").exists() {
+                    // Model a tool in its own session, bounded by the
+                    // provider's private stdin pipe.
+                    let mut reader = process::Command::new(env::current_exe().unwrap())
+                        .arg("--side-checkout-reader")
+                        .current_dir(&self.cwd)
+                        .stdin(process::Stdio::piped())
+                        .stdout(process::Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    let ready = io::BufReader::new(reader.stdout.take().unwrap());
+                    assert_eq!(ready.lines().next().unwrap().unwrap(), "ready");
+                    self.checkout_reader = Some(reader);
+                    self.record("side-reader", json!(self.cwd));
+                }
                 if self.controls.join("side-progress").exists() {
                     self.stream_answer(&json!({"id":format!("progress-{}",self.turn),
                         "type":"agentMessage","phase":"commentary","text":"Checking the harvest"}));
@@ -1263,6 +1279,9 @@ impl Peer {
     }
 
     fn finish(&mut self, status: &str) {
+        if let Some(mut reader) = self.checkout_reader.take() {
+            assert!(reader.wait().unwrap().success());
+        }
         let streaming = self.sample.take().is_some();
         let mut items = Vec::new();
         if status == "completed" {
@@ -1302,6 +1321,12 @@ fn main() {
     let controls = root.parent().unwrap().join(".host-e2e");
     let metadata = controls.symlink_metadata().unwrap();
     assert!(metadata.is_dir() && metadata.mode() & 0o777 == 0o700);
+    if env::args().nth(1).as_deref() == Some("--side-checkout-reader") {
+        rustix::process::setsid().unwrap();
+        println!("ready");
+        io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+        return;
+    }
     library::check_environment(&controls, "codex");
     let pid = process::id();
     // Kernel releases this even on SIGKILL. The parent never signals a recorded PID.
@@ -1321,6 +1346,7 @@ fn main() {
         text: String::new(),
         login: false,
         waiting: None,
+        checkout_reader: None,
         call: None,
         history: Vec::new(),
         script: Vec::new(),

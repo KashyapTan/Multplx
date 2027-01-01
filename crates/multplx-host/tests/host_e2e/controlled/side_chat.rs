@@ -320,6 +320,75 @@ fn worker_shares_the_assigned_checkout_but_no_decisions_or_stops() {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic account peers"]
+fn worker_can_continue_during_its_side_tool_but_not_with_a_foreign_occupant() {
+    let lab = Lab::new();
+    let path = project(&lab);
+    let mut h = lab.connected();
+    h.main(json!({"op":"add_project","path":path}));
+    let id = h.read("snapshot")["projects"][0]["id"].clone();
+    h.main(
+        json!({"op":"batch","items":[{"id":"writer","name":"Writer","role":"implementer",
+        "text":"inspect first","project_id":id,"provider":"codex","model":"fixture"}]}),
+    );
+    let initial = h.until(|s| {
+        let writer = agent(s, "writer");
+        writer["state"] == "idle" && writer["target"]["session_id"].is_string()
+    });
+    let source = agent(&initial, "writer");
+    let first = question(&mut h, source);
+    lab.mark("side-checkout-reader");
+    h.accept(json!({"op":"send","target":side(&first)["target"],"mode":"queue","text":"wait"}));
+    let active = h.until(|s| {
+        side(s)["target"]["turn_id"].is_string()
+            && lab.events().iter().any(|e| e["event"] == "side-reader")
+    });
+    let cwd = lab
+        .events()
+        .into_iter()
+        .find(|e| e["event"] == "side-reader")
+        .unwrap();
+    let worktree = PathBuf::from(cwd["data"].as_str().unwrap());
+    assert_ne!(worktree, path);
+    h.accept(json!({"op":"send","target":source["target"],"mode":"queue","text":"continue here"}));
+    let next = h.until(|s| {
+        let writer = agent(s, "writer");
+        writer["paused"] == true
+            || (writer["state"] == "idle"
+                && writer["messages"].as_array().unwrap().len()
+                    > source["messages"].as_array().unwrap().len())
+    });
+    let writer = agent(&next, "writer");
+    assert_eq!(writer["state"], "idle", "{}", writer["reason"]);
+    assert_eq!(writer["queue"], json!([]));
+    assert_eq!(
+        writer["target"]["session_id"],
+        source["target"]["session_id"]
+    );
+    assert_eq!(side(&next)["target"], side(&active)["target"]);
+    assert_eq!(
+        lab.inputs()
+            .iter()
+            .filter(|s| *s == "continue here")
+            .count(),
+        1
+    );
+
+    // Another process in the very same checkout must still fence the parent.
+    let foreign = File::open(worktree.join("file")).unwrap();
+    h.accept(json!({"op":"send","target":writer["target"],"mode":"queue","text":"keep held"}));
+    let blocked = h.until(|s| agent(s, "writer")["paused"] == true);
+    assert_eq!(agent(&blocked, "writer")["queue"][0]["text"], "keep held");
+    assert_eq!(side(&blocked)["target"], side(&active)["target"]);
+    assert!(!lab.inputs().iter().any(|s| s == "keep held"));
+    drop(foreign);
+    lab.mark("finish-wait");
+    h.until(|s| side(s)["state"] == "idle");
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic account peers"]
 fn changing_login_before_submission_withholds_the_question_and_its_context() {
     let lab = Lab::new();
     let mut h = lab.connected();

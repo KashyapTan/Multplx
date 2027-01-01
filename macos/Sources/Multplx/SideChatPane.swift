@@ -127,7 +127,7 @@ struct SideChatPane: View {
                 enabled && files.isEmpty && parent.allowsConversation && !parent.handoffPending &&
                     controller.providerReady(parent) && controller.usageDeniedUntil(parent) == nil
             },
-            retainedDraft: draft.message, sideChat: parent,
+            retainedDraft: draft.message, sideChat: parent, sideDraftSource: source,
             onQueue: { _, _ in _ = start() }, onCheckDelivery: { _ = start() }
         ) { _, _ in throw NativeHostError.stale }
     }

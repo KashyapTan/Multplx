@@ -43,7 +43,11 @@ impl State {
 
 impl OutputDirectory {
     pub(in crate::host) fn pin(cwd: &Path, chat: &Chat) -> Option<Arc<Self>> {
-        if chat.compacting()
+        // A Side Chat borrows its source's checkout and has no project
+        // assignment of its own. It cannot publish a local file through
+        // output_directory. Pinning it would fence the source's next send.
+        if chat.agent.target.is_side_chat()
+            || chat.compacting()
             || !(chat.workspace_edit() || chat.permission() == FileAccess::FullAccess)
         {
             return None;

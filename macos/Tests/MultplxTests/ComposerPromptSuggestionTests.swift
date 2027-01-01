@@ -426,9 +426,23 @@ struct ComposerPromptSuggestionTests {
         let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
         let text = "Review the chart\n📈"
         try #require(view.window.makeFirstResponder(nil))
+        let review = NSWindow(contentRect: .init(x: 0, y: 0, width: 280, height: 126),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        review.alphaValue = 0
+        review.ignoresMouseEvents = true
+        view.window.beginSheet(review, completionHandler: nil)
+        defer { if review.sheetParent != nil { view.window.endSheet(review) } }
         try #require(WidgetReviewAction.draft(text).insert(into: drafts))
         try await view.wait(for: "approved text") { field.string == text }
-        try #require(view.window.makeFirstResponder(field))
+        #expect(view.window.firstResponder !== field)
+        view.window.endSheet(review)
+        try await view.wait(for: "ready to undo without clicking the editor") {
+            view.window.attachedSheet == nil && view.window.firstResponder === field
+        }
+        try performEdit("undo:", in: field)
+        #expect(field.string.isEmpty && drafts.draft.text.isEmpty)
+        try performEdit("redo:", in: field)
+        #expect(field.string == text && drafts.draft.text == text)
         field.insertText(" now", replacementRange: field.selectedRange())
         #expect(drafts.draft.text == text + " now" && !drafts.draft.isWidgetDraft)
         try performEdit("undo:", in: field)
@@ -439,6 +453,69 @@ struct ComposerPromptSuggestionTests {
         #expect(field.string == text && drafts.draft.text == text)
         try performEdit("redo:", in: field)
         #expect(field.string == text + " now" && drafts.draft.text == text + " now")
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func backgroundHomeCannotTakeFocusFromAnotherConversation() async throws {
+        let main = recipient("orchestrator")
+        let (controller, _) = try await ChatFixture.open(projection(main))
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let drafts = controller.drafts.drafts(for: main.target)
+        let active = MessageDraft()
+        let view = HostedView(VStack {
+            ChatQueueComposer(controller: controller, agent: main, canSend: true,
+                              onDraftStateChanged: { _ in }, compact: true)
+                .disabled(true)
+            MessageComposer(placeholder: "Another chat", editorID: "other", retainedDraft: active) { _, _ in }
+        }.environment(host), width: 540, height: 230)
+        defer { view.close() }
+        let field = try #require(view.views(ComposerPasteEditor.self).first { $0.accessibilityIdentifier() == "other" })
+        try #require(view.window.makeFirstResponder(field))
+        try #require(WidgetReviewAction.draft("Main draft").insert(into: drafts))
+        try await view.wait(for: "covered draft populated") {
+            view.views(ComposerPasteEditor.self).contains { !$0.isEditable && $0.string == "Main draft" }
+        }
+        await Task.yield()
+        #expect(view.window.firstResponder === field)
+        #expect(active.text.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func rejectedImportWarningClearsWhenCorrectingTheDraft(remove: Bool) async throws {
+        let agent = recipient("orchestrator")
+        let (controller, peer) = try await ChatFixture.open(projection(agent))
+        let host = try #require(controller.host)
+        let root = host.home.deletingLastPathComponent()
+        defer {
+            ChatDrafts.flushPendingWrites()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let draft = controller.drafts.drafts(for: agent.target).draft
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                                onDraftStateChanged: { _ in }, compact: remove)
+            .environment(host), width: 550, height: 205)
+        defer { view.close() }
+        let field = try #require(view.views(ComposerPasteEditor.self).first { $0.isEditable })
+        let note = root.appending(path: "small.txt"), large = root.appending(path: "large.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: note)
+        try Data(repeating: 97, count: 512 * 1024 + 1).write(to: large)
+        try await view.wait(for: "mounted editor") { field.window != nil && field.onAttachments != nil }
+        field.onAttachments?([.file(note), .file(large)])
+        try await view.wait(for: "one valid file retained") {
+            !draft.importing && draft.attachments.count == 1 && draft.error == ChatAttachmentError.limit.localizedDescription
+        }
+        if remove {
+            draft.attachments.removeAll()
+        } else {
+            draft.text = "Check the small file"
+        }
+        #expect(draft.error == nil)
+        draft.showSendError(ChatFailure.uncertain("Check delivery"))
+        draft.text += "!"
+        draft.attachments.removeAll()
+        #expect(draft.error == "Check delivery")
         #expect(await peer.writes.isEmpty)
     }
 

@@ -6,7 +6,9 @@
 //! the only Child handle. Its stderr is reserved for control receipts; stdout
 //! carries only provider output. Neither descriptor is passed to the provider.
 
+mod checkout;
 mod child;
+pub(crate) use checkout::owns_occupants;
 pub(crate) mod pipe;
 
 use std::io::{self, ErrorKind};

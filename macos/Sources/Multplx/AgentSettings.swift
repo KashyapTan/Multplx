@@ -178,7 +178,7 @@ struct AgentSettings: Identifiable, Sendable {
     var restriction: String? {
         if agent.archived { return "Archived conversations can’t be changed." }
         if reductionOnly {
-            return "Choose a lower level in Chat → Permissions, then review the paused messages and select Resume queue."
+            return "Review the paused messages before selecting Resume queue. You can lower access in Chat → Permissions."
         }
         if agent.target.turnID == nil && agent.paused && !agent.queue.isEmpty {
             return permissionNotice ?? "Review the paused messages and select Resume queue before changing settings."
