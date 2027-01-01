@@ -190,6 +190,30 @@ test("a sibling save during an outstanding write never replays the attempted cha
     f.api.dispose();
 });
 
+test("the signed public feed example waits for live ready and preserves false", async () => {
+    const example = guide.split("`").find(s => s.includes('multplx.http.get("public.feed")'));
+    assert.ok(example, "show a working one-time public feed read");
+    for (const preview of [false, true]) {
+        const f = fixture([plan("feed", preview)], ({request}) => {
+            if (!request) return {ok: true, value: null};
+            assert.equal(request.method, "data.read");
+            assert.equal(JSON.parse(request.args_json).name, "public.feed");
+            return {ok: true, value: {data: {active: false}, version: 1, stale: false, retry_after_ms: 300000}};
+        });
+        const values = [];
+        const child = f.child(0, {}, {update: snapshot => values.push(snapshot?.data?.active)});
+        child.run(example);
+        child.load();
+        await settle();
+        assert.equal(f.messages.length, 0);
+        await f.advance(16);
+        assert.deepEqual(f.messages.map(m => m.type), preview ? ["ready"] : ["ready", "request"]);
+        assert.deepEqual(values, preview ? [] : [false]);
+        f.api.dispose();
+        assert.equal(f.tasks.size, 0);
+    }
+});
+
 test("signed counter example distinguishes a quiet workspace from missing data", async () => {
     const expression = guide.split("`").find(s => s.startsWith("data?.active"));
     assert.ok(expression, "the guide needs an executable active count example");

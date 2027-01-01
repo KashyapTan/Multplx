@@ -12,6 +12,9 @@
     const conflicts = new WeakSet();
     const pending = new Map();
     const feeds = new Map();
+    // A widget may catch a rejected read and still finish startup. Report
+    // only source names, once, without making or replaying the request.
+    const earlyReads = new Set();
     let context, initialize, loaded = false, started = false, suspended = false, destroyed = false;
     let sequence = 0, paint, deadline, ready = false;
 
@@ -210,7 +213,10 @@
     async function read(name, ...extra) {
         if (extra.length) throw new Error("Unsupported data arguments");
         if (context?.preview) throw new Error("Data unavailable in preview");
-        if (!ready) throw new Error("Call this method from multplx.on('ready', ...) after initialization");
+        if (!ready) {
+            if (!destroyed && earlyReads.size < 8 && typeof name === "string" && name.length <= 65 && validSource(name)) earlyReads.add(name);
+            throw new Error("Call this method from multplx.on('ready', ...) after initialization");
+        }
         const feed = source(name);
         if (feed.readers.size >= 8) throw new Error("Too many data requests");
         // Bound the entire read including host transit and an upstream fetch.
@@ -269,7 +275,9 @@
         if (!destroyed) {
             // Native acceptance must precede any writes or side effects.
             deadline = setTimeout(fail, 10000);
-            send("ready");
+            const missed = context.preview ? [] : [...earlyReads].filter(name => !feeds.has(name));
+            earlyReads.clear();
+            send(missed.length ? {type: "ready", earlyReads: missed} : "ready");
         }
     }
 

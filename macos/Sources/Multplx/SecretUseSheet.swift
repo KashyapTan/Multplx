@@ -217,7 +217,10 @@ struct SecretUseSheet: View {
             }
             .labelsHidden().pickerStyle(.segmented).astraControlHover()
             .accessibilityIdentifier("secret-use-kind")
-            .onChange(of: local) { decision.edit() }
+            .onChange(of: local) {
+                invalidAddress = false
+                decision.edit()
+            }
         }
         if local && ticket.localAllowed {
             Text("Choose a trusted program. It can read, keep or forward the secret.")
@@ -233,7 +236,8 @@ struct SecretUseSheet: View {
         } else {
             Text("Send the secret as a bearer token in an HTTPS GET. Only use a website you trust.")
                 .fixedSize(horizontal: false, vertical: true)
-            SecretEntry(handle: destination, purpose: .destination, submit: reviewAddress)
+            SecretEntry(handle: destination, purpose: .destination,
+                        lengthChanged: { _ in invalidAddress = false }, submit: reviewAddress)
                 .frame(height: 20).astraField().privacySensitive()
             if invalidAddress {
                 Text("Enter a public HTTPS address with a plain path.")

@@ -5,12 +5,13 @@ import Observation
 /// source while this release is active in the selected workspace session.
 @MainActor @Observable final class WidgetExtensionData {
     private enum Issue: Int {
-        case privateData, project, unavailable, stale
+        case privateData, project, earlyRead, unavailable, stale
 
         var label: String {
             switch self {
             case .privateData: "No data. Check Secrets"
             case .project: "Choose a project"
+            case .earlyRead: "Data requested too early"
             case .unavailable: "No data available"
             case .stale: "Showing older data"
             }
@@ -20,6 +21,7 @@ import Observation
             switch self {
             case .privateData: "A private data source is unavailable. Its access is managed in Settings → Secrets."
             case .project: "The widget needs a project for its Git data."
+            case .earlyRead: "The widget tried to read data before startup finished. Subscribe during initialization or read on the live ready event."
             case .unavailable: "A data source is unavailable."
             case .stale: "The widget is showing older data."
             }
@@ -56,18 +58,30 @@ import Observation
     }
 
     func begin(_ args: String, for item: WidgetExtensionItem) -> Read? {
-        guard let release = item.active,
-              let fields = try? JSONDecoder().decode([String: String].self, from: Data(args.utf8)),
-              fields.count == 1, let name = fields["name"] else { return nil }
+        guard let fields = try? JSONDecoder().decode([String: String].self, from: Data(args.utf8)),
+              fields.count == 1, let name = fields["name"], let source = source(name, for: item) else { return nil }
+        let read = Read(source: source)
+        latest[source] = read.id
+        return read
+    }
+
+    // An initializer can catch a local SDK error before the broker sees
+    // any request. Never supersede a real read or use arbitrary frame text.
+    func reportEarlyReads(_ names: [String], for item: WidgetExtensionItem) {
+        for name in names {
+            guard let key = source(name, for: item), latest[key] == nil, issues[key] == nil else { continue }
+            issues[key] = .earlyRead
+        }
+    }
+
+    private func source(_ name: String, for item: WidgetExtensionItem) -> Source? {
+        guard let release = item.active else { return nil }
         let digest = item.privateReadOptions.first { $0.source.name == name }?.source.digest
         guard digest != nil || ["git.changes", "workspace.summary"].contains(name) ||
                 release.manifest.sources?.contains(where: { $0.name == name }) == true else { return nil }
         let source = Source(id: item.id, version: release.version, generation: item.generation,
                             name: name, privateDigest: digest)
-        guard source.matches(item) else { return nil }
-        let read = Read(source: source)
-        latest[source] = read.id
-        return read
+        return source.matches(item) ? source : nil
     }
 
     // Presence and nullness are sufficient. An empty array or object is a

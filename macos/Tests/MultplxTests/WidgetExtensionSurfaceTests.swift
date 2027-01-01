@@ -120,6 +120,23 @@ struct WidgetFramePolicyTests {
         #expect(WidgetFrameMessage.reply(Data([0xff])) == nil)
     }
 
+    @Test func onlyReadyCanReportBoundedSourceNames() throws {
+        func decode(_ names: Any, type: String = "ready") throws -> WidgetFrameMessage? {
+            let frame = ["handle": UUID().uuidString, "type": type, "earlyReads": names] as [String: Any]
+            return WidgetFrameMessage(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
+        }
+        let names = ["public.air", "workspace.summary"]
+        #expect(try decode(names)?.earlyReads == names)
+        for kind in ["error", "heartbeat", "request"] {
+            #expect(try decode(names, type: kind) == nil)
+        }
+        for bad in [[], ["public.air", "public.air"], ["private.a\n"], ["public.user/value"],
+                    (0...8).map { "public.v\($0)" }] {
+            #expect(try decode(bad) == nil)
+        }
+        #expect(try decode(["name": "public.air"]) == nil)
+    }
+
     @Test func shellEnvelopeHasNoAuthorityFields() throws {
         let id = UUID().uuidString
         let body = #"{"handle":"\#(id)","type":"request","request":{"method":"storage.read","args_json":"{}"}}"#
@@ -158,7 +175,7 @@ struct WidgetExtensionSurfaceTests {
             storageObserver = changed
         }
 
-        func ready() async throws {
+        func ready(earlyReads: [String]) async throws {
             try await acknowledge?()
             events.append("ready")
         }

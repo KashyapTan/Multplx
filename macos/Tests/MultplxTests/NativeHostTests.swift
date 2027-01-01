@@ -9,6 +9,10 @@ private actor NativePeer: NativeHostTransport {
     private var mode = "ready"
 
     func set(_ value: String) { mode = value }
+    func changeWhileQuitting(_ value: String) {
+        mode = value
+        cursor += 1
+    }
     func requests() -> [String] { calls }
     func advance(to next: UInt64, owner: String = "new") {
         cursor = next
@@ -28,6 +32,20 @@ private actor NativePeer: NativeHostTransport {
             return Data(#"{"v":1,"id":"\#(id)","type":"error","code":"blocked","message":"Pending","retryable":false}"#.utf8)
         }
         if op == "hello" || op == "snapshot" {
+            if ["idle", "pending", "replacement", "working"].contains(mode) {
+                let target = AgentFixture.target("main", generation: mode == "replacement" ? 2 : 1, owner: "new")
+                let main = NativeAgent(target: target, name: "Main", role: "orchestrator", provider: "codex",
+                                       state: mode == "working" ? "working" : "idle", hasPendingEffects: false)
+                var value = NativeHostSnapshot(ownerID: target.ownerID, homeID: target.homeID, cursor: cursor,
+                                               service: "foreground", readOnly: false, observedAtMs: 5, agents: [main])
+                value.workspaceSessionID = main.id
+                value.workspaceSessions = [.init(id: main.id, title: "Home", updatedAtMs: 1,
+                                                 activeCount: mode == "working" ? 1 : 0, pendingCount: 0)]
+                value.workspaceBackgroundActiveCount = 0
+                value.workspaceBackgroundPendingCount = mode == "pending" ? 1 : 0
+                let snapshot = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+                return try JSONSerialization.data(withJSONObject: ["v": 1, "id": id, "type": "snapshot", "snapshot": snapshot])
+            }
             let frame = #"""
             {"v":1,"id":"\#(id)","type":"snapshot","snapshot":{"owner_id":"new","home_id":"root","cursor":\#(cursor),
             "service":"foreground","read_only":\#(mode == "readonly"),"observed_at_ms":5,
@@ -45,6 +63,9 @@ private actor NativePeer: NativeHostTransport {
         let target = try #require(object["target"] as? [String: Any])
         if op == "quit_confirmed" || op == "quit_for_update" {
             #expect(target["conversation_id"] as? String == "main")
+            if ["idle", "pending", "replacement", "working"].contains(mode), object["cursor"] as? UInt64 != cursor {
+                return Data(#"{"v":1,"id":"\#(id)","type":"error","code":"stale_target","message":"Changed"}"#.utf8)
+            }
             #expect(object["cursor"] as? UInt64 == cursor)
             if mode == "stale_target" || mode == "invalid_state" {
                 cursor += 1
@@ -191,6 +212,28 @@ struct NativeHostTests {
         #expect(await peer.requests() == ["hello"])
     }
 
+    @Test(arguments: ["idle", "pending", "replacement", "working"])
+    func idleQuitChecksTheLatestWorkBeforeItsOnlyStop(_ change: String) async throws {
+        let peer = NativePeer()
+        await peer.set("idle")
+        let host = NativeHostStore(transport: peer)
+        await host.refresh()
+        let reviewed = try #require(host.snapshot)
+        #expect(reviewed.permitsIdleTransition)
+        await peer.changeWhileQuitting(change)
+        if change == "idle" {
+            try await host.stopForUserQuit(reviewed)
+            #expect(await peer.requests() == ["hello", "snapshot", "quit_confirmed"])
+            #expect(!host.isReady)
+        } else {
+            await #expect(throws: NativeHostError.stale) {
+                try await host.stopForUserQuit(reviewed)
+            }
+            #expect(await peer.requests() == ["hello", "snapshot"])
+            #expect(host.isReady)
+        }
+    }
+
     @Test func quitIsBoundToTheReviewedCursor() async throws {
         let peer = NativePeer()
         let host = NativeHostStore(transport: peer)
@@ -213,10 +256,10 @@ struct NativeHostTests {
         let host = NativeHostStore(transport: peer)
         await host.refresh()
         let snapshot = try #require(host.snapshot)
-        let main = try #require(snapshot.main)
+        #expect(!snapshot.permitsIdleTransition)
         await peer.set(reason)
         await #expect(throws: NativeHostError.self) {
-            try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+            try await host.stopForUserQuit(snapshot)
         }
         let calls = await peer.requests()
         #expect(calls == (reason == "disconnect" ? ["hello", "quit_confirmed"] : ["hello", "quit_confirmed", "snapshot"]))

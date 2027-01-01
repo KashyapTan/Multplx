@@ -103,7 +103,9 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
         if workspace.copyTrayWrites.busy { return waitForSave("Copy Tray") }
         guard workspace.widgetNotes.confirmQuit() else { return .terminateCancel }
         let host = workspace.host
-        guard !workspace.demo, let snapshot = host.snapshot, let main = snapshot.main else { return finishQuit(sender) }
+        guard !workspace.demo, let snapshot = host.snapshot, snapshot.main != nil else { return finishQuit(sender) }
+        let connection = host.connectionGeneration
+        let activation = host.wakeGeneration
         let affected = snapshot.affectedAttempts
         let background = snapshot.service == "background" && host.isReady
         let needsReview = !affected.isEmpty || snapshot.otherSessionsNeedAttention
@@ -132,7 +134,10 @@ final class StatusMenu: NSObject, NSApplicationDelegate {
             if background && answer == .alertSecondButtonReturn { return finishQuit(sender) }
         } else if background || !host.isReady { return finishQuit(sender) }
         return finishQuit(sender) {
-            try await host.stopForQuit(target: main.target, cursor: snapshot.cursor)
+            guard connection == host.connectionGeneration, activation == host.wakeGeneration else {
+                throw NativeHostError.stale
+            }
+            try await host.stopForUserQuit(snapshot)
         }
     }
 

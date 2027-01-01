@@ -184,6 +184,26 @@ import HostBridge
         let cursor: UInt64
     }
 
+    // A widget or settings save can advance the cursor while the app is
+    // closing. Refresh only a positively idle foreground workspace before
+    // the single stop. A reviewed list of active attempts stays pinned.
+    func stopForUserQuit(_ reviewed: NativeHostSnapshot) async throws {
+        guard let target = reviewed.main?.target else { throw NativeHostError.stale }
+        var cursor = reviewed.cursor
+        if reviewed.service == "foreground", !reviewed.readOnly, reviewed.permitsIdleTransition {
+            let connection = generation
+            let activation = wake
+            await refresh()
+            guard !Task.isCancelled, connection == generation, activation == wake,
+                  isReady, let latest = snapshot, latest.cursor >= cursor,
+                  latest.main?.target == target, latest.workspaceSessionID == reviewed.workspaceSessionID,
+                  latest.service == reviewed.service, !latest.readOnly, latest.permitsIdleTransition
+            else { throw NativeHostError.stale }
+            cursor = latest.cursor
+        }
+        try await stopForQuit(target: target, cursor: cursor)
+    }
+
     // Only the exact set of attempts the user reviewed may be drained. The
     // host repeats this check before committing, including changes in transit.
     @discardableResult
@@ -271,14 +291,14 @@ import HostBridge
     /// A click may briefly wait for the already scheduled projection. Never
     /// replay a write or follow a new target. The caller must also re-check
     /// domain permissions and reviewed data after the wait.
-    func readySnapshot(for target: NativeTarget) async -> NativeHostSnapshot? {
+    func readySnapshot(for target: NativeTarget, until deadline: ContinuousClock.Instant? = nil) async -> NativeHostSnapshot? {
         guard !Task.isCancelled, hasLiveSnapshot, let reviewed = snapshot,
               target.ownerID == reviewed.ownerID,
               reviewed.hasEditor(target) else { return nil }
         let session = generation
         let activation = wake
         if !isReady {
-            guard await waitForProjection() else { return nil }
+            guard await waitForProjection(until: deadline) else { return nil }
         }
         guard !Task.isCancelled, session == generation, activation == wake,
               isReady, let current = snapshot, current.homeID == reviewed.homeID,
@@ -290,12 +310,15 @@ import HostBridge
     /// Every cursor advance schedules a host read. Share its publication
     /// signal instead of polling or launching one more read for every click.
     /// A slow transport must not keep an old user intent alive indefinitely.
-    private func waitForProjection() async -> Bool {
+    private func waitForProjection(until deadline: ContinuousClock.Instant?) async -> Bool {
+        let limit = ContinuousClock.now.advanced(by: .milliseconds(1250))
+        let end = min(deadline ?? limit, limit)
+        guard end > .now else { return false }
         let token = UUID()
         let changes = eventChanges(token)
         let failure = projectionFailure
         let timeout = Task {
-            do { try await Task.sleep(for: .milliseconds(1250)) } catch { return }
+            do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
             stopEventChanges(token)
         }
         defer {

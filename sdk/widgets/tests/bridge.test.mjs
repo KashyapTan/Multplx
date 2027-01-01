@@ -294,6 +294,29 @@ test("the shell independently enforces preview policy, size, identity and respon
     assert.equal(f.frames[0].removed, true);
 });
 
+test("caught early reads are diagnosed at startup without making a host request", async () => {
+    for (const preview of [false, true]) {
+        const f = fixture([plan("feed", preview)]);
+        const {widget, load} = f.child();
+        widget.initialize(async () => {
+            for (let i = 0; i < 2; i++)
+                await assert.rejects(widget.http.get("public.readings"), /ready|preview/);
+            await assert.rejects(widget.data.read("untrusted/extra"), /ready|preview/);
+            if (!preview) {
+                for (let i = 0; i < 12; i++)
+                    await assert.rejects(widget.data.read("public.other" + i), /ready/);
+            }
+        });
+        load();
+        await f.advance(16);
+        assert.deepEqual(kinds(f), ["ready"]);
+        assert.deepEqual(f.messages[0].earlyReads, preview ? undefined :
+            ["public.readings", ...Array.from({length: 7}, (_, i) => "public.other" + i)]);
+        f.api.dispose();
+        assert.equal(f.tasks.size, 0);
+    }
+});
+
 test("the ready acknowledgement gates live effects and subscriptions without blocking initialization", async () => {
     let acknowledge, readyEvents = 0, snapshots = 0;
     const f = fixture([plan()], ({type, request}) => {
@@ -320,6 +343,9 @@ test("the ready acknowledgement gates live effects and subscriptions without blo
     await f.advance(1000);
     assert.deepEqual(kinds(f), ["request", "ready"]);
     assert.equal(readyEvents + snapshots, 0);
+    // The public subscription recovers at startup. Only the direct read
+    // with no subscriber is still waiting for a live request.
+    assert.deepEqual(f.messages[1].earlyReads, ["workspace.summary"]);
     await assert.rejects(widget.agent.draft("draft"), /multplx.on.*ready/);
     acknowledge(ok(null));
     await settle();

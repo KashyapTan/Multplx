@@ -103,6 +103,7 @@ struct WidgetFrameMessage {
     let kind: Kind
     let request: Data?
     let method: String?
+    private(set) var earlyReads: [String] = []
 
     // The shell preserves the exact JSON argument string. Quotes and
     // backslashes can double in size when escaped into the outer envelope.
@@ -144,7 +145,13 @@ struct WidgetFrameMessage {
             self.method = method
             self.request = data
         } else {
-            guard value.count == 2 else { return nil }
+            if kind == .ready, let names = value["earlyReads"] as? [String] {
+                guard value.count == 3, (1...8).contains(names.count),
+                      names.allSatisfy({ $0.utf8.count <= 65 &&
+                          $0.wholeMatch(of: #/[a-z][a-z0-9-]{0,31}\.[a-z][a-zA-Z0-9-]{0,31}/#) != nil }),
+                      Set(names).count == names.count else { return nil }
+                earlyReads = names
+            } else if value.count != 2 { return nil }
             method = nil
             request = nil
         }

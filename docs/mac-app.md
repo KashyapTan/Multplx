@@ -625,8 +625,9 @@ For a file with an unusual extension, include its path or use a Markdown link.
 This keeps API names such as `workspace.summary` readable as code.
 
 Choose **View source** to inspect the markup or **Preview** to return to the rendered document.
-If you follow another file link, choose **Go back** to return to the previous document.
-HTML previews in files and [inline replies](#see-a-diagram-in-chat) disable scripts, downloads and external resources.
+If you follow a file link in Markdown, choose **Go back** to return to the previous document.
+HTML previews in files and [inline replies](#see-a-diagram-in-chat) disable links, scripts, downloads and external resources.
+To open a linked file, ask the agent for a direct link in Chat.
 If a file moved or is too large to preview, ask the agent for an updated link or a smaller copy.
 Choose **Close preview** or press Escape to return to your previous view.
 
