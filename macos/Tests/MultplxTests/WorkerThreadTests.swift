@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -64,6 +65,19 @@ private actor ThreadPeer: NativeHostTransport {
         state.agents.append(active)
         state.emptyWorkerThreads.append(active.id)
         state.agents.append(Self.thread("thread-unverified"))
+    }
+
+    private var denyPreview = false
+    func setWorkerCatalog(ready: Bool, denyPreview: Bool = false) {
+        self.denyPreview = denyPreview
+        var next = ChatFixture.projection(state.agents, cursor: state.cursor + 1)
+        next.workspaceSessionID = state.workspaceSessionID
+        next.workspaceSessions = state.workspaceSessions
+        next.projects = state.projects
+        next.providers = state.providers
+        next.providers[0].roles = ready ? ["worker", "orchestrator"] : []
+        next.providers[0].efforts = ["compact": ["low", "high"]]
+        state = next
     }
 
     func clearSessionProject() {
@@ -173,6 +187,11 @@ private actor ThreadPeer: NativeHostTransport {
         next.projectID = input.project_id
         if input.op == "preview_worker_thread" {
             previews.append(id)
+            if denyPreview || state.providers.first?.roles?.isEmpty == true {
+                next.preferences = NativePreferences(model: "test-model", effort: "low", permission: "read_only",
+                    permissions: ["read_only"], editable: false, revision: 1, providers: [])
+                next.preferences?.reason = "Reconnect the provider"
+            }
             let preview = Preview(agent: next, workspace_session_id: state.workspaceSessionID ?? "")
             return try encoder.encode(Output(id: id, type: "settings", value: preview))
         }
@@ -480,6 +499,116 @@ private actor ThreadPeer: NativeHostTransport {
             try await send.value
             #expect(workspace.sheet?.agent?.node.hostAgent?.target == second)
             #expect(other.draft.text == "Leave me" && local.draft.text.isEmpty)
+        }
+    }
+
+    @Test func draftsWidgetOpensTheRightUnsentThreadWithoutExposingItsContents() async throws {
+        try await run { workspace, peer, intent in
+            let chat = workspace.chat
+            let first = try #require(try await chat.threadCreation.open(intent, in: workspace, from: nil))
+            chat.drafts.drafts(for: first).draft.text = "Unpublished notes"
+            let second = try #require(try await chat.threadCreation.open(intent, in: workspace, from: workspace.sheet?.agent))
+            let reference = ChatReference(id: "ref", name: "Confidential chat", role: "orchestrator",
+                                          sessionTitle: "Example", state: "idle", updatedAtMs: 1, currentSession: true)
+            chat.drafts.drafts(for: second).draft.chatReferences = [reference]
+            let blank = try #require(try await chat.threadCreation.open(intent, in: workspace, from: workspace.sheet?.agent))
+            workspace.sheet = nil
+            chat.drafts.drafts(for: intent.target).draft.text = "Private control"
+            let context = WidgetContext(workspace: workspace, snapshot: try #require(workspace.store.snapshot),
+                                        size: CGSize(width: 272, height: 204), collapsed: false, stale: false)
+            let view = HostedView(DraftsQueuesWidget(context: context).environment(\.accessibilityEnabled, true),
+                                  width: 272, height: 204)
+            defer { view.close() }
+            try await view.wait(for: "existing chat link") { view.widgetElements().contains { $0.label == "Main" } }
+            let links = view.widgetElements().filter { $0.value == "1 draft" }
+            #expect(links.count == 3)
+            #expect(links.allSatisfy {
+                let text = $0.label + $0.value + $0.help
+                return !text.contains("Unpublished") && !text.contains("Confidential") && !text.contains("Private")
+            })
+            let state = try #require(workspace.host.snapshot)
+            let suffixes = PortfolioSnapshot.threadSuffixes(state.threadPreviews)
+            let suffix = try #require(suffixes[second.conversationID])
+            let button = try #require(links.first { $0.label == "Thread · " + suffix })
+            try button.press()
+            try await view.wait(for: "exact unsent editor") { workspace.sheet?.agent?.node.threadDraft?.target == second }
+            #expect(chat.drafts.drafts(for: second).draft.chatReferences == [reference])
+            #expect(!chat.drafts.hasInput(for: blank))
+            #expect(workspace.store.snapshot?.tasks.isEmpty == true)
+            #expect(await peer.writes.isEmpty)
+            workspace.sheet = nil
+            chat.drafts.drafts(for: second).draft.chatReferences = []
+            try await view.wait(for: "empty editor removed from widget") {
+                view.widgetElements().filter { $0.value == "1 draft" }.count == 2
+            }
+        }
+    }
+
+    @Test func restoredDraftRecoversModelControlsWhenTheProviderBecomesReady() async throws {
+        try await run { workspace, peer, intent in
+            let chat = workspace.chat
+            let target = try #require(try await chat.threadCreation.open(intent, in: workspace, from: nil))
+            chat.drafts.drafts(for: target).draft.text = "Unsent before the update"
+            let state = try #require(workspace.host.snapshot)
+            let review = AgentSettings(agent: try #require(state.settingsAgent(target)), snapshot: state)
+            try await review.saveComposerChoice(.init(harness: .codex, model: "compact", effort: "default"),
+                                                host: workspace.host)
+            ChatDrafts.flushPendingWrites()
+
+            await peer.setWorkerCatalog(ready: false)
+            let restored = ChatController()
+            let host = NativeHostStore(home: workspace.host.home, transport: peer)
+            restored.bind(host: host)
+            await host.refresh()
+            await restored.threadCreation.recovery?.value
+            let offline = try #require(host.snapshot?.settingsAgent(target))
+            #expect(offline.preferences?.editable == false)
+            #expect(restored.drafts.drafts(for: target).draft.text == "Unsent before the update")
+
+            let footer = ComposerSessionFooter(host: host, recipient: offline,
+                draft: restored.drafts.drafts(for: target).draft, editorID: "worker-composer",
+                writable: true, modelEditor: .constant(nil))
+            let view = HostedView(footer.padding(12).background(AstraStyle.base)
+                .environment(\.colorScheme, .dark).environment(\.accessibilityEnabled, true), width: 286, height: 60)
+            defer { view.close() }
+            @MainActor func controls(enabled: Bool) -> Bool {
+                let ids = ["worker-composer-model", "worker-composer-effort"]
+                let buttons = view.widgetElements().filter { ids.contains($0.id) }
+                return buttons.count == 2 && buttons.allSatisfy { $0.isEnabled == enabled }
+            }
+            await peer.setWorkerCatalog(ready: true, denyPreview: true)
+            await host.refresh()
+            await restored.threadCreation.recovery?.value
+            try await view.wait(for: "host confirmation required") { controls(enabled: false) }
+            await peer.setWorkerCatalog(ready: true, denyPreview: true)
+            await host.refresh()
+            await restored.threadCreation.recovery?.value
+            #expect(await peer.previews.count == 3)
+            await peer.setWorkerCatalog(ready: false)
+            await host.refresh()
+            await peer.setWorkerCatalog(ready: true)
+            await host.refresh()
+            await restored.threadCreation.recovery?.value
+            try await view.wait(for: "restored model and effort") { controls(enabled: true) }
+            let live = try #require(host.snapshot)
+            let agent = try #require(live.settingsAgent(target))
+            let editor = AgentSettings(agent: agent, snapshot: live)
+            #expect(editor.restriction == nil)
+            #expect(editor.choice?.model == "compact")
+            #expect(editor.permission == .readOnly)
+            #expect(restored.drafts.drafts(for: target).draft.text == "Unsent before the update")
+            #expect(await peer.writes.isEmpty)
+            let requests = await peer.previews
+            #expect(requests.count == 4 && Set(requests).count == 1)
+            await peer.setWorkerCatalog(ready: true)
+            await host.refresh()
+            await restored.threadCreation.recovery?.value
+            #expect(await peer.previews == requests)
+            try await editor.saveComposerChoice(.init(harness: .codex, model: "compact", effort: "low"),
+                                                host: host)
+            #expect(host.snapshot?.settingsAgent(target)?.preferences?.effort == "low")
+            #expect(restored.drafts.drafts(for: target).draft.text == "Unsent before the update")
+            #expect(await peer.writes.isEmpty)
         }
     }
 

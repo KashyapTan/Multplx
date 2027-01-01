@@ -86,6 +86,7 @@ struct WorkerThreadDraft: Codable, Sendable, Equatable {
 
 extension NativeHostSnapshot {
     var composerRecipients: [NativeAgent] { threadPreviews.isEmpty ? agents : agents + threadPreviews }
+    fileprivate var hasWorkerCatalog: Bool { providers.contains { $0.roles?.contains("worker") == true } }
 
     func hasEditor(_ target: NativeTarget, provider: String? = nil) -> Bool {
         (chatAgents + threadPreviews).contains {
@@ -125,6 +126,7 @@ extension NativeHostSnapshot {
     @ObservationIgnored private(set) var recovery: Task<Void, Never>?
     @ObservationIgnored private var indexed = false
     @ObservationIgnored private var checkedLegacy = Set<ChatDraftKey>()
+    @ObservationIgnored private var checkedAfterConnection = Set<NativeTarget>()
     @ObservationIgnored private var archived: [WorkerThreadDraft] = []
 
     func bind(_ shelf: ChatDraftShelf) {
@@ -151,6 +153,7 @@ extension NativeHostSnapshot {
 
     func forget(_ target: NativeTarget) {
         editors.removeAll { $0.agent.target == target }
+        checkedAfterConnection.remove(target)
         shelf?.releaseBlank(target)
     }
 
@@ -178,7 +181,7 @@ extension NativeHostSnapshot {
         if let prior { request.projectID = prior.agent.projectID }
         let reply: Preview = try await host.request("preview_worker_thread", request, id: id)
         let agent = reply.value.agent
-        let record = WorkerThreadDraft(session: intent.expectedWorkspaceSessionID, createdAt: prior?.createdAt ?? Date(),
+        var record = WorkerThreadDraft(session: intent.expectedWorkspaceSessionID, createdAt: prior?.createdAt ?? Date(),
                                       workerDefault: agent.preferences?.workerPermission, agent: agent)
         guard record.valid, record.requestID == id, reply.value.workspace_session_id == record.session,
               agent.target.homeID == intent.target.homeID, agent.target.ownerID == intent.target.ownerID,
@@ -187,7 +190,18 @@ extension NativeHostSnapshot {
               host.snapshot?.agents.contains(where: { $0.id == agent.id }) == false else {
             throw NativeHostError.stale
         }
+        if let choice = prior?.choice { try record.apply(choice) }
         return record
+    }
+
+    // An editor can be restored before installation verification finishes.
+    // Only the host can confirm that the choice is now editable.
+    private func awaitingCatalog(in state: NativeHostSnapshot) -> [WorkerThreadDraft] {
+        guard !editors.isEmpty, state.hasWorkerCatalog else { return [] }
+        return editors.filter {
+            $0.session == state.workspaceSessionID && $0.agent.preferences?.providers?.isEmpty == true
+                && $0.agent.preferences?.editable == false && !checkedAfterConnection.contains($0.agent.target)
+        }
     }
 
     // Drafts remain separate from the live agent inventory. After a host
@@ -205,9 +219,11 @@ extension NativeHostSnapshot {
                 if shelf.hasInput(for: record.agent.target) { archived.append(record) }
             } else { continue }
             editors.removeAll { $0.agent.id == record.agent.id }
+            checkedAfterConnection.remove(record.agent.target)
         }
         archived.removeAll { ids.contains($0.agent.id) }
-        guard recovery == nil, !indexed || !archived.isEmpty else { return }
+        if !state.hasWorkerCatalog { checkedAfterConnection.removeAll() }
+        guard recovery == nil, !indexed || !archived.isEmpty || !awaitingCatalog(in: state).isEmpty else { return }
         recovery = Task { [weak host, weak self] in
             guard let self, let host else { return }
             defer { recovery = nil }
@@ -230,16 +246,35 @@ extension NativeHostSnapshot {
                     archived.removeAll { $0.agent.id == record.agent.id }
                     continue
                 }
-                guard var restored = try? await preview(intent, id: record.requestID, host: host, restoring: record),
+                guard let restored = try? await preview(intent, id: record.requestID, host: host, restoring: record),
                       ChatDraftKey(restored.agent.target) == ChatDraftKey(record.agent.target),
                       archived.contains(record) else { continue }
-                if let choice = record.choice {
-                    do { try restored.apply(choice) } catch { continue }
-                }
                 archived.removeAll { $0.agent.id == record.agent.id }
                 let local = shelf.drafts(for: restored.agent.target)
                 if local.retainsThread { install(restored) }
             }
+            await refreshLockedEditors(host, shelf: shelf)
+        }
+    }
+
+    private func refreshLockedEditors(_ host: NativeHostStore, shelf: ChatDraftShelf) async {
+        guard let current = host.snapshot, let intent = WorkerThreadIntent(current) else { return }
+        for record in awaitingCatalog(in: current) {
+            let target = record.agent.target
+            // Bound retries even when the account is visible but the host
+            // still denies the editor. Never move an in-flight first send.
+            guard WorkerThreadIntent(host.snapshot) == intent, host.snapshot?.hasWorkerCatalog == true,
+                  checkedAfterConnection.insert(target).inserted,
+                  let fresh = try? await preview(intent, id: record.requestID, host: host, restoring: record),
+                  fresh.agent.target == target, fresh.agent.provider == record.agent.provider,
+                  fresh.agent.preferences?.editable == true,
+                  fresh.agent.preferences?.permission == record.agent.preferences?.permission,
+                  fresh.agent.preferences?.workerPermissionLimit == record.agent.preferences?.workerPermissionLimit,
+                  let index = editors.firstIndex(of: record) else { continue }
+            let local = shelf.drafts(for: target)
+            guard local.deliveries.isEmpty, !local.current.busy, !local.current.changingSettings else { continue }
+            editors[index] = fresh
+            local.bindThread(fresh)
         }
     }
 

@@ -27,6 +27,8 @@ JOURNEYS = (
     ("approval|permission|security", ("testApplicationApprovals",)),
     ("orbit|graph", ("testOrbitFocus",)),
     ("^widget|widgetsettings", ("testTaskTileCorners",)),
+    ("^DraftsQueuesWidget$", ("testIndividualThreadsStayIndependent", "testWorkerQueueSteer", "testTaskTileCorners")),
+    ("^WorkerThread$", ("testIndividualThreadsStayIndependent", "testWorkerModelAndEffort", "testConnectProviders")),
     ("library|skill|mcp", ("testToolDiscovery",)),
     ("task|worker|agent", ("testOpenTaskBoard",)),
     ("history|sidebar|thread", ("testActiveChatKeepsDraft",)),

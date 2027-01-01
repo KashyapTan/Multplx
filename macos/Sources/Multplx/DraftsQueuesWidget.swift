@@ -85,15 +85,18 @@ struct DraftsQueuesRow: Identifiable {
     var body: some View {
         if let state = workspace.host.snapshot {
             let shelf = workspace.chat.drafts
-            let request = shelf.unreadArchives(state.agents.map { ChatDraftKey($0.target) })
+            // New individual threads stay local until their first send. The
+            // composer list includes these only in the current session.
+            let recipients = state.composerRecipients
+            let request = shelf.unreadArchives(recipients.map { ChatDraftKey($0.target) })
             let replies = DraftsQueuesRow.replyCounts(state.questions) { !workspace.chat.replyDraft(for: $0).isEmpty }
-            let rows = state.agents.compactMap { agent -> DraftsQueuesRow? in
+            let rows = recipients.compactMap { agent -> DraftsQueuesRow? in
                 let key = ChatDraftKey(agent.target)
                 let counts = shelf.loadedCounts(key) ?? archives[key] ?? DraftCounts()
                 let row = DraftsQueuesRow(agent: agent, counts: counts, replies: replies[agent.target] ?? 0)
                 return row.drafts + row.queued > 0 || row.storageProblem ? row : nil
             }
-            content(rows, loading: request.keys.contains { archives[$0] == nil })
+            content(rows, loading: request.keys.contains { archives[$0] == nil }, previews: state.threadPreviews, recipients: recipients)
                 // The controller resolves reply drafts for the selected session.
                 // Re-read counts on returning from Inbox or an agent sheet.
                 .disabled(workspace.sheet != nil)
@@ -109,7 +112,22 @@ struct DraftsQueuesRow: Identifiable {
         }
     }
 
-    @ViewBuilder private func content(_ rows: [DraftsQueuesRow], loading: Bool) -> some View {
+    private func titles(for previews: [NativeAgent], among recipients: [NativeAgent]) -> [NativeTarget: String] {
+        var titles = context.distinctThreadTitles
+        guard !previews.isEmpty else { return titles }
+        // Several previews can have the same provisional name. Use their
+        // identities, never the private draft or its attachment names.
+        let suffixes = PortfolioSnapshot.threadSuffixes(recipients)
+        for preview in previews {
+            if let suffix = suffixes[preview.id] {
+                titles[preview.target] = preview.name + " · " + suffix
+            }
+        }
+        return titles
+    }
+
+    @ViewBuilder private func content(_ rows: [DraftsQueuesRow], loading: Bool,
+                                      previews: [NativeAgent], recipients: [NativeAgent]) -> some View {
         let drafts = rows.reduce(0) { $0 + $1.drafts }
         let queued = rows.reduce(0) { $0 + $1.queued }
         let partial = rows.contains(where: \.storageProblem)
@@ -138,7 +156,7 @@ struct DraftsQueuesRow: Identifiable {
                     if let problem { Text(problem).foregroundStyle(.orange) }
                     if loading { Text("Checking drafts…").foregroundStyle(.secondary) }
                     else if rows.isEmpty { Text("No drafts or queued messages").foregroundStyle(.secondary) }
-                    let titles = context.distinctThreadTitles
+                    let titles = self.titles(for: previews, among: recipients)
                     ForEach(rows) { row in
                         let title = titles[row.target] ?? row.name
                         Button { open(row) } label: {
@@ -181,7 +199,7 @@ struct DraftsQueuesRow: Identifiable {
         // Only the existing transcript can hold, edit or delete. No queue
         // token, draft body or send intent is captured by the widget.
         guard !context.stale, workspace.host.isReady, !workspace.store.isStale,
-              let agent = workspace.host.snapshot?.agents.first(where: { $0.target == row.target }),
+              let agent = workspace.host.snapshot?.composerRecipients.first(where: { $0.target == row.target }),
               workspace.showAgent(agent.target), let selection = workspace.sheet?.agent else {
             problem = "Chat changed. Check the current assignment."
             return
