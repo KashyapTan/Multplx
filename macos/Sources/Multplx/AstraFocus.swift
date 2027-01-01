@@ -33,26 +33,29 @@ final class AstraInputMode {
 }
 
 extension View {
-    func astraKeyboardFocus(inverted: Bool = false) -> some View {
-        modifier(AstraKeyboardFocus(inverted: inverted))
+    func astraKeyboardFocus(inverted: Bool = false, controlFocused: Bool? = nil) -> some View {
+        modifier(AstraKeyboardFocus(inverted: inverted, controlFocused: controlFocused))
     }
 }
 
 private struct AstraKeyboardFocus: ViewModifier {
     let inverted: Bool
+    let controlFocused: Bool?
     @Environment(AstraInputMode.self) private var input: AstraInputMode?
     @Environment(\.isFocused) private var focused
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
+        // A control that owns its Tab stop reports focus directly. The
+        // environment describes a surrounding focus region, if any.
+        let hasFocus = controlFocused ?? focused
         content
-            // Disabling the native effect on an entire window also removes
-            // accessibility targets from its scroll views. Only the focused
-            // control has a system ring to replace.
-            .focusEffectDisabled(focused || !(input ?? .shared).keyboard)
+            // Suppress the ring on the control itself. Disabling it on the
+            // entire window also removes accessibility targets in scroll views.
+            .focusEffectDisabled(controlFocused != nil || focused || !(input ?? .shared).keyboard)
             .overlay {
-                if focused && enabled && (input ?? .shared).keyboard {
+                if hasFocus && enabled && (input ?? .shared).keyboard {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder((inverted ? AstraStyle.base : Color.primary).opacity(contrast == .increased ? 1 : 0.72),
                                       lineWidth: contrast == .increased ? 2 : 1.5)

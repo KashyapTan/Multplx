@@ -54,7 +54,7 @@ private func activitySnapshot() -> NativeHostSnapshot {
 @MainActor
 @Suite(.serialized)
 struct StatusSurfaceTests {
-    private typealias Panel = HostedView<StatusPanel>
+    private typealias Panel = HostedView<AnyView>
 
     private func withPanel(_ snapshot: NativeHostSnapshot,
                            run: (Workspace, Panel, Notices, @escaping () -> Int) async throws -> Void) async throws {
@@ -75,7 +75,8 @@ struct StatusSurfaceTests {
         workspace.start { _ in Issue.record("Opening activity cannot send a notification") }
         let size = StatusPanel.preferredSize
         let panel = StatusPanel(workspace: workspace, notices: notices) { returns += 1 }
-        let view = HostedView(panel, width: size.width, height: size.height)
+        let view = HostedView(AnyView(panel.environment(\.accessibilityEnabled, true)),
+                              width: size.width, height: size.height)
         defer { view.close() }
         try await view.wait(for: "verified activity list") {
             host.isReady && !workspace.opening && self.scrollFrame(view) != nil
@@ -125,6 +126,34 @@ struct StatusSurfaceTests {
         #expect(!built && !popup.isVisible)
         #expect(popup.contentViewController == nil)
         #expect(!popup.canBecomeMain)
+    }
+
+    @Test(arguments: [false, true])
+    func activityRowsDistinguishSameNameThreadsAcrossScopes(recovery: Bool) async throws {
+        var snapshot = activitySnapshot()
+        snapshot.agents = snapshot.agents.filter { $0.id == "main" }
+        let threads = [1234, 5678].map { number in
+            NativeAgent(target: IndividualThreadGraphTests.thread(number).target,
+                        name: "New conversation", role: "worker", provider: "codex",
+                        state: recovery && number == 1234 ? "failed" : "idle")
+        }
+        snapshot.agents += threads
+        try await withPanel(snapshot) { workspace, view, _, returns in
+            let expected = PortfolioTask.key(for: threads[0].target)
+            let identifier = (recovery ? "status-recovery-" : "status-task-") + expected
+            try await view.wait(for: "first activity row") { view.inboxButton(identifier) != nil }
+            let row = try #require(view.inboxButton(identifier))
+            let help = try #require(row.accessibilityHelp?())
+            #expect(help.hasPrefix("New conversation · 1234\n"))
+            if !recovery {
+                let other = try #require(view.inboxButton("status-task-" + PortfolioTask.key(for: threads[1].target)))
+                let detail = try #require(other.accessibilityHelp?())
+                #expect(detail.hasPrefix("New conversation · 5678\n"))
+            }
+            try #require(row.accessibilityPerformPress?() == true)
+            try await view.wait(for: "original recipient") { returns() == 1 }
+            #expect(workspace.selected == expected)
+        }
     }
 
     @Test func permissionOpensExactWorkerAndReturningToMainKeepsItsDraft() async throws {
