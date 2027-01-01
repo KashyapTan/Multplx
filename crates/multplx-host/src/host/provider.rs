@@ -802,7 +802,10 @@ impl Host {
             }
             error.to_string()
         })?;
-        if prompt_suggestions {
+        // Codex issues an explicit sample. Claude and ACP only subscribe
+        // to optional updates. On a silent turn the visible composer can
+        // still request one prediction, subject to the provider's opt-outs.
+        if prompt_suggestions && provider == "codex" {
             self.suggestions
                 .attempted
                 .insert(target.conversation_id.clone(), target.execution_id.clone());

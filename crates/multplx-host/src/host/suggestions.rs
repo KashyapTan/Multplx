@@ -35,7 +35,7 @@ impl State {
     pub(super) fn sample_eligible(&self, chat: &Chat) -> bool {
         // The queue's durable origin handles both main and direct worker
         // messages. Delegations, reports, schedules and replies are routed.
-        matches!(chat.agent.provider.as_str(), "claude" | "codex")
+        matches!(chat.agent.provider.as_str(), "claude" | "codex" | "cursor")
             && self.in_selected_session(&chat.agent.target.conversation_id)
             && !chat.agent.archived
             && !chat.compacting()

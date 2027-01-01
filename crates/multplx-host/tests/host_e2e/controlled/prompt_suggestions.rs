@@ -547,9 +547,12 @@ fn opened_prediction(provider: &str) {
         choice["options"] = json!({"thinking":"true"});
     }
     h.accept(choice);
-    toggle(&mut h, false);
+    // The provider was subscribed during the turn but sent no native
+    // suggestion. Subscription must not consume the single on-demand read.
     h.queue("invoice testing");
     let first = h.idle();
+    assert!(offer(&first).is_null());
+    toggle(&mut h, false);
     let a = agent(&first, "main");
     let answer = a["messages"]
         .as_array()
@@ -577,7 +580,16 @@ fn opened_prediction(provider: &str) {
             .filter(|row| row["event"] == "selection")
             .map(|row| row["data"].clone())
             .collect();
+        // This fixture has no low effort, so preserve the selected option.
         assert_eq!(selections, vec![json!(["test-model", "high", "true"]); 2]);
+    } else {
+        let log = lab.events();
+        let last = log
+            .iter()
+            .rev()
+            .find(|e| e["event"] == "selection")
+            .unwrap();
+        assert_eq!(last["data"][1], "low");
     }
     assert!(h.ask(request)["value"]["text"].is_null());
     assert_eq!(

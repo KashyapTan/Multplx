@@ -609,7 +609,7 @@ impl Session {
             Event::PromptSuggestion { turn, .. }
                 if self.phase == Phase::Active
                     && self.config.prompt_suggestions
-                    && matches!(self.config.provider.as_str(), "claude" | "codex")
+                    && matches!(self.config.provider.as_str(), "claude" | "codex" | "cursor")
                     && self.turn.as_ref() == Some(turn) => {}
             Event::ThreadTitle { turn, .. }
                 if self.phase == Phase::Active
@@ -1110,7 +1110,7 @@ mod tests {
             session.config.thread_title = false;
             session.config.prompt_suggestions = true;
             assert_eq!(session.observe(&offer("stale")), Err(Error::Protocol));
-            assert_eq!(session.observe(&offer("t")).is_ok(), provider != "cursor");
+            session.observe(&offer("t")).unwrap();
             assert_eq!(session.observe(&usage).is_ok(), provider == "codex");
             session.observe(&end()).unwrap();
             assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));

@@ -397,6 +397,9 @@ fn discarded_text_is_still_metered_but_missing_counters_are_never_invented() {
         json!("a\nb"),
         json!("long ".repeat(220)),
         json!("No suggestion."),
+        json!("The next step is unclear, so no suggestions."),
+        json!("Finished; nothing to suggest!"),
+        json!("Ultrathink: [User attached one or more files without additional text."),
         json!("…"),
         json!("Delegated task finished"),
     ] {
@@ -506,10 +509,11 @@ fn verified_completion_precedes_optional_read_only_tail() {
 }
 
 #[test]
-fn matching_idle_and_usage_after_completion_do_not_lose_the_response() {
+fn matching_mcp_startup_idle_and_usage_after_completion_do_not_lose_the_response() {
     let mut a = ended();
     let deadline = a.suggestion.deadline;
     for frame in [
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"session","name":"fixture","status":"ready"}}),
         json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"idle"}}}),
         json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"t","tokenUsage":{"total":{}}}}),
     ] {
@@ -525,6 +529,9 @@ fn matching_idle_and_usage_after_completion_do_not_lose_the_response() {
 #[test]
 fn malformed_or_crossed_trailer_never_authorizes_output() {
     for frame in [
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"other"}}),
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"session","turnId":"other"}}),
+        json!({"method":"mcpServer/startupStatus/updated","id":2,"params":{"threadId":"session"}}),
         json!({"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}),
         json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"active"}}}),
         json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"other","tokenUsage":{}}}),

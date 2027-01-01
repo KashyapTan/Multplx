@@ -1210,3 +1210,97 @@ fn ask_mode_explains_external_consent_and_refuses_marked_mutations() {
         }
     }
 }
+
+fn hint_update(session: &str, suggestions: Value) -> Input {
+    Input::Frame(json!({
+        "jsonrpc":"2.0","method":"session/update",
+        "params":{"sessionId":session,"update":{
+            "sessionUpdate":"prompt_suggestions_update","suggestions":suggestions
+        }}
+    }))
+}
+
+#[test]
+fn cursor_offers_only_the_latest_text_prediction_on_success() {
+    let mut c = config();
+    for enabled in [false, true] {
+        c.prompt_suggestions = enabled;
+        let mut a = cursor::new(&c).unwrap();
+        a.status(0, status()).unwrap();
+        let r = a.handle(Input::Open).unwrap();
+        assert_eq!(
+            send(&r)["params"]["clientCapabilities"]["session"]["promptSuggestions"].is_object(),
+            enabled
+        );
+    }
+    let mut a = running(&c);
+    assert_eq!(
+        running(&c).handle(hint_update("other", json!([]))),
+        Err(Error::Stale)
+    );
+    for suggestions in [
+        json!([{"prompt":[{"type":"text","text":"Earlier"}]}]),
+        json!([{"prompt":[{"type":"resource"},{"type":"text","text":"Never"}]},
+               {"prompt":[{"type":"text","text":"Show "},{"type":"text","text":"the tests."}]}]),
+    ] {
+        assert!(
+            a.handle(hint_update("saved", suggestions))
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let out = a
+        .handle(reply("prompt", json!({"stopReason":"end_turn"})))
+        .unwrap();
+    assert!(
+        matches!(out.as_slice(), [..,Output::Event(Event::PromptSuggestion{turn,text}),
+        Output::Event(Event::Ended{status:End::Completed,..})] if turn=="prompt" && text=="Show the tests.")
+    );
+}
+
+#[test]
+fn cursor_never_offers_disabled_withdrawn_or_unsuccessful_predictions() {
+    for case in [
+        "disabled",
+        "withdrawn",
+        "cancel",
+        "cancelled",
+        "refusal",
+        "invalid",
+    ] {
+        let mut c = config();
+        c.prompt_suggestions = case != "disabled";
+        let mut a = running(&c);
+        let hint = || {
+            hint_update(
+                "saved",
+                json!([{"prompt":[{"type":"text","text":"Inspect the diff."}]}]),
+            )
+        };
+        assert!(a.handle(hint()).unwrap().is_empty());
+        let mut stop = "end_turn";
+        match case {
+            "withdrawn" => {
+                a.handle(hint_update("saved", json!([]))).unwrap();
+            }
+            "invalid" => {
+                a.handle(hint_update("saved", json!([{"prompt":[{"type":"image"}]}])))
+                    .unwrap();
+            }
+            "cancel" => {
+                a.cancel_prompt_suggestion();
+                a.handle(hint()).unwrap();
+            }
+            "cancelled" | "refusal" => stop = case,
+            _ => {}
+        }
+        let out = a
+            .handle(reply("prompt", json!({"stopReason":stop})))
+            .unwrap();
+        assert!(
+            !out.iter()
+                .any(|o| matches!(o, Output::Event(Event::PromptSuggestion { .. }))),
+            "{case}"
+        );
+    }
+}

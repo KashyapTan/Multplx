@@ -171,6 +171,15 @@ impl Host {
                 config.effort = effort;
                 config.options = agent.model_options(&defaults, assigned);
             }
+            // This short prediction has its own effort. Never change the
+            // conversation's preferences or send an unsupported CLI value.
+            if account
+                .efforts
+                .get(model)
+                .is_some_and(|levels| levels.iter().any(|level| level == "low"))
+            {
+                config.effort = Some("low".into());
+            }
         }
         let Some(profile) = account.cli_profile.as_deref() else {
             return Ok(None);

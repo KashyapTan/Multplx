@@ -121,6 +121,12 @@ impl Adapter {
             && frame.get("error").is_none()
             && params["threadId"] == self.session
             && match frame["method"].as_str() {
+                // The sample RPC shares its transport with MCP startup.
+                // These notifications cannot complete the request or grant
+                // tools after the turn. Keep waiting for its correlated reply.
+                Some("mcpServer/startupStatus/updated") => {
+                    params.get("turnId").is_none_or(|turn| turn == &self.turn)
+                }
                 Some("thread/status/changed") => {
                     params["status"]["type"] == "idle"
                         && (params.get("turnId").is_none() || params["turnId"] == self.turn)

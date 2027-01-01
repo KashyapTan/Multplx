@@ -553,6 +553,29 @@ pub enum Error {
     Uncertain,
 }
 
+fn empty_prediction(text: &str) -> bool {
+    let normalized = text.trim_end_matches(['.', '!', '…']).to_ascii_lowercase();
+    let plain = normalized
+        .strip_prefix("ultrathink:")
+        .unwrap_or(&normalized)
+        .trim_start();
+    if plain.starts_with("[user attached one or more files without additional text") {
+        return true;
+    }
+    // Keep real prompts like "List errors only; no suggestions."
+    matches!(
+        normalized.as_str(),
+        "no suggestion" | "no suggestions" | "nothing to suggest" | "null"
+    ) || (!normalized.contains([':', '"', '“', '‘', '`'])
+        && [
+            ", so no suggestion",
+            ", so no suggestions",
+            "; nothing to suggest",
+        ]
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix)))
+}
+
 /// Treat provider drafts as untrusted display text. Drop unusable drafts in
 /// full instead of truncating them or turning them into commands.
 pub(crate) fn suggestion_text(text: &str) -> Option<&str> {
@@ -566,12 +589,7 @@ pub(crate) fn suggestion_text(text: &str) -> Option<&str> {
         || !text.chars().any(char::is_alphanumeric)
         || text.starts_with("Delegated task")
         || text.starts_with("Update on pull request #")
-        || matches!(
-            text.trim_end_matches(['.', '!', '…'])
-                .to_ascii_lowercase()
-                .as_str(),
-            "no suggestion" | "no suggestions" | "nothing to suggest" | "null"
-        )
+        || empty_prediction(text)
         || text.starts_with(['/', '!'])
         || crate::settings::sensitive(text)
         || crate::library::skills::sensitive(text)
@@ -586,7 +604,7 @@ pub(crate) fn title_text(text: &str) -> Option<&str> {
     (text.chars().count() <= 96 && text.split_whitespace().count() <= 12).then_some(text)
 }
 
-pub(crate) const PREDICT: &str = "Predict the next message the human user would type in their own voice and language. Use the latest completed answer and outstanding decisions. Be specific and concise, at most three sentences on one line. Do not imitate automated updates, restate the answer or invent tasks. Never guess a missing fact, preference or approval. If a decision needs more information, ask a concrete question instead. When no follow-up is clear, return nothing. Output only the message. No tools.";
+pub(crate) const PREDICT: &str = "Predict the next message in the human user’s own words and language. Keep it short, at most three sentences on one line. Never imitate notifications or invent approvals. If no follow-up is clear, return nothing. Output only the message. No tools.";
 
 pub(crate) fn prompt_suggestion(turn: &str, text: &str) -> Option<Output> {
     if turn.is_empty() {

@@ -306,6 +306,18 @@ impl Adapter {
         let update = &params["update"];
         let kind = field(update, "sessionUpdate")?;
         match kind {
+            "prompt_suggestions_update" => {
+                // One prompt per process. Never project a replay, a partial
+                // answer, or a suggestion from a failed or cancelled turn.
+                if self.config.prompt_suggestions
+                    && !self.config.prediction_only
+                    && !self.cancelling
+                    && matches!(self.phase, Phase::Prompt | Phase::Closing(End::Completed))
+                {
+                    self.suggestion = acp_suggestion(update);
+                }
+                return Ok(vec![]);
+            }
             "current_mode_update"
                 if self.agent.is_some() && update["currentModeId"] == self.mode() =>
             {
@@ -407,9 +419,33 @@ impl Adapter {
 
     pub(super) fn ended(&mut self, status: End) -> Outputs {
         self.phase = Phase::Done;
-        Ok(vec![Output::Event(Event::Ended {
-            turn: self.turn.clone().ok_or(Error::Stale)?,
-            status,
-        })])
+        let turn = self.turn.clone().ok_or(Error::Stale)?;
+        let mut out = Vec::new();
+        if status == End::Completed
+            && !self.cancelling
+            && let Some(text) = self.suggestion.take()
+        {
+            out.extend(prompt_suggestion(&turn, &text));
+        }
+        out.push(Output::Event(Event::Ended { turn, status }));
+        Ok(out)
     }
+}
+
+// ACP updates replace the entire list, including empty lists. Like T3's
+// ACP adapter, offer only the first text-only candidate, never a resource.
+fn acp_suggestion(update: &Value) -> Option<String> {
+    let blocks = update["suggestions"].as_array()?.iter().find_map(|entry| {
+        let blocks = entry["prompt"].as_array()?;
+        (!blocks.is_empty() && blocks.iter().all(|b| b["type"] == "text")).then_some(blocks)
+    })?;
+    let mut text = String::new();
+    for block in blocks {
+        let part = block["text"].as_str()?;
+        if text.len() + part.len() > 1024 {
+            return None;
+        }
+        text.push_str(part);
+    }
+    Some(text)
 }
