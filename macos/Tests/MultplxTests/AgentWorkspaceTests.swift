@@ -652,7 +652,7 @@ struct AgentWorkspaceTests {
         #expect(await peer.writes.isEmpty)
     }
 
-    @Test func duplicateIndividualTitlesHaveDistinctAccessibleNamesAndHelpBeforeOpening() async throws {
+    @Test func duplicateThreadTitlesHaveDistinctAccessibleNamesAndOpenTheExactRecipient() async throws {
         let domain = "ThreadLabels.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -660,8 +660,12 @@ struct AgentWorkspaceTests {
         let first = AgentFixture.sidebarThread(712345, title: title)
         let second = AgentFixture.sidebarThread(722345, title: title)
         let unique = AgentFixture.sidebarThread(732345)
+        let firstWorker = NativeAgent(target: AgentFixture.target("chat-52a1"), name: "Beacon", role: "researcher",
+                                      provider: "codex", state: "idle", parentID: "main")
+        let secondWorker = NativeAgent(target: AgentFixture.target("chat-75b2"), name: "Beacon", role: "researcher",
+                                       provider: "codex", state: "idle", parentID: "main")
         var state = AgentFixture.snapshot()
-        state.agents = [state.agents[0], first, second, unique]
+        state.agents = [state.agents[0], first, second, unique, firstWorker, secondWorker]
         state.questions = []
         state.evidence = []
         let fixture = try await AgentWorkspaceFixture(id: "main", state: state, defaults: defaults)
@@ -682,6 +686,17 @@ struct AgentWorkspaceTests {
             let button = try #require(view.widgetElements().first { $0.id == id })
             #expect(!button.isSelected && button.label == label)
             #expect(button.help.hasPrefix(label + " · Individual thread"))
+        }
+        for (worker, label) in [(firstWorker, "Beacon · 52a1"), (secondWorker, "Beacon · 75b2")] {
+            let key = PortfolioTask.key(for: worker.target)
+            let button = try #require(view.widgetElements().first { $0.id == "agent-thread-" + key })
+            #expect(button.label == label)
+            #expect(button.help.hasPrefix(label + " · Researcher"))
+            try button.press()
+            try await view.wait(for: "exact recipient " + label) {
+                workspace.sheet?.agent?.node.hostAgent?.target == worker.target
+                    && view.widgetElements().contains { $0.id == "graph-message-recipient" && $0.value == "To " + label }
+            }
         }
     }
 

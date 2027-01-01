@@ -48,6 +48,7 @@ struct GraphNode: Identifiable {
 
 struct GraphModel {
     static let rootID = "graph:orchestrator"
+    static let rootTitle = "Orchestrator"
 
     private struct TaskAddress: Hashable {
         let home: String
@@ -122,7 +123,7 @@ struct GraphModel {
             else { .waiting }
         } else { verifiedLive ? .active : .unavailable }
         let root = GraphNode(
-            id: Self.rootID, parentID: nil, title: "Orchestrator", subtitle: "Main conversation",
+            id: Self.rootID, parentID: nil, title: Self.rootTitle, subtitle: "Main conversation",
             role: "Orchestrator", symbol: "point.3.connected.trianglepath.dotted", status: rootStatus,
             statusLabel: rootAgent?.portfolioLabel ?? rootLabel, isHistorical: false, primary: primary,
             attention: attention[Self.rootID] ?? []

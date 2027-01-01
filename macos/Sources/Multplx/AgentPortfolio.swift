@@ -100,22 +100,23 @@ extension NativeAgent {
 }
 
 extension PortfolioSnapshot {
-    // Compare the full session before search or status grouping hides a peer.
-    // Only extend a shared suffix. Row order and the current turn are irrelevant.
+    // Resolve names once across the session, before a view hides any siblings.
+    // Task IDs can repeat under different parents. The conversation ID is unique
+    // in this snapshot and survives new turns. Individual threads use it as their task ID.
     private static func distinguishThreads(_ tasks: inout [PortfolioTask]) {
-        let threads = tasks.indices.filter { tasks[$0].nativeAgent?.isIndividual == true }
-        guard threads.count > 1 else { return }
-        let titles = Dictionary(grouping: threads) { tasks[$0].title }
-        for group in titles.values where group.count > 1 {
-            var pending = group
+        let titles = Dictionary(grouping: tasks.indices) { tasks[$0].title }
+        for (title, group) in titles where group.count > 1 || title == GraphModel.rootTitle {
+            var pending = group.compactMap { index in
+                tasks[index].nativeAgent.map { (index: index, id: $0.id) }
+            }
             var width = 4
             while !pending.isEmpty {
-                let suffixes = Dictionary(grouping: pending) { tasks[$0].taskID.suffix(width) }
+                let suffixes = Dictionary(grouping: pending) { $0.id.suffix(width) }
                 pending.removeAll(keepingCapacity: true)
                 for (suffix, matches) in suffixes {
                     if matches.count == 1 {
-                        tasks[matches[0]].threadSuffix = String(suffix)
-                    } else if matches.contains(where: { tasks[$0].taskID.count > width }) {
+                        tasks[matches[0].index].threadSuffix = String(suffix)
+                    } else if matches.contains(where: { $0.id.count > width }) {
                         pending += matches
                     }
                 }
