@@ -386,7 +386,7 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
             draft = MessageDraft()
             observe(draft)
         }
-        draft.text = text
+        draft.insertWidgetDraft(text)
         return true
     }
 

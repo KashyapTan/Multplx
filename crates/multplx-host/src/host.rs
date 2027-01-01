@@ -407,14 +407,15 @@ impl From<String> for Fault {
 }
 
 impl Chat {
-    fn project(&self, state: &State) -> Agent {
+    // Upgrade reviews bind to the work itself. Applying an installation
+    // hold changes the available UI actions, even when no work changed.
+    fn project_work(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.prompt_suggestion = None;
         agent.prompt_reply_at_ms = None;
         agent.work_log.clear();
         agent.has_pending_effects = Some(self.has_pending_effects());
         let live = self.active_guidance_target();
-        self.project_compaction(state, &mut agent);
         agent.can_steer &= live;
         agent.can_interrupt_and_follow_up &= live && agent.provider == "cursor";
         if !agent.target.is_worker_thread() {
@@ -487,6 +488,12 @@ impl Chat {
         } else {
             self.project_account(state, &mut agent);
         }
+        agent
+    }
+
+    fn project(&self, state: &State) -> Agent {
+        let mut agent = self.project_work(state);
+        self.project_compaction(state, &mut agent);
         // This is evidence for the last failed project reservation. A
         // separate owner, usage or installation hold takes precedence.
         if agent.project_profile_overlap.is_some()

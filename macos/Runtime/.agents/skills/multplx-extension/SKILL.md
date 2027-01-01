@@ -71,13 +71,13 @@ Data reads, writes and proposals need live `ready`.
 Declare each required source or action in `permissions`.
 No secrets, remote assets, direct network calls, inline event attributes, files or arbitrary commands.
 
-- Automatic per-widget storage (96 KiB).
+- All views share one document (96 KiB).
   `await multplx.storage.read()` and `await multplx.storage.write(revision,value)` return `{revision,value}`, initially 0 and null.
   Pass the reply's numeric `.revision`. Never pair it with stale data.
   Save promptly, one at a time. Queue the latest valid edit. Skip transient blanks.
-  On `multplx.storage.onChange(revision => …)` reread and apply only while clean.
-  Preserve edits. On `storage_conflict` or timeout reread and reconcile. Never replay writes.
-- Use `await multplx.data.read(name)` or subscribe.
+  In `initialize` register `multplx.storage.onChange(revision => …)` in every live view.
+  Reread on change, conflict or timeout. Ignore stale replies, preserve edits, never replay writes.
+- `await multplx.data.read(name)` is a snapshot. Subscribe for live updates.
   Catch failed reads and handle `{data,asOf,stale,error}`.
   Label cached data and distinguish empty results from missing data.
   For missing data show **No data** and keep the widget usable.
@@ -112,10 +112,9 @@ No secrets, remote assets, direct network calls, inline event attributes, files 
 Avoid polling and idle animation.
 Pause on suspend, resume once, clean up on destroy.
 Virtualize long lists. Update changed elements.
-Keep key actions visible (e.g. Home 288×184, Composer 350×210).
-Reflow by height. Allow scrolling.
-Omit redundant titles, status and debug text.
-Check art and 4.5:1 text contrast in both themes, even on buttons.
+Fit key actions before artwork at Home 288×184 and Composer 350×210. Scroll overflow.
+Omit repeated titles and debug text.
+Use transparent backgrounds and `:root[data-theme=dark]`. Check 4.5:1 text contrast in both themes.
 Use Montserrat, visible focus, keyboard access, reduced motion and clear loading, empty and error states.
 
 ## Verify and report

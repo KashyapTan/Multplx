@@ -53,11 +53,33 @@ import Testing
             Issue.record("The PDF must be rejected before staging the message")
         } catch let failure as ChatFailure {
             #expect(failure.localizedDescription.contains("PDF"))
+            draft.showSendError(failure)
         }
         #expect(draft.text == "Read both")
         #expect(draft.attachments == [notes, document])
         #expect(local.deliveries.isEmpty)
         #expect(await peer.sends.isEmpty)
+        draft.attachments.removeAll { $0.id == notes.id }
+        #expect(draft.error?.contains("PDF") == true)
+        draft.checkAttachmentError(provider: "codex")
+        #expect(draft.error?.contains("PDF") == true)
+        draft.checkAttachmentError(provider: "claude")
+        #expect(draft.error == nil)
+        #expect(draft.attachments == [document])
+        do {
+            _ = try sender.enqueue(draft.text, attachments: draft.attachments, target: agent.target,
+                                   mode: "queue", from: draft)
+            Issue.record("Switching back to Codex must still reject the PDF")
+        } catch {
+            draft.showSendError(error)
+        }
+        #expect(draft.error?.contains("PDF") == true)
+        draft.attachments.removeAll { $0.id == document.id }
+        #expect(draft.error == nil)
+        draft.attachments = [notes]
+        draft.showSendError(ChatFailure.uncertain("Check delivery"))
+        draft.attachments.removeAll()
+        #expect(draft.error == "Check delivery")
     }
 
     @Test func retryFromSecondViewerSupersedesPendingDispatchOnlyAfterInspection() async throws {

@@ -149,11 +149,11 @@ struct ChatAttachmentStore: Sendable {
             let bytes = try Self.readSelectedFile(url)
             if bytes.starts(with: "%PDF-".utf8) {
                 guard provider == "claude" else {
-                    throw ChatFailure.unavailable("Remove the PDF or send it with Claude.")
+                    throw ChatFailure.attachment(file.id, "Remove the PDF or send it with Claude.", supportedBy: "claude")
                 }
             } else if !Self.isSupportedImage(bytes) &&
                       (bytes.contains(0) || String(data: bytes, encoding: .utf8) == nil) {
-                throw ChatFailure.unavailable("Remove the unsupported file. Use plain text, PNG, JPEG, GIF or WebP.")
+                throw ChatFailure.attachment(file.id, "Remove the unsupported file. Use plain text, PNG, JPEG, GIF or WebP.")
             }
         }
     }

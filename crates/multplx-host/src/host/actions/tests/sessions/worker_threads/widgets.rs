@@ -56,7 +56,11 @@ fn guide_example_stages_once_and_exact_edits_are_atomic() {
         fixture_with_message("Build a custom interface I can keep on Home");
     let guide = widget(&mut host, &main, "guide", "widget_guide", json!({})).unwrap();
     let instructions = guide["guide"].as_str().unwrap();
+    // The same document must fit the bounded skill reader too.
+    assert!(instructions.len() <= 8192);
     assert!(instructions.contains("multplx.initialize"));
+    assert!(instructions.contains("multplx.storage.onChange"));
+    assert!(instructions.contains("multplx.data.subscribe"));
     assert!(instructions.contains(r#""permissions":["workspace.summary"]"#));
     assert!(instructions.contains("{agents,active,projects,pending}"));
     assert!(

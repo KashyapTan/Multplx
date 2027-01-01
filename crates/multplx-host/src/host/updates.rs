@@ -43,7 +43,7 @@ impl State {
         self.chats
             .values()
             .map(|chat| {
-                let mut agent = chat.project(self);
+                let mut agent = chat.project_work(self);
                 // Quarantined historical messages remain visible in the app.
                 // Only unresolved current effects participate in this drain.
                 if !chat.has_pending_effects() {
