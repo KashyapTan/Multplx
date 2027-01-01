@@ -1,62 +1,53 @@
 # Multplx vision
 
-Multplx aims to make sustained work with a team of AI agents practical from one responsive native Mac workspace.
-The human directs the work through the orchestrator and can inspect individual assignments when useful.
-A small 3D agent graph, the composer and recent conversation share Home so that the state of the team stays visible while the user works.
+Multplx gives people one place to work with AI agents, from a single conversation to a team working across projects.
+A user should be able to describe an outcome, see what is happening and step in when their judgment is needed.
 
-## Product direction
+## Give agents room to solve problems
 
-Keep common actions close and reveal detail on demand.
-The graph gives a sense of ownership and progress.
-Tasks, agent conversations and Inbox provide the details needed to act.
-Questions should reach the person who can answer them and return to the right assignment.
-Provider tool approvals require their own controls.
-A saved message, a delivered answer and a completed task are different states.
+Give each agent the goal, relevant context, tools and the limits of its authority.
+Let it choose how to investigate, implement and verify the work.
+Avoid turning one successful approach into a required workflow or adding a new role to handle one prompt.
 
-The orchestrator coordinates, delegates, handles ordinary blockers and validates results.
-Scoped sub-orchestrators manage a bounded branch of work.
-Workers choose their methods and describe their findings in their own words.
-Direct conversations help resolve local questions while the shared Inbox keeps decisions and outcomes visible.
-Progress should remain useful through interruptions and resumption.
+For example, two agents changing opposite ends of an API can find each other and agree on the interface.
+Their parent can point out the overlap when delegating.
+The user should never have to draw a link before those agents can talk.
 
-The runtime owns durable task identity, assignment and attempt ownership, dependencies, evidence and recovery.
-Git worktrees isolate project changes from the original checkout.
-Isolation alone does not restrict provider permissions.
-Make model choice, account access and permission scope visible to the user.
-Provider limits and availability can still block a turn.
+Multplx owns reliable communication, permissions, task identity and recovery.
+An agent can choose its methods within that boundary.
+A message saved locally, a reply delivered to a teammate and an assignment reported complete are different outcomes.
+Preserve those distinctions through retries, provider changes and restarts.
 
-Native sessions use the app's private host and do not require a terminal or Herdr.
-Web links from chat open in the default browser.
-The compatibility CLI has separate configuration, state and backend requirements.
-Background continuity depends on the installation and verified host state.
-See [Multplx for Mac](docs/mac-app.md) for current capabilities and limits.
+## Make work easy to follow
 
-## Architecture
+- Start with the orchestrator to coordinate a team, or open an individual thread for independent work.
+  An individual thread can delegate without reporting to the main orchestrator.
+- Keep ownership, activity and requests for input visible in the graph and thread view.
+  Let people inspect a conversation, ask a question in Side Chat or bring another thread into scope by reference.
+- Route questions, answers, approvals and results to the right person or agent.
+  Keep account choice and permission scope clear across Codex, Claude Code and Cursor Agent.
+- Keep everyday controls small and recognizable.
+  Show details on demand and let users extend the workspace with their own widgets.
 
-The Swift app owns the native workspace and presentation.
-The private Rust host exposes typed operations and coordinates runtime state.
-The Cargo workspace contains the `mx` CLI and shared domain behavior in `crates/`.
-Shell scripts under `bin/` provide compatibility and host integration.
-The filesystem state store supports durable coordination and recoverable mutations.
-Keep ownership and permission checks at the runtime boundary and preserve existing task identities across recovery.
-See [Architecture](docs/architecture.md) and [the accepted architecture contract](porting.md) for the CLI and shared runtime design.
+See [Multplx for Mac](docs/mac-app.md) for supported features, setup and limits.
+
+## Put reliability in the runtime
+
+The Swift app presents the workspace and talks to a private Rust host.
+The host owns native MCP tools, provider connections, task routing, persistence and recovery.
+Git worktrees isolate project edits while the host and providers enforce permissions.
+The separate CLI uses its own launcher, operational home and provider hooks.
+See [Architecture](docs/architecture.md) for boundaries and [Configuration](docs/configuration.md) for CLI state.
 
 ## Developing Multplx
 
-Read [Contributing](CONTRIBUTING.md) for build and verification commands.
-The root [operating contract](AGENTS.md) governs the repository's agents.
-The [private runtime contract](macos/Runtime/AGENTS.md) serves the Mac host's role-specific sessions.
-Keep each contract aligned with its own runtime.
+Read [the contributor guide](AGENTS.md) and [build and verification instructions](CONTRIBUTING.md).
+The [Mac instructions](macos/Runtime/AGENTS.md) and [CLI operating contract](cli/Runtime/AGENTS.md) belong to their respective runtimes.
+Opening the repository to work on Multplx assigns no operating role.
 
-This development checkout is not an operational home.
 For development, do not run Multplx session start in this checkout or use private homes as test fixtures.
 Preserve unrelated changes and user data.
 Do not inspect or use the local `firstmate/` directory.
-Use disposable fixtures for tests and keep signing credentials out of pull requests.
-
-For native work, use the focused host and Swift checks and bundle validation in [Native Mac builds](CONTRIBUTING.md#native-mac-builds).
-For shared runtime changes, build the release binary before behavior tests.
-Run `target/release/mx doc-audience-check` for maintained prose.
-Record the checks actually run and distinguish controlled fixtures from live provider, signing and installed-system evidence.
-The protected distribution build requires signing and notarization credentials.
-A successful local build does not establish public distribution readiness.
+Use disposable fixtures and keep signing credentials out of pull requests.
+Record what you actually tested, including where you used simulated providers.
+A local build alone cannot establish signing, notarization or distribution readiness.

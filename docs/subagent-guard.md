@@ -68,7 +68,7 @@ Tracked Claude and Codex hooks route `SubagentStart` to `start` and `SubagentSto
 Claude child start/result observation hooks run asynchronously so observation failure cannot block native delegation.
 Its bounded session-start reconciliation completes before a new child can start.
 
-Operational session start is forbidden in this development checkout by `VISION.md`; the canonical `AGENTS.md` is present.
+Follow [the development restrictions](../VISION.md#developing-multplx) and use a disposable operational fixture with the [CLI contract](../cli/Runtime/AGENTS.md).
 
 Installed runtime and task worktrees resolve the trusted runtime source from `MX_RUST_SOURCE_ROOT` before using the working directory fallback.
 

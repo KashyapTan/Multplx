@@ -274,13 +274,14 @@ fn command_output(program: &str, args: &[&OsStr]) -> Result<String, String> {
 }
 
 fn validate_root(root: &Path) -> Result<(), String> {
-    if !root.join("AGENTS.md").is_file() {
+    let runtime = multplx_core::paths::cli_runtime(root);
+    if !runtime.join("AGENTS.md").is_file() {
         return Err(format!(
             "code root is missing AGENTS.md: {}",
-            root.display()
+            runtime.display()
         ));
     }
-    if !root.join("bin").is_dir() || !root.join(".agents/skills").is_dir() {
+    if !root.join("bin").is_dir() || !runtime.join(".agents/skills").is_dir() {
         return Err(format!(
             "code root is missing Multplx adapters or skills: {}",
             root.display()
@@ -4403,6 +4404,18 @@ pub(crate) fn run_installer(args: &[OsString]) -> i32 {
             approved_users.as_ref(),
         )
         .map_err(|message| (1, message))?;
+        if options.upgrade && verified_package.is_none() {
+            let data = env::var_os("MX_DATA_OVERRIDE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("data"));
+            multplx_domain::lifecycle::home_seed::migrate_source_homes(&root, &home, &data)
+                .map_err(|error| {
+                    (
+                        1,
+                        format!("source upgraded but private links need reconciliation: {error}"),
+                    )
+                })?;
+        }
         if cleanup_consent
             && let Some(plan) = &cleanup_plan
             && plan.actionable()

@@ -15,6 +15,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from native_impact import impact
+from native_report import no_changes, render
 from verification import MAC_LANES, REPO, STAGES, git, receipt, sign, update_body
 
 
@@ -116,7 +117,7 @@ def main():
     if git("status", "--porcelain"):
         parser.error("Commit changes before collecting evidence")
     if not checks:
-        report = f"### Native Mac verification\n\nNo native changes in `{base}` → `{head}`. Linux checks apply."
+        report = no_changes(base, head)
         print(report)
         if args.pr:
             publish(args.pr, head, report, base)
@@ -147,21 +148,8 @@ def main():
     if git("rev-parse", "HEAD") != head or git("status", "--porcelain"):
         parser.error("Source changed while testing")
     elapsed = round(time.monotonic() - started)
-    scope = "full" if args.full else "affected"
-    report = (f"### Native Mac verification\n\nPassed {len(checks)} {scope} stages in {elapsed // 60}m {elapsed % 60}s "
-              f"on macOS {tools['macos']} ({tools['arch']}) with {tools['xcode'].splitlines()[0]}.\n\n"
-              f"Commit `{head}` · tree `{tree}`\n\n"
-              f"Checks: {', '.join(checks)}.")
-    report += "\n\nElapsed by group (overlapping): " + ", ".join(
-        f"{name} {seconds // 60}m {seconds % 60}s" for name, seconds in timings.items())
-    if base:
-        report += f"\n\nBase `{base}`. Focused checks only. Full coverage thresholds were not measured."
-        if methods:
-            report += "\n\nXCTest methods passed\n" + "".join(f"\n- `{m}`" for m in methods)
-    if key:
-        report += "\n\n```text\n" + sign(receipt(tree, head, tools), str(key)) + "\n```"
-    else:
-        report += "\n\nLocal result, unsigned."
+    signed = sign(receipt(tree, head, tools), str(key)) if key else None
+    report = render(head, tree, base, lanes, methods, elapsed, tools, timings, signed)
     print(report)
     if args.pr:
         publish(args.pr, head, report, base)

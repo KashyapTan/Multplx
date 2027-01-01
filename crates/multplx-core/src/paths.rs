@@ -6,6 +6,19 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::{CoreError, Result};
 use crate::identifiers::PathComponent;
 
+/// A checkout keeps provider-discovered CLI assets below the contributor root.
+/// Installed packages, older checkouts and private homes use the flat layout.
+/// Keep the code and state owners unchanged when selecting the launch directory.
+#[must_use]
+pub fn cli_runtime(root: &Path) -> PathBuf {
+    let source = root.join("cli/Runtime");
+    if !root.join(".multplx-release").is_file() && source.is_dir() {
+        source
+    } else {
+        root.to_owned()
+    }
+}
+
 /// A canonical existing directory used as a containment boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExistingRoot(PathBuf);
@@ -95,7 +108,18 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
-    use super::ExistingRoot;
+    use super::{ExistingRoot, cli_runtime};
+
+    #[test]
+    fn cli_assets_use_the_source_directory_only_outside_a_release() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("cli/Runtime");
+        assert_eq!(cli_runtime(root.path()), root.path());
+        fs::create_dir_all(&source).unwrap();
+        assert_eq!(cli_runtime(root.path()), source);
+        fs::write(root.path().join(".multplx-release"), "0.1.0").unwrap();
+        assert_eq!(cli_runtime(root.path()), root.path());
+    }
 
     #[test]
     fn absent_paths_reject_traversal_and_symlink_ancestors() {

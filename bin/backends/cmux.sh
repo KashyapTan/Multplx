@@ -103,7 +103,7 @@
 # MX_HOME fallback: every real caller already sets MX_HOME as a global before
 # sourcing mx-backend.sh (which sources this file); this exists only so this
 # file's own unit tests, which source it directly, resolve sanely.
-MX_BACKEND_CMUX_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+MX_BACKEND_CMUX_ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 MX_ROOT="${MX_ROOT_OVERRIDE:-${MX_ROOT:-$MX_BACKEND_CMUX_ROOT}}"
 MX_HOME="${MX_HOME:-${MX_ROOT_OVERRIDE:-$MX_ROOT}}"
 

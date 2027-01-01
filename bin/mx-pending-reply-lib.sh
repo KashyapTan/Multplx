@@ -1034,7 +1034,7 @@ mx_pending_reply_task_has_open() {  # <state-dir> <task_id>
 # mutation always cross into the single typed Rust implementation.
 _mx_pending_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$_mx_pending_dir/mx-rust-runtime.sh"
-MX_RUST_SOURCE_ROOT="$(cd "$_mx_pending_dir/.." && pwd)"; export MX_RUST_SOURCE_ROOT
+MX_RUST_SOURCE_ROOT="$(cd -P "$_mx_pending_dir/.." && pwd -P)"; export MX_RUST_SOURCE_ROOT
 _MX_PENDING_RUST_BIN=$(mx_rust_runtime_bin) || return $?
 
 mx_pending_reply_extract_corr() {

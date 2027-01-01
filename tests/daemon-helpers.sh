@@ -99,8 +99,7 @@ SH
 
 # Clone the Multplx tree and activate the disposable broker fixture.
 make_activated_broker_clone() {
-  local home=$1 contract="$ROOT/AGENTS_E.md"
-  [ -f "$contract" ] || contract="$ROOT/AGENTS.md"
+  local home=$1 contract="$ROOT/cli/Runtime/AGENTS.md"
   [ -f "$contract" ] || { printf 'error: source contract is missing\n' >&2; return 1; }
   git clone --quiet "$ROOT" "$home"
   # Activation is confined to this disposable fixture; production discovery stays exact.

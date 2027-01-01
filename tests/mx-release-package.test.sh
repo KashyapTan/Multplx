@@ -91,13 +91,22 @@ release_binary=${MX_RUST_BIN:-$ROOT/target/release/mx}
 cmp -s "$package/runtime/AGENTS.md" "$package/runtime/CLAUDE.md" \
   || fail 'Claude and canonical package contracts differ'
 [ ! -e "$package/runtime/AGENTS_E.md" ] || fail 'package exposed the dormant development filename'
-if [ -f "$ROOT/AGENTS.md" ]; then
-  source_contract=$ROOT/AGENTS.md
-else
-  source_contract=$ROOT/AGENTS_E.md
-fi
+source_contract=$ROOT/cli/Runtime/AGENTS.md
+while IFS= read -r -d '' source; do
+  relative=${source#cli/Runtime/}
+  cmp -s "$ROOT/$source" "$package/runtime/$relative" || fail "packaged asset differs: $relative"
+  case "$relative" in
+    .agents/skills/*)
+      cmp -s "$ROOT/$source" "$package/runtime/.claude/skills/${relative#.agents/skills/}" \
+        || fail "Claude skill differs: $relative" ;;
+  esac
+done < <(git -C "$ROOT" ls-files -z -- cli/Runtime/.agents/skills cli/Runtime/.claude/settings.json cli/Runtime/.codex cli/Runtime/.cursor cli/Runtime/.pi)
 cmp -s "$source_contract" "$package/runtime/AGENTS.md" \
   || fail 'package did not publish the source contract as canonical AGENTS.md'
+assert_grep '](../AGENTS.md)' "$package/runtime/docs/configuration.md" 'CLI guide lost the installed operating contract'
+assert_grep '](../.agents/skills/harness-adapters/SKILL.md)' "$package/runtime/docs/configuration.md" 'installed skill link differs'
+assert_grep '](../../AGENTS.md)' "$package/runtime/docs/supervision-protocols/unknown.md" 'fallback supervision points outside the installation'
+assert_grep '/blob/main/AGENTS.md)' "$package/runtime/docs/README.md" 'installed contributor link points at the operating contract'
 assert_no_grep 'porting.md\|CLAUDE.md\|dormant release contract\|do not activate' \
   "$package/runtime/AGENTS.md" \
   'packaged runtime contract contains development-only instructions or links'
@@ -179,16 +188,26 @@ canonical_source="$TMP_ROOT/canonical-source"
 mkdir -p "$canonical_source/bin"
 cp "$ROOT/bin/mx-release-package.sh" "$canonical_source/bin/mx-release-package.sh"
 cp "$ROOT/Cargo.toml" "$canonical_source/Cargo.toml"
-printf '# canonical release contract\n' >"$canonical_source/AGENTS.md"
+printf '# developer guide\n' >"$canonical_source/AGENTS.md"
+mkdir -p "$canonical_source/.codex"
+printf 'developer only\n' >"$canonical_source/.codex/hooks.json"
 git -C "$canonical_source" init -q
-git -C "$canonical_source" add AGENTS.md Cargo.toml bin/mx-release-package.sh
+git -C "$canonical_source" add AGENTS.md .codex Cargo.toml bin/mx-release-package.sh
 canonical_package="$TMP_ROOT/canonical-package"
+if "$canonical_source/bin/mx-release-package.sh" "$canonical_package" "$release_binary" >"$TMP_ROOT/absent.log" 2>&1; then
+  fail 'packaging accepted developer guidance as the CLI contract'
+fi
+assert_grep 'cli/Runtime/AGENTS.md' "$TMP_ROOT/absent.log" 'missing CLI contract was not diagnosed'
+mkdir -p "$canonical_source/cli/Runtime"
+printf '# canonical release contract\n' >"$canonical_source/cli/Runtime/AGENTS.md"
+git -C "$canonical_source" add cli/Runtime/AGENTS.md
 "$canonical_source/bin/mx-release-package.sh" "$canonical_package" "$release_binary" >/dev/null
 assert_grep 'canonical release contract' "$canonical_package/runtime/AGENTS.md" \
   'release package did not accept the canonical cutover filename'
 [ ! -e "$canonical_package/runtime/AGENTS_E.md" ] \
   || fail 'canonical package exposed a dormant development filename'
-pass 'release packaging accepts the canonical post-cutover contract filename'
+assert_absent "$canonical_package/runtime/.codex/hooks.json" 'developer hook leaked into package'
+pass 'packaging requires the CLI contract and excludes contributor guidance and hooks'
 
 tampered="$TMP_ROOT/tampered"
 cp -R "$package" "$tampered"

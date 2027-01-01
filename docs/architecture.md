@@ -1,5 +1,25 @@
 # Architecture
 
+## Instruction ownership
+
+| Entry point | Source | How it is used |
+| --- | --- | --- |
+| Contributing | [Root AGENTS.md](../AGENTS.md) | `CLAUDE.md` points to the same guide. Opening the repo starts no Multplx hooks. |
+| Native Mac | [Private instructions](../macos/Runtime/AGENTS.md) | The [host](../crates/multplx-host/src/tools/scope.rs) combines the shared text with the current assignment and permitted tools. |
+| CLI | [Operating contract](../cli/Runtime/AGENTS.md) | The launcher selects the runtime directory. The [packager](../bin/mx-release-package.sh) puts its contract, internal skills and provider files directly under the installed runtime. |
+
+The host distinguishes the main orchestrator, a scoped coordinator, a delegated worker and a user-created individual thread.
+Only an assigned child has a parent to report to.
+Side Chat uses a separate conversation for clarification.
+The [native MCP schemas](../crates/multplx-host/src/tools/schema.rs) cover delegation, peer communication, questions and completion evidence.
+External MCP server discovery has a separate lifecycle.
+
+For CLI source installations, the provider starts in `cli/Runtime/` and relative links keep scripts and documentation reachable.
+The checkout remains the code owner and `MX_HOME` remains the state owner.
+A package keeps the existing flat provider layout and materializes Claude aliases as files.
+Private homes keep their own state and follow the runtime through managed links.
+Refresh recognizes links to the previous source locations and preserves conflicting local instructions for reconciliation.
+
 ## Native Mac workspace
 
 The [Mac app](mac-app.md) communicates with its private Rust host through a versioned protocol.
@@ -46,7 +66,7 @@ The following script, launcher, session and dashboard sections describe the sepa
 The [README](../README.md) introduces the two entry points.
 The [documentation index](README.md) provides audience-specific reading paths.
 This document expands every part of it.
-The lean operating target is maintained in the [operating contract](../AGENTS.md); this is the human-facing companion.
+The [CLI operating contract](../cli/Runtime/AGENTS.md) defines agent responsibilities in an operational home.
 Lean Phase 02 implements the [shared sub-agent and project records](subagent-model.md); the legacy delivery, backend and release interfaces below remain until their assigned phases replace them.
 
 ## Rust runtime workspace
@@ -251,7 +271,7 @@ Implementation briefs also tell the sub-agent to verify `pwd -P` and `git rev-pa
 
 ## Optional deep-review authority boundary
 
-An explicitly requested deep-review run may execute agents inside a checkout that also contains the system-maintainer identity in root `AGENTS.md`, so its execution needs an authority boundary separate from ordinary sub-agent worktree isolation.
+An explicitly requested deep-review run needs an authority boundary separate from ordinary worktree isolation because a checkout can contain executable review configuration.
 `bin/mx-deep-review.sh` reads code-executing configuration and documentation instructions from the trusted default-branch copy of `.deep-review.yaml`.
 Branch-local commands remain inert unless that trusted copy explicitly sets `allow_repo_commands: true`, and `disable_project_settings: true` launches gate agents without branch-local project identity.
 New runs bind the canonical task attempt, accepted brief, project allocation and exact commit, then record review evidence without creating a publication approval handoff.
@@ -294,7 +314,7 @@ That keeps spawn launch compatible across claude, codex, and pi while preserving
 
 ## Standing sub-agents by default
 
-Dispatch selects standing managed workers and coordinators under the [operating contract](../AGENTS.md#9-persistent-coordinators-and-parent-reporting).
+Dispatch selects standing managed workers and coordinators under the [operating contract](../cli/Runtime/AGENTS.md#9-persistent-coordinators-and-parent-reporting).
 Persistent implementers launch at a separate exact-base project allocation using the [standing worker commands](commands.md#standing-implementation-worker); the home remains available after verified delivery without automatic reuse.
 
 `data/agents.md` records standing agents (existing `data/daemons.md` layouts remain compatible) with natural-language scopes, project references, and home paths.
@@ -355,7 +375,7 @@ Durable project-intrinsic agent knowledge lives in each project's committed `AGE
 Implementation briefs prompt sub-agents to create or update those files through the normal delivery path; `data/projects.md` stays a thin private registry.
 Each project `AGENTS.md` carries a short `## Maintaining this file` self-governance section; `multplx-domain::lifecycle::ensure_agents` owns the canonical wording and injects it idempotently when creating the skeleton, promoting an existing `CLAUDE.md`, or reconciling an existing `AGENTS.md` that still lacks it.
 It refuses a case-variant real memory file such as a lowercase `agents.md`, whose `CLAUDE.md` symlink would carry an uppercase literal target that dangles on a case-sensitive filesystem, and surfaces the mismatch for manual reconciliation.
-[Configuration](configuration.md) owns private storage locations; the optional [stow reference](../.agents/skills/stow/SKILL.md) describes inspect-before-update mechanics.
+[Configuration](configuration.md) owns private storage locations; the optional [stow reference](../cli/Runtime/.agents/skills/stow/SKILL.md) describes inspect-before-update mechanics.
 
 ## Operational memory routing
 
@@ -380,7 +400,7 @@ The refresh also prunes local branches whose remote is gone and that no worktree
 `/updatemultplx` fast-forwards the running Multplx repo and registered persistent-sub-agent homes from `origin`, then re-reads updated instructions and nudges updated persistent sub-agents without touching project clones.
 The update is fast-forward only: dirty, diverged, offline, and off-default targets are reported and left untouched.
 The origin-based updater and the local persistent-sub-agent sync share the same guarded fast-forward helper; only the origin mode fetches.
-The update command owns mechanics; the optional [updatemultplx reference](../.agents/skills/updatemultplx/SKILL.md) provides discovery.
+The update command owns mechanics; the optional [updatemultplx reference](../cli/Runtime/.agents/skills/updatemultplx/SKILL.md) provides discovery.
 
 ## Restart-proof
 

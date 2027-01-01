@@ -28,7 +28,7 @@ def wait_for(message, condition):
 
 def main():
     extension = Path(os.environ.get("MX_MAC_PI_FIXTURE_EXTENSION",
-                                    Path(__file__).resolve().parents[3] / ".pi/extensions/mx-native-chat.ts"))
+                                    Path(__file__).resolve().parents[3] / "cli/Runtime/.pi/extensions/mx-native-chat.ts"))
     legacy = os.environ.get("MX_MAC_PI_LEGACY_FIXTURE") == "1"
     requests = []
     with_mcp = os.environ.get("MX_MAC_PI_MCP_FIXTURE") == "1"

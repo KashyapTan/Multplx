@@ -19,7 +19,7 @@
 
 cd "$ROOT"
 
-SCOPE=(bin tests docs skills .agents .github AGENTS.md README.md CONTRIBUTING.md .gitignore)
+SCOPE=(bin tests docs skills cli/Runtime/.agents cli/Runtime/AGENTS.md .github AGENTS.md README.md CONTRIBUTING.md .gitignore)
 SELF=tests/mx-removed-deps.test.sh
 
 # --- deleted files must stay deleted ----------------------------------------
@@ -29,12 +29,12 @@ test_deleted_files_absent() {
   for path in \
     bin/mx-x-lib.sh bin/mx-x-poll.sh bin/mx-x-reply.sh bin/mx-x-dismiss.sh \
     bin/mx-x-followup.sh bin/mx-x-link.sh \
-    .agents/skills/fmx-respond \
+    cli/Runtime/.agents/skills/fmx-respond \
     bin/mx-lint.sh bin/mx-install-shellcheck.sh \
     docs/gitlab-merge-watch.md docs/wedge-alarm.md \
     bin/backends/zellij.sh bin/backends/orca.sh \
     docs/zellij-backend.md docs/orca-backend.md \
-    .agents/skills/broker-orca \
+    cli/Runtime/.agents/skills/broker-orca \
     bin/mx-turnend-guard-grok.sh .grok .opencode \
     docs/supervision-protocols/grok.md docs/supervision-protocols/opencode.md \
     tests/mx-x-mode.test.sh tests/mx-lint.test.sh \
@@ -174,7 +174,7 @@ test_no_retired_plan13_runtime_paths() {
   local hits
   hits=$(grep -rniE \
     'mx-launcher-lib\.sh|mx-report-mcp\.mjs|mx-viz-server\.mjs|mx-vplan-server\.mjs|herdr-eventwait\.py|herdr-workspace-move\.py' \
-    bin share/shell .github .agents README.md CONTRIBUTING.md CLAUDE.md AGENTS.md 2>/dev/null || true)
+    bin share/shell .github cli/Runtime/.agents cli/Runtime/AGENTS.md README.md CONTRIBUTING.md CLAUDE.md AGENTS.md 2>/dev/null || true)
   assert_no_hits "retired Plan 13 runtime paths" "$hits"
 }
 

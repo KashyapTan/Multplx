@@ -23,6 +23,12 @@ case "$OS" in darwin) OS=macos ;; linux) ;; *) printf 'multplx: unsupported pack
 ARCH=$(uname -m)
 case "$ARCH" in arm64) ARCH=aarch64 ;; x86_64|aarch64) ;; *) printf 'multplx: unsupported package architecture: %s\n' "$ARCH" >&2; exit 2 ;; esac
 
+contract=$ROOT/cli/Runtime/AGENTS.md
+if [ ! -f "$contract" ] || [ -L "$contract" ]; then
+  printf 'multplx: release contract is missing (expected cli/Runtime/AGENTS.md)\n' >&2
+  exit 1
+fi
+
 mkdir -p "$OUTPUT/bin" "$OUTPUT/runtime"
 cp "$BINARY" "$OUTPUT/bin/multplx"
 chmod 755 "$OUTPUT/bin/multplx"
@@ -33,44 +39,46 @@ cp "$BINARY" "$OUTPUT/runtime/target/release/mx"
 chmod 755 "$OUTPUT/runtime/target/release/mx"
 printf '%s\n' "$VERSION" >"$OUTPUT/VERSION"
 printf '%s-%s\n' "$OS" "$ARCH" >"$OUTPUT/PLATFORM"
-if [ -f "$ROOT/AGENTS.md" ]; then
-  contract=$ROOT/AGENTS.md
-elif [ -f "$ROOT/AGENTS_E.md" ]; then
-  # The redesign checkout deliberately keeps the completed release contract
-  # dormant under this filename. Packages always publish its canonical name.
-  contract=$ROOT/AGENTS_E.md
-else
-  printf 'multplx: release contract is missing (expected AGENTS.md or dormant AGENTS_E.md)\n' >&2
-  exit 1
-fi
 cp "$contract" "$OUTPUT/runtime/AGENTS.md"
 cp "$contract" "$OUTPUT/runtime/CLAUDE.md"
+
+# Keep local contract and skill links valid after flattening. Repository-only
+# guidance must never lead a reader to the installed operating contract.
+copy_guide() {
+  sed -E \
+    -e 's@]\((\.\./)*(AGENTS\.md|macos/Runtime/AGENTS\.md)\)@](https://github.com/KashyapTan/Multplx/blob/main/\2)@g' \
+    -e 's@]\(((\.\./)*)cli/Runtime/@](\1@g' "$1" > "$2"
+}
+
 # Contributor context is loaded only when developing Multplx itself.
 for reference in CONTRIBUTING.md VISION.md; do
   if [ -f "$ROOT/$reference" ]; then
-    cp "$ROOT/$reference" "$OUTPUT/runtime/$reference"
+    copy_guide "$ROOT/$reference" "$OUTPUT/runtime/$reference"
   fi
 done
 
-while IFS= read -r -d '' relative; do
+# Strip only the runtime source prefix. Never package contributor settings.
+while IFS= read -r -d '' source; do
+  relative=${source#cli/Runtime/}
   case "$relative" in
     docs/calm-mode-feasibility.md|docs/mx-test-*.json) continue ;;
   esac
   target=$OUTPUT/runtime/$relative
   mkdir -p "$(dirname -- "$target")"
-  cp "$ROOT/$relative" "$target"
+  case "$relative" in
+    docs/*.md) copy_guide "$ROOT/$source" "$target" ;;
+    *) cp "$ROOT/$source" "$target" ;;
+  esac
+  # Materialize the Claude skills alias so every packaged path is verifiable.
+  case "$relative" in
+    .agents/skills/*)
+      alias_path=$OUTPUT/runtime/.claude/skills/${relative#.agents/skills/}
+      mkdir -p "$(dirname -- "$alias_path")"
+      cp "$target" "$alias_path" ;;
+  esac
 done < <(git -C "$ROOT" ls-files -z -- \
-  bin share .agents/skills .claude/settings.json .codex .cursor .pi docs workflows skills)
-
-# Claude normally sees this as a source-tree symlink. Packages avoid symlinks so
-# the installer can validate every byte without path traversal.
-mkdir -p "$OUTPUT/runtime/.claude/skills"
-while IFS= read -r -d '' relative; do
-  suffix=${relative#.agents/skills/}
-  target=$OUTPUT/runtime/.claude/skills/$suffix
-  mkdir -p "$(dirname -- "$target")"
-  cp "$ROOT/$relative" "$target"
-done < <(git -C "$ROOT" ls-files -z -- .agents/skills)
+  bin share docs workflows skills cli/Runtime/.agents/skills cli/Runtime/.claude/settings.json \
+  cli/Runtime/.codex cli/Runtime/.cursor cli/Runtime/.pi)
 
 (
   cd "$OUTPUT"

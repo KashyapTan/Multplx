@@ -8,6 +8,10 @@ This record supports current session-start, turn-end, watcher-continuity, and we
 Operator behavior and active limits remain in the linked current guides.
 Task-specific chronology, temporary paths, run identifiers, and delivery transcripts remain in private reports or PR evidence.
 
+The opt-in Claude, Codex and Pi continuity tests stage the packaged CLI in a disposable project.
+Build it first with `cargo build --release --workspace --locked --bin mx`.
+These live tests use provider credentials and can consume quota. The local preflight leaves them disabled.
+
 ## Rust Portion 08 supervision cutover
 
 The Portion 08 Rust-default verification ran on 2026-08-11 on macOS 26.5.2 arm64 with Rust 1.97.1, Cargo 1.97.1, tmux 3.7b, Herdr 0.7.4, Codex CLI 0.146.1, and Cursor CLI 2026.08.04-aaa8809.
@@ -77,7 +81,7 @@ codex --ask-for-approval never exec --ephemeral \
 ```
 
 The command was intentionally run without `--dangerously-bypass-approvals-and-sandbox`; its shell execution exited 0 and the agent returned `CONFIG_OK`.
-This proves the trusted [project configuration](../../.codex/config.toml) grants the host access required by session locking and capacity checks while leaving approval policy outside the tracked repo.
+This proves the trusted [project configuration](../../cli/Runtime/.codex/config.toml) grants the host access required by session locking and capacity checks while leaving approval policy outside the tracked repo.
 
 Pi command shape:
 

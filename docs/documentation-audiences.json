@@ -120,57 +120,69 @@
       "target": "docs/verification/guards.md"
     },
     {
-      "source": "AGENTS.md",
+      "source": "cli/Runtime/AGENTS.md",
       "target": "docs/workspace-entry.md"
     },
     {
-      "source": "AGENTS.md",
+      "source": "cli/Runtime/AGENTS.md",
       "target": "docs/worktrees.md"
     },
     {
-      "source": "AGENTS.md",
+      "source": "cli/Runtime/AGENTS.md",
       "target": "docs/scoped-coordinators.md"
     },
     {
-      "source": ".agents/skills/persistent-subagents/SKILL.md",
+      "source": "cli/Runtime/.agents/skills/persistent-subagents/SKILL.md",
       "target": "docs/configuration.md"
     }
   ],
   "surfaces": [
     {
-      "path": ".agents/skills/afk/SKILL.md",
+      "path": "cli/Runtime/VISION.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "cli/Runtime/CONTRIBUTING.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "cli/Runtime/porting.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "cli/Runtime/.agents/skills/afk/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/recap/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/recap/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/catchup/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/catchup/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/create-workflow/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/create-workflow/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/multplx-codexapp/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/multplx-codexapp/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/harness-adapters/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/harness-adapters/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/project-management/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/project-management/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/stow/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/stow/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/updatemultplx/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/updatemultplx/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -179,10 +191,18 @@
     },
     {
       "path": "AGENTS.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "cli/Runtime/AGENTS.md",
       "audience": "agent-runtime"
     },
     {
       "path": "CLAUDE.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "cli/Runtime/CLAUDE.md",
       "audience": "agent-runtime"
     },
     {
@@ -510,11 +530,11 @@
       "audience": "maintainer-architecture"
     },
     {
-      "path": ".agents/skills/subagent-recovery/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/subagent-recovery/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/persistent-subagents/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/persistent-subagents/SKILL.md",
       "audience": "agent-runtime"
     },
     {
@@ -598,15 +618,15 @@
       "audience": "maintainer-architecture"
     },
     {
-      "path": ".agents/skills/task-dispatch/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/task-dispatch/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/task-supervision/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/task-supervision/SKILL.md",
       "audience": "agent-runtime"
     },
     {
-      "path": ".agents/skills/task-delivery/SKILL.md",
+      "path": "cli/Runtime/.agents/skills/task-delivery/SKILL.md",
       "audience": "agent-runtime"
     },
     {

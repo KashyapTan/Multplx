@@ -182,8 +182,8 @@ PY
 test_pi_snippet_uses_effective_extension_path() {
   local home out turnend watch
   home="$TMP_ROOT/pi-home"
-  turnend="$ROOT/.pi/extensions/mx-primary-turnend-guard.ts"
-  watch="$ROOT/.pi/extensions/mx-primary-pi-watch.ts"
+  turnend="$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts"
+  watch="$ROOT/cli/Runtime/.pi/extensions/mx-primary-pi-watch.ts"
   mkdir -p "$home/state" "$home/config"
   out=$(MX_HOME="$home" "$RENDER" --harness pi)
   assert_contains "$out" "-e $turnend -e $watch" "pi snippet did not render both effective extension launch paths"

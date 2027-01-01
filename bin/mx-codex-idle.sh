@@ -5,7 +5,7 @@
 # --register captures native SessionStart readiness; --register and --run are internal.
 # Models supervise through emitted protocol, not these internal lifecycle flags.
 set -euo pipefail
-SOURCE_ROOT=${MX_RUST_SOURCE_ROOT:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
+SOURCE_ROOT=${MX_RUST_SOURCE_ROOT:-$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)}
 BINARY=${MX_RUST_BIN:-$SOURCE_ROOT/target/release/mx}
 [ -x "$BINARY" ] || { printf 'mx-codex-idle: Rust release binary unavailable at %s\n' "$BINARY" >&2; exit 1; }
 export MX_RUST_SOURCE_ROOT="$SOURCE_ROOT"

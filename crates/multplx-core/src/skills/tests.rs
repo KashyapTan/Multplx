@@ -396,6 +396,45 @@ fn empty_and_oversized_projections_do_not_supply_partial_launch_arguments() {
 }
 
 #[test]
+fn old_builtin_disable_paths_are_match_only_and_project_the_current_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let runtime = root.join("cli/Runtime");
+    let current = write(
+        &runtime.join(".agents/skills"),
+        "disabled",
+        "Not for the provider",
+    );
+    fs::create_dir_all(runtime.join(".claude")).unwrap();
+    symlink("../.agents/skills", runtime.join(".claude/skills")).unwrap();
+    let config = root.join("profile");
+    fs::create_dir(&config).unwrap();
+    for previous in [
+        ".agents/skills/disabled",
+        ".claude/skills/disabled/SKILL.md",
+    ] {
+        let old = root.join(previous);
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "[[skills.config]]\npath='{}'\nenabled=false\n",
+                old.display()
+            ),
+        )
+        .unwrap();
+        let mut catalog = Catalog::scan(&root, &root, &[], vec![], None).unwrap();
+        catalog.apply_native("Codex", &config, RuleScope::Universal, None);
+        let projection = catalog.project("codex", &runtime, None).unwrap();
+        let arguments = projection.arguments.join(" ");
+        assert!(arguments.contains(current.join("SKILL.md").to_str().unwrap()));
+        assert!(!arguments.contains(old.to_str().unwrap()));
+        assert!(!projection.context.contains("Not for the provider"));
+        let claude = catalog.project("claude", &runtime, None).unwrap();
+        assert_eq!(claude.claude_overrides["disabled"], "off");
+    }
+}
+
+#[test]
 fn linked_native_restrictions_apply_without_mutating_their_source() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();

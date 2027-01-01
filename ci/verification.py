@@ -9,6 +9,7 @@ import tempfile
 import time
 
 REPO = "KashyapTan/Multplx"
+MAC_BEGIN, MAC_END = "<!-- multplx-native:start -->", "<!-- multplx-native:end -->"
 NAMESPACE = "multplx-mac-v1"
 STAGES = ("format", "clippy", "rust-tests", "platform-package", "contracts", "mac-relink",
           "swift-lint", "ui-guards", "coverage-guards", "mac-distribution", "host-e2e",
@@ -46,7 +47,7 @@ def sign(data, key):
 
 
 def update_body(body, report):
-    begin, end = "<!-- multplx-native:start -->", "<!-- multplx-native:end -->"
+    begin, end = MAC_BEGIN, MAC_END
     block = f"{begin}\n{report}\n{end}"
     if begin not in body and end not in body:
         return body.rstrip() + "\n\n" + block
@@ -151,7 +152,7 @@ def plan():
         attested = (canonical and pr["head"]["repo"]["full_name"] == REPO and pr["base"]["ref"] == "main"
                     and valid_mac(pr.get("body") or "", keys, tree, head))
         summary.append("Verified signed native test result." if attested else
-                       "Native Mac tests unverified. Use local preflight or manually run CI for the full Mac suite.")
+                       "No signed full-suite receipt. The Native Mac verification check tracks the local report separately.")
         out["label"] = ("Verified PR " + proof(event["number"], tree, base, head, keys)
                         if parents[0] == base else "PR checks on changed base")
     elif event_name == "push" and canonical:

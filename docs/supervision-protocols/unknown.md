@@ -3,7 +3,7 @@ The named `bin/` commands below select the Rust supervision runtime by default.
 
 This primary harness does not have a verified watcher wake adapter.
 Follow the released operating contract and the emitted home-scoped protocol.
-During development, [VISION.md](../../VISION.md) prohibits operational startup; the [operating contract](../../AGENTS.md) is packaged for installed homes.
+During development, [VISION.md](../../VISION.md) prohibits operational startup; the [operating contract](../../cli/Runtime/AGENTS.md) is packaged for installed homes.
 Claim queued wakes, reconcile current state, record durable disposition and acknowledge only after handling.
 Treat unverified native delivery as degraded supervision with a concrete blocker.
 Use one bounded foreground wait only for explicit recovery; do not repeat quiet model-authored waits or re-arm commands.

@@ -221,6 +221,7 @@ impl<'a> Launch<'a> {
 
     pub(crate) fn boot(
         &self,
+        root: &Path,
         home: &Path,
         executable: &Path,
         child: &mut Child,
@@ -282,10 +283,9 @@ impl<'a> Launch<'a> {
                 "thread/read",
                 json!({"threadId": thread, "includeTurns": false}),
             )?;
-            verify_thread(&saved, Some(thread), self.cwd)?;
             (
                 "thread/resume",
-                json!({"threadId": thread, "excludeTurns": true}),
+                resume_parameters(&saved, thread, root, self.cwd)?,
             )
         } else {
             ("thread/start", json!({"cwd": self.cwd}))
@@ -465,6 +465,27 @@ fn verify_hooks(result: &Value, cwd: &Path) -> Result<(), String> {
     } else {
         Err("the Multplx SessionStart and Stop hooks need native review in the foreground Codex CLI for this workspace and CODEX_HOME. Approve the owned hooks there, exit Codex, then retry.".into())
     }
+}
+
+fn resume_parameters(
+    saved: &Value,
+    thread: &str,
+    root: &Path,
+    cwd: &Path,
+) -> Result<Value, String> {
+    let mut params = json!({"threadId": thread, "excludeTurns": true});
+    // An existing source installation used the checkout root before the
+    // split. Only the initial lookup can use that exact previous workspace.
+    // The resume reply and every subsequent route must match the new cwd.
+    if cwd != root
+        && multplx_core::paths::cli_runtime(root) == cwd
+        && verify_thread(saved, Some(thread), root).is_ok()
+    {
+        params["cwd"] = json!(cwd);
+    } else {
+        verify_thread(saved, Some(thread), cwd)?;
+    }
+    Ok(params)
 }
 
 fn verify_thread<'a>(
@@ -852,6 +873,35 @@ mod tests {
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn resume_rebinds_only_the_same_source_checkout_and_exact_thread() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        let previous = json!({"thread":{"id": THREAD, "cwd": root}});
+        let current = json!({"thread":{"id": THREAD, "cwd": runtime}});
+        let unchanged = json!({"threadId": THREAD, "excludeTurns": true});
+        assert_eq!(
+            resume_parameters(&previous, THREAD, &root, &runtime).unwrap(),
+            json!({"threadId": THREAD, "excludeTurns": true, "cwd":runtime})
+        );
+        assert_eq!(
+            resume_parameters(&current, THREAD, &root, &runtime).unwrap(),
+            unchanged
+        );
+        assert_eq!(
+            resume_parameters(&previous, THREAD, &root, &root).unwrap(),
+            unchanged
+        );
+        assert!(verify_thread(&previous, Some(THREAD), &runtime).is_err());
+        assert!(resume_parameters(&previous, "other", &root, &runtime).is_err());
+        let other = json!({"thread":{"id": THREAD, "cwd": root.join("cli")}});
+        assert!(resume_parameters(&other, THREAD, &root, &runtime).is_err());
+        fs::write(root.join(".multplx-release"), "1").unwrap();
+        assert!(resume_parameters(&previous, THREAD, &root, &runtime).is_err());
     }
 
     #[test]

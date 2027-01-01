@@ -58,13 +58,13 @@ MX_SUPERVISION_ADAPTER_DIR="$(CDPATH='' cd -- "$MX_SUPERVISION_ADAPTER_DIR" 2>/d
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   # shellcheck source=bin/mx-rust-runtime.sh
   . "$MX_SUPERVISION_ADAPTER_DIR/mx-rust-runtime.sh"
-  MX_RUST_SOURCE_ROOT="$(cd "$MX_SUPERVISION_ADAPTER_DIR/.." && pwd)"; export MX_RUST_SOURCE_ROOT
+  MX_RUST_SOURCE_ROOT="$(cd -P "$MX_SUPERVISION_ADAPTER_DIR/.." && pwd -P)"; export MX_RUST_SOURCE_ROOT
   mx_supervision_adapter_bin=$(mx_rust_runtime_bin) || exit $?
   exec "$mx_supervision_adapter_bin" supervision mx-watch.sh "$@"
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MX_ROOT="${MX_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+MX_ROOT="${MX_ROOT_OVERRIDE:-$(cd -P "$SCRIPT_DIR/.." && pwd -P)}"
 MX_HOME="${MX_HOME:-${MX_ROOT_OVERRIDE:-$MX_ROOT}}"
 STATE="${MX_STATE_OVERRIDE:-$MX_HOME/state}"
 mkdir -p "$STATE"

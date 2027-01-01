@@ -122,7 +122,7 @@ test_cursor_hook_translation_and_bounds() {
     (.hooks.subagentStart[0].failClosed == false) and
     (.hooks.stop[0].loop_limit == 200) and
     (.hooks.stop[0].timeout == 28800)
-  ' "$ROOT/.cursor/hooks.json" >/dev/null || fail "tracked Cursor hook contract is incomplete"
+  ' "$ROOT/cli/Runtime/.cursor/hooks.json" >/dev/null || fail "tracked Cursor hook contract is incomplete"
   pass "Cursor hooks preserve supervision, allow native delegation, and bound stop continuation"
 }
 

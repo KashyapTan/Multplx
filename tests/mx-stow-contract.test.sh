@@ -2,7 +2,7 @@
 # Optional memory persistence keeps inspect-before-update and archive mechanics.
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-STOW="$ROOT/.agents/skills/stow/SKILL.md"
+STOW="$ROOT/cli/Runtime/.agents/skills/stow/SKILL.md"
 assert_grep 'Inspect the destination before updating' "$STOW" 'memory overwrite lacks inspection'
 assert_grep 'bin/mx-backlog.sh show <id>' "$STOW" 'task-note inspection missing'
 assert_grep 'bin/mx-backlog.sh update <id> --body-file <path>' "$STOW" 'owned task-note mutation missing'

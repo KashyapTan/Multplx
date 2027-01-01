@@ -286,6 +286,23 @@ test_sweep_nudge_requires_instruction_change() {
   pass "T7 sweep nudges on a real instruction change only, but still fast-forwards"
 }
 
+test_source_instruction_changes() {
+  local w repo
+  w=$(new_world source-instructions)
+  repo=$w/main
+  mkdir -p "$repo/cli/Runtime"
+  git -C "$repo" mv AGENTS.md cli/Runtime/AGENTS.md
+  git -C "$repo" commit -qm 'separate runtime'
+  printf 'developer guidance\n' > "$repo/AGENTS.md"
+  git -C "$repo" add AGENTS.md
+  git -C "$repo" commit -qm 'change guide'
+  [ -z "$(changed_instr "$repo" HEAD^)" ] || fail 'developer guidance nudged a running agent'
+  printf 'runtime update\n' >> "$repo/cli/Runtime/AGENTS.md"
+  git -C "$repo" commit -qam 'change contract'
+  [ "$(changed_instr "$repo" HEAD^)" = cli/Runtime ] || fail 'runtime update missed'
+  pass "source updates watch runtime instructions independently of the developer guide"
+}
+
 # --- T8: bootstrap sweeps live homes, nudges only the real instruction change -
 make_fake_toolchain() {
   local dir=$1 fakebin
@@ -763,6 +780,7 @@ test_ff_diverged
 test_ff_inflight_feature_branch
 test_no_fetch_in_local_path
 test_sweep_nudge_requires_instruction_change
+test_source_instruction_changes
 test_bootstrap_sweep_nudges_only_instruction_change
 test_bootstrap_nudge_send_uses_state_override
 test_bootstrap_nudge_retry_rejects_malformed_marker_id

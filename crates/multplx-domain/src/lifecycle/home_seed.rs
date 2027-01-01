@@ -38,7 +38,7 @@ pub struct HomeBinding {
     pub generation: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAllocation {
     pub version: u32,
@@ -84,18 +84,109 @@ pub fn read_home_allocation(data: &Path, id: &str) -> Result<Option<HomeAllocati
     Ok(Some(allocation))
 }
 
+// The previous updater refreshes links *before* it installs the new executable.
+// Run this in the new installer as well, without a second checkout update. Only
+// old, exact links are eligible, including a now-dangling .agents symlink.
+fn relocate_instruction_links(home: &Path, root: &Path, runtime: &Path) -> Result<bool, String> {
+    if root == runtime {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for name in ["AGENTS.md", ".agents"] {
+        let link = home.join(name);
+        if fs::read_link(&link).is_ok_and(|target| target == root.join(name)) {
+            let destination = runtime.join(name);
+            if !(runtime.join("AGENTS.md").is_file() && runtime.join(".agents/skills").is_dir()) {
+                return Err("runtime instructions or skills unavailable".into());
+            }
+            replace_instruction_alias(&link, &resolved(&destination))?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Migrate exact managed links in active private and Git-backed homes.
+/// A data override belongs to the caller, never to a nested agent.
+pub fn migrate_source_homes(
+    root: &Path,
+    owner: &Path,
+    data: &Path,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let mut moved = BTreeSet::new();
+    let runtime = multplx_core::paths::cli_runtime(root);
+    if runtime == root {
+        return Ok(moved);
+    }
+    let mut pending = vec![(resolved(owner), resolved(data))];
+    let mut seen = BTreeSet::new();
+    while let Some((home, data)) = pending.pop() {
+        if !seen.insert(home.clone()) || !data.is_dir() || resolved(&data) != data {
+            continue;
+        }
+        let context = super::fast_forward::Context {
+            root: root.to_owned(),
+            home,
+            marker: MARKER.to_owned(),
+        };
+        for entry in fs::read_dir(&data).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(".home-allocation-"))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let Ok(Some(allocation)) = read_home_allocation(&data, id) else {
+                continue;
+            };
+            let child = &allocation.binding.path;
+            if allocation.runtime_root != root
+                || allocation.binding.owner_home != context.home
+                || super::fast_forward::validate_daemon_home(&context, id, child).is_err()
+            {
+                continue;
+            }
+            let Ok(lease) = verified_home_lease(&allocation) else {
+                continue;
+            };
+            // Run Git probes outside the publication lock, then check both
+            // receipts again under it before changing a link.
+            let _lock = home_publication_lock(&data, &allocation.binding)?;
+            if read_home_allocation(&data, id)?.as_ref() != Some(&allocation) {
+                return Err("home allocation changed during upgrade".into());
+            }
+            if let Some((store, observed)) = lease
+                && store.inspect(&observed.binding.allocation_id)? != observed
+            {
+                return Err("Git home lease changed during upgrade".into());
+            }
+            verify_home_directory(&allocation, child)?;
+            if relocate_instruction_links(child, root, &runtime)? {
+                moved.insert(child.clone());
+            }
+            pending.push((child.clone(), child.join("data")));
+        }
+    }
+    Ok(moved)
+}
+
 /// Keep private homes attached to the installed contract and harness skill paths.
 /// Only replace a legacy copy when its bytes match the current runtime; retain
 /// unknown local instructions rather than overwriting user-owned material.
-pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), String> {
-    let contract = resolved(&root.join("AGENTS.md"));
+pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<bool, String> {
+    let runtime = multplx_core::paths::cli_runtime(root);
+    let contract = resolved(&runtime.join("AGENTS.md"));
     if !contract.is_file() {
         return Err("runtime contract unavailable".into());
     }
+    let moved = relocate_instruction_links(home, &resolved(root), &resolved(&runtime))?;
     let agents = home.join("AGENTS.md");
     match fs::symlink_metadata(&agents) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            if fs::read_link(&agents).map_err(|e| e.to_string())? != contract {
+            let target = fs::read_link(&agents).map_err(|e| e.to_string())?;
+            if target != contract {
                 return Err(
                     "AGENTS.md points outside the installed contract; retained for reconciliation"
                         .into(),
@@ -126,9 +217,10 @@ pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), Stri
         }
         _ => return Err("unsafe .claude directory; retained for reconciliation".into()),
     }
+    let skill_root = runtime.join(".agents");
     let skills = home.join(".agents/skills");
     if skills.is_dir() {
-        if resolved(&skills) != resolved(&root.join(".agents/skills")) {
+        if resolved(&skills) != resolved(&skill_root.join("skills")) {
             return Err("private skills differ from runtime; retained for reconciliation".into());
         }
         instruction_alias(
@@ -137,7 +229,7 @@ pub fn refresh_runtime_instructions(home: &Path, root: &Path) -> Result<(), Stri
             &skills,
         )?;
     }
-    Ok(())
+    Ok(moved)
 }
 
 fn replace_instruction_alias(path: &Path, target: &Path) -> Result<(), String> {
@@ -361,6 +453,12 @@ pub fn verify_retired_home(allocation: &HomeAllocation) -> Result<(), String> {
 
 /// Verify the leased directory before starting a new persistent process.
 pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
+    verified_home_lease(allocation).map(drop)
+}
+
+fn verified_home_lease(
+    allocation: &HomeAllocation,
+) -> Result<Option<(super::worktree::Store, super::worktree::Allocation)>, String> {
     if allocation.state != "active" {
         return Err("persistent home is not active".into());
     }
@@ -370,6 +468,7 @@ pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
         let current = store.inspect(&git.binding.allocation_id)?;
         if current.binding != git.binding
             || current.state != super::worktree::State::Active
+            || current.binding.task_id != allocation.binding.id
             || current.owner_home != allocation.binding.owner_home
             || !current.binding.persistent
             || Path::new(&current.binding.path) != allocation.binding.path
@@ -383,8 +482,9 @@ pub fn verify_active_home(allocation: &HomeAllocation) -> Result<(), String> {
         {
             return Err("persistent Git home identity cannot be verified".into());
         }
+        return Ok(Some((store, current)));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Clone, Debug)]
@@ -1575,8 +1675,13 @@ fn seed(args: &[OsString], context: &Context) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
             // Runtime assets remain at their installation owner; homes contain
             // private coordination/configuration state, never a runtime clone.
-            for name in ["bin", "share", ".agents"] {
-                let source = context.root.join(name);
+            let runtime = multplx_core::paths::cli_runtime(&context.root);
+            for source in [
+                context.root.join("bin"),
+                context.root.join("share"),
+                runtime.join(".agents"),
+            ] {
+                let name = source.file_name().expect("runtime asset name");
                 if source.exists() && fs::symlink_metadata(home.join(name)).is_err() {
                     std::os::unix::fs::symlink(resolved(&source), home.join(name))
                         .map_err(|e| e.to_string())?;
@@ -1863,6 +1968,43 @@ mod tests {
         fs::create_dir_all(context.data.join("durable")).unwrap();
         fs::write(context.root.join("AGENTS.md"), "fixture runtime").unwrap();
         fs::write(context.data.join("durable/brief.md"), "# Charter\nNone. This is a project-less domain\n# Project references\nNone. This is a project-less domain\n# Routing scope\nMeasurement domain\n").unwrap();
+    }
+
+    #[test]
+    fn source_upgrade_redirects_only_owned_instruction_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = resolved(tmp.path());
+        let home = root.join("home");
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(runtime.join(".agents/skills")).unwrap();
+        fs::write(root.join("AGENTS.md"), "developer").unwrap();
+        fs::write(runtime.join("AGENTS.md"), "operating").unwrap();
+        for name in ["AGENTS.md", ".agents"] {
+            std::os::unix::fs::symlink(root.join(name), home.join(name)).unwrap();
+        }
+        for _ in 0..2 {
+            refresh_runtime_instructions(&home, &root).unwrap();
+            assert_eq!(
+                fs::read_to_string(home.join("CLAUDE.md")).unwrap(),
+                "operating"
+            );
+            assert_eq!(
+                resolved(&home.join(".claude/skills")),
+                runtime.join(".agents/skills")
+            );
+        }
+        fs::remove_file(home.join("AGENTS.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("custom.md"), home.join("AGENTS.md")).unwrap();
+        assert!(refresh_runtime_instructions(&home, &root).is_err());
+        assert_eq!(
+            fs::read_link(home.join("AGENTS.md")).unwrap(),
+            root.join("custom.md")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "developer"
+        );
     }
 
     #[test]

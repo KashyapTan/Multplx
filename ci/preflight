@@ -98,7 +98,9 @@ def stages(args, names, system, jobs):
         return names is None or any(path.startswith(prefixes) for path in names)
 
     add("invariants", """ruby packaging/homebrew/test-gate.rb
-test "$(readlink .claude/skills)" = ../.agents/skills
+test "$(readlink CLAUDE.md)" = AGENTS.md
+test "$(readlink cli/Runtime/CLAUDE.md)" = AGENTS.md
+test "$(readlink cli/Runtime/.claude/skills)" = ../.agents/skills
 tracked=$(git ls-files -- data state config projects)
 test -z "$tracked" """.strip())
     add("syntax", """for file in ci/rust-coverage ci/ubuntu-tools ci/test-mac-build bin/*.sh bin/backends/*.sh macos/*.sh packaging/*.sh packaging/homebrew/*.sh tests/*.sh; do
@@ -187,7 +189,7 @@ grep -Fx 'MX_HOST_E2E ok' "$RUNNER_TEMP/host-e2e.stdout" >/dev/null""", ("tools"
         CARGO_TARGET_DIR=str(ROOT / "target/preflight-host"))
     add("platform-package", """packaging/verify-platform.sh
 name="multplx-${RUNNER_OS}-${RUNNER_ARCH}"
-tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-chat.ts" | cmp .pi/extensions/mx-native-chat.ts -""",
+tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-chat.ts" | cmp cli/Runtime/.pi/extensions/mx-native-chat.ts -""",
         ("release",), "" if args.scratch_install else "--scratch-install enables the temporary CLI install and uninstall")
     add("contracts", f"{MX} --family pure-contract-unit --jobs {count}", ("release",))
     smoke = [line.strip() for step in jobs["tests-portable-serial"]["steps"]

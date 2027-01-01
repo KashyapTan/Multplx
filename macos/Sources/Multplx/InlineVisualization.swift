@@ -214,7 +214,7 @@ private struct VisualizationCard: View {
         }
         .foregroundStyle(palette?.text.color ?? AstraStyle.text)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .astraPointerHover($hovering)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("inline-visualization")
         .onGeometryChange(for: CGSize.self) { proxy in

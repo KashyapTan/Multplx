@@ -24,7 +24,7 @@ TMUX=$(command -v tmux)
 SOCKET="mx-pi-live-e2e-$$"
 SESSION=pi-live-e2e
 LAB="$ROOT/.pi-live-e2e.$$"
-PROJECT="$LAB/project"
+PROJECT="$LAB/package/runtime"
 RECAP_PROJECT="$LAB/recap-project"
 HOME_DIR="$LAB/fmhome"
 PI_VERSION=$(pi --version)
@@ -141,7 +141,6 @@ run_recap_case() {
 
 run_recap_transcript_regressions() {
   mkdir -p "$PROJECT/.agents/skills/recap" "$PROJECT/.agents/skills/catchup"
-  cp "$ROOT/.agents/skills/recap/SKILL.md" "$PROJECT/.agents/skills/recap/SKILL.md"
   # shellcheck disable=SC2016 # Backticks are literal prompt markup.
   printf '%s\n' \
     '---' \
@@ -175,15 +174,15 @@ run_native_recap_regressions() {
     "$first_home/state" "$first_home/config" \
     "$later_home/state" "$later_home/config"
   git init -q "$RECAP_PROJECT"
-  cp "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts" "$RECAP_PROJECT/.pi/extensions/"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$RECAP_PROJECT/.pi/extensions/lib/"
+  cp "$PROJECT/.pi/extensions/mx-primary-turnend-guard.ts" "$RECAP_PROJECT/.pi/extensions/"
+  cp "$PROJECT/.pi/extensions/lib/mx-operational-input.ts" "$RECAP_PROJECT/.pi/extensions/lib/"
   cp \
     "$ROOT/bin/mx-sessionstart-nudge.sh" \
     "$ROOT/bin/mx-primary-scope-lib.sh" \
     "$ROOT/bin/mx-gate-refuse-lib.sh" \
     "$ROOT/bin/mx-operational-input.sh" \
     "$RECAP_PROJECT/bin/"
-  cp "$ROOT/.agents/skills/recap/SKILL.md" "$RECAP_PROJECT/.agents/skills/recap/SKILL.md"
+  cp "$PROJECT/.agents/skills/recap/SKILL.md" "$RECAP_PROJECT/.agents/skills/recap/SKILL.md"
   chmod +x "$RECAP_PROJECT/bin/mx-sessionstart-nudge.sh"
   # shellcheck disable=SC2016 # Variables expand in the generated script, not this test shell.
   printf '%s\n' \
@@ -245,23 +244,12 @@ run_native_recap_regressions() {
 }
 
 mkdir -p "$LAB"
-git clone -q "$ROOT" "$PROJECT"
+# Exercise the installed instructions and provider hooks in a disposable project.
+"$ROOT/bin/mx-release-package.sh" "$LAB/package" "${MX_RUST_BIN:-$ROOT/target/release/mx}" >/dev/null \
+  || fail "could not stage the CLI runtime"
+git init -q "$PROJECT" || fail "could not initialize the runtime fixture"
 run_recap_transcript_regressions
 run_native_recap_regressions
-mkdir -p "$PROJECT/.pi/extensions/lib"
-cp "$ROOT/.pi/extensions/mx-calm.ts" "$PROJECT/.pi/extensions/mx-calm.ts"
-cp "$ROOT/.pi/extensions/mx-primary-pi-watch.ts" "$PROJECT/.pi/extensions/mx-primary-pi-watch.ts"
-cp "$ROOT/.pi/extensions/lib/mx-calm-assistant-layout.ts" "$PROJECT/.pi/extensions/lib/mx-calm-assistant-layout.ts"
-cp "$ROOT/.pi/extensions/lib/mx-calm-operational-user-layout.ts" "$PROJECT/.pi/extensions/lib/mx-calm-operational-user-layout.ts"
-cp "$ROOT/.pi/extensions/lib/mx-calm-visibility.ts" "$PROJECT/.pi/extensions/lib/mx-calm-visibility.ts"
-cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$PROJECT/.pi/extensions/lib/mx-operational-input.ts"
-cp "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts" "$PROJECT/.pi/extensions/mx-primary-turnend-guard.ts"
-cp "$ROOT/bin/mx-watch-arm.sh" "$PROJECT/bin/mx-watch-arm.sh"
-cp "$ROOT/bin/mx-rust-runtime.sh" "$PROJECT/bin/mx-rust-runtime.sh"
-cp "$ROOT/bin/mx-operational-input.sh" "$PROJECT/bin/mx-operational-input.sh"
-cp "$ROOT/bin/mx-rust-runtime.sh" "$PROJECT/bin/mx-rust-runtime.sh"
-cp "$ROOT/bin/mx-supervision-instructions.sh" "$PROJECT/bin/mx-supervision-instructions.sh"
-chmod +x "$PROJECT/bin/mx-operational-input.sh"
 mkdir -p "$HOME_DIR/state" "$HOME_DIR/config"
 
 "$TMUX" -L "$SOCKET" new-session -d -s "$SESSION" -c "$PROJECT" \

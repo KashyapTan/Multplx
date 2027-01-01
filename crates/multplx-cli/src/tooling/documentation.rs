@@ -150,6 +150,18 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 fn local_links(root: &Path, source: &Path) -> Result<Vec<(String, PathBuf, String)>, String> {
+    // A runtime alias may live two levels below its contributor document.
+    // Resolve links from the document's owner, and never read outside the repo.
+    let owner = source
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", source.display()))?;
+    if !owner.starts_with(root) || owner.starts_with(root.join("firstmate/")) {
+        return Err(format!(
+            "prose source escapes maintained repository: {}",
+            source.display()
+        ));
+    }
+    let source = owner.as_path();
     let text = fs::read_to_string(source).map_err(|error| {
         format!(
             "cannot read prose surface {}: {error}",
@@ -487,6 +499,29 @@ pub(super) fn run(args: &[OsString]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_aliases_resolve_links_from_their_owner_within_the_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("checkout");
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(root.join("guide.md"), "[Build](build.md)").unwrap();
+        let alias = runtime.join("guide.md");
+        std::os::unix::fs::symlink("../../guide.md", &alias).unwrap();
+        assert_eq!(
+            local_links(&root, &alias).unwrap()[0].1,
+            root.join("build.md")
+        );
+        fs::write(tmp.path().join("outside.md"), "outside").unwrap();
+        let external = runtime.join("outside.md");
+        std::os::unix::fs::symlink("../../../outside.md", &external).unwrap();
+        assert!(
+            local_links(&root, &external)
+                .unwrap_err()
+                .contains("escapes")
+        );
+    }
 
     #[test]
     fn percent_and_heading_helpers_match_contract() {

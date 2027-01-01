@@ -529,7 +529,8 @@ final class ChatUITests: WorkspaceUITestCase {
                 let point = CGPoint(x: (x - bounds.minX) * scale, y: (y - bounds.minY) * scale)
                 return try XCTUnwrap((image ?? bitmap).colorAt(x: Int(point.x), y: Int(point.y))?.usingColorSpace(.sRGB)).redComponent
             }
-            let midY = finder.frame.midY
+            let finderFrame = finder.frame
+            let midY = finderFrame.midY
             // Compare the same glyph at rest and under the pointer. A fitted
             // keyboard cue is verified separately by the hosted focus tests.
             func contrastChange(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
@@ -537,11 +538,11 @@ final class ChatUITests: WorkspaceUITestCase {
                 return dark ? delta : -delta
             }
             let changes = try (-8...8).flatMap { x in
-                try (-8...8).map { y in try contrastChange(finder.frame.midX + CGFloat(x), midY + CGFloat(y)) }
+                try (-8...8).map { y in try contrastChange(finderFrame.midX + CGFloat(x), midY + CGFloat(y)) }
             }.sorted()
             XCTAssertGreaterThan(changes[changes.count - 12], 0.018)
             let gutter = try (-6...6).map { y in
-                abs(try contrastChange(finder.frame.minX + 5, midY + CGFloat(y)))
+                abs(try contrastChange(finderFrame.minX + 5, midY + CGFloat(y)))
             }.sorted()
             XCTAssertLessThan(gutter[gutter.count / 2], 0.025)
             let emptyX = (inbox.frame.maxX + newSession.frame.minX) / 2
@@ -1045,7 +1046,7 @@ extension ChatUITests {
         button("models-save", app).click()
         expect(model, NSPredicate(format: "value == %@ AND enabled == true", "compact"))
         expect(editor, NSPredicate(format: "value == %@", plan))
-        let launches = ["thread/start", "thread/resume", "turn/start"]
+        let launches = ["thread/start", "thread/resume", "thread/sample", "turn/start", "turn/interrupt"]
         let idle = try await observed([])
         XCTAssertFalse(idle.contains { launches.contains($0.name) })
         reviewWindow(app, named: "New individual thread with model and unsent prompt")
@@ -1056,7 +1057,10 @@ extension ChatUITests {
         expect(control("agent-thread-", first), NSPredicate(format: "value CONTAINS %@ AND value CONTAINS %@", "Individual thread", "Worker"))
         expect(usage, NSPredicate(format: "value == %@", "25% used · 75% available"))
         draft("Include a timeline", in: app, worker: true)
+        try await waitForEvent("sample-replied")
         let before = try await observed([plan])
+        let planSession = try XCTUnwrap(before.first { $0.name == "input" }?.session)
+        assertPredictionLoad(before, worker: planSession)
 
         let create = button("agent-threads-new-thread", app)
         XCTAssertEqual(create.label, "New Thread")
@@ -1076,8 +1080,11 @@ extension ChatUITests {
         try received(notes, in: app)
         XCTAssertTrue(button("agent-side-chat-open", app).isHittable)
         draft("Mention the beta", in: app, worker: true)
+        try await waitForEvent("sample-replied", count: 2)
         let events = try await observed([plan, notes])
-        XCTAssertEqual(Set(events.filter { $0.name == "input" }.map(\.session)).count, 2)
+        let notesSession = try XCTUnwrap(events.last { $0.name == "input" }?.session)
+        XCTAssertNotEqual(planSession, notesSession)
+        assertPredictionLoad(Array(events.dropFirst(after.count)), worker: notesSession)
         let log = try await fixtureRequest("events")
         let records = try XCTUnwrap(JSONSerialization.jsonObject(with: log) as? [[String: Any]])
         let choices = records.filter { $0["event"] as? String == "selection" }
@@ -1113,6 +1120,21 @@ extension ChatUITests {
         app.launch()
         try checkGraph()
         expect(element("chat-composer", app), NSPredicate(format: "value == %@", mainDraft))
+        let home = try await observed([plan, notes])
+        XCTAssertEqual(home.filter { launches.contains($0.name) }, events.filter { launches.contains($0.name) })
+
+        // Predictions live in memory. After relaunch only the opened thread
+        // may load its saved reply for one sample, without replaying a turn.
+        func reopened(_ session: String, since previous: [Event]) async throws -> [Event] {
+            let replies = previous.filter { $0.name == "sample-replied" }.count
+            try await waitForEvent("sample-replied", count: replies + 1)
+            let current = try await observed([plan, notes])
+            let added = Array(current.dropFirst(previous.count))
+            XCTAssertEqual(added.filter { launches.contains($0.name) }.map(\.name), ["thread/resume", "thread/sample"])
+            assertPredictionLoad(added, worker: session)
+            return current
+        }
+
         let node = control("orbit-node-", first)
         node.hover()
         node.click()
@@ -1124,6 +1146,7 @@ extension ChatUITests {
         XCTAssertEqual(model.value as? String, "compact")
         XCTAssertEqual(button("worker-composer-effort", app).value as? String, "Low")
         reviewWindow(app, named: "Reopened individual thread with its conversation and draft")
+        let firstOpen = try await reopened(planSession, since: home)
         control("agent-thread-", second).click()
         transcript(app, recipient: notesTitle)
         XCTAssertTrue(control("agent-thread-", second).isSelected)
@@ -1131,8 +1154,9 @@ extension ChatUITests {
         XCTAssertFalse(message("Received: " + plan, in: app).exists)
         expect(editor, NSPredicate(format: "value == %@", "Mention the beta"))
         XCTAssertEqual(model.value as? String, "fixture")
-        let reopened = try await observed([plan, notes])
-        XCTAssertEqual(reopened.filter { launches.contains($0.name) }, events.filter { launches.contains($0.name) })
+        let secondOpen = try await reopened(notesSession, since: firstOpen)
+        XCTAssertEqual(secondOpen.filter { $0.name == "sample-replied" }.map(\.session),
+                       [planSession, notesSession, planSession, notesSession])
     }
 
     @MainActor @objc

@@ -1,15 +1,19 @@
 // Real Codex CLI with a synthetic localhost Responses model and disposable homes.
-// Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX]
+// Usage: node tests/fixtures/codex-managed-owner-live.mjs ABS_REPO ABS_CODEX [ABS_MX] [--source-upgrade]
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
 
-const [source, codex, mx = source + '/target/release/mx'] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const sourceUpgrade = args.at(-1) === '--source-upgrade';
+if (sourceUpgrade) args.pop();
+const [source, codex, mx = source + '/target/release/mx'] = args;
 assert(
-  [source, codex, mx].every((path) => path?.startsWith('/')),
+  args.length <= 3 && [source, codex, mx].every((path) => path?.startsWith('/')),
   'Use absolute executable and repository paths.',
 );
 const lab = fs.realpathSync(fs.mkdtempSync('/tmp/mx-codex-owner-live.'));
@@ -33,12 +37,21 @@ for (const path of [
   lab + '/user',
 ])
   fs.mkdirSync(path, { recursive: true });
-for (const name of ['bin', 'share', '.agents', 'AGENTS.md'])
+for (const name of ['bin', 'share'])
   fs.cpSync(source + '/' + name, pkg + '/' + name, { recursive: true });
+const runtimeAssets = ['.agents', 'AGENTS.md'];
+for (const name of runtimeAssets)
+  fs.cpSync(source + '/cli/Runtime/' + name, pkg + '/' + name, { recursive: true });
+if (sourceUpgrade) {
+  fs.mkdirSync(pkg + '/.codex');
+  for (const file of ['config.toml', 'hooks.json'])
+    fs.copyFileSync(source + '/cli/Runtime/.codex/' + file, pkg + '/.codex/' + file);
+  runtimeAssets.push('.codex');
+}
 for (const path of [binary, launcher]) fs.copyFileSync(mx, path);
 for (const path of [pkg + '/.multplx-config', lab + '/bin/.multplx-config'])
   fs.writeFileSync(path, cfg + '\n');
-fs.writeFileSync(pkg + '/.multplx-release', '0.1.0\n');
+if (!sourceUpgrade) fs.writeFileSync(pkg + '/.multplx-release', '0.1.0\n');
 fs.writeFileSync(cfg + '/root', pkg + '\n');
 fs.writeFileSync(cfg + '/home', home + '\n');
 fs.writeFileSync(
@@ -107,7 +120,9 @@ function tool(response, command, approval = false) {
     },
   ]);
 }
+let receivedRequests = 0;
 const server = http.createServer((request, response) => {
+  receivedRequests++;
   let data = '';
   request.on('data', (c) => (data += c));
   request.on('end', () => {
@@ -337,22 +352,75 @@ function terminate(route) {
   } catch {}
 }
 
-try {
-  const rejected = main('--mx-app-server');
-  assert.equal(rejected.status, 2, rejected.stderr);
-  assert.match(rejected.stderr, /need native review/);
-  assert.equal(requests.length, 0);
+async function verifySourceUpgrade() {
+  async function launch(name, cwd, thread) {
+    phase = name;
+    phaseCount = 0;
+    const owner = start(launcher, ['chat', 'codex', '--mx-app-server', ...(thread ? [thread] : [])]);
+    await wait(() => completions.includes(name) || !children.has(owner), name);
+    assert(completions.includes(name), readMaybe(lab + '/process.log').slice(-500));
+    const route = ready();
+    assert.equal(route.cwd, cwd);
+    if (thread) assert.equal(route.thread, thread);
+    const input = JSON.stringify(requests.find((r) => r.phase === name).data.input);
+    assert(input.includes('fixture-operating-contract'), 'missing runtime instructions');
+    assert(!input.includes('fixture-contributor-guide'), 'inherited the developer AGENTS.md');
+    // The HTTP response precedes the provider's turn-completed event.
+    await wait(() => {
+      const stop = main('--mx-codex-stop', route.thread, route.socket);
+      if (stop.status === 3 && stop.stderr.includes('active turn')) return false;
+      assert.equal(stop.status, 0, stop.stderr);
+      return true;
+    }, 'idle owner');
+    await wait(() => !children.has(owner), 'owner exit');
+    return route.thread;
+  }
+
+  fs.appendFileSync(pkg + '/AGENTS.md', '\nfixture-operating-contract\n');
+  const thread = await launch('before-move', pkg);
+  const runtime = pkg + '/cli/Runtime';
+  fs.mkdirSync(runtime, { recursive: true });
+  for (const name of runtimeAssets) fs.renameSync(pkg + '/' + name, runtime + '/' + name);
+  for (const name of ['bin', 'share']) fs.symlinkSync('../../' + name, runtime + '/' + name);
+  fs.writeFileSync(pkg + '/AGENTS.md', 'fixture-contributor-guide\n');
+  await launch('after-move', runtime, thread);
+  // Moving the same inputs keeps the previous approval. Updating even one
+  // hook input must require native review before resuming that same thread.
+  fs.appendFileSync(pkg + '/bin/mx-turnend-guard.sh', '\n# fixture upgrade\n');
+  await reviewFixtureHooks(runtime, thread);
+  await launch('changed-hooks', runtime, thread);
+  await launch('new-source-thread', runtime);
+  console.log('Verified thread continuity, native hook review and instruction isolation across a source upgrade.');
+}
+
+// Exercise native review only in this fixture's isolated CODEX_HOME. No model
+// request may be sent while the changed hook bundle awaits approval.
+async function reviewFixtureHooks(cwd, ...resume) {
+  // Keep the local HTTP listener responsive while the launcher runs, including
+  // requests whose bodies have not finished arriving when it exits.
+  const before = receivedRequests;
+  const rejected = start(launcher, ['chat', 'codex', '--mx-app-server', ...resume], {
+    stdio: ['ignore', log, 'pipe'],
+    timeout: 20000,
+  });
+  let stderr = '';
+  rejected.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
+  const [status] = await once(rejected, 'close');
+  assert.equal(status, 2, stderr);
+  assert.match(stderr, /need native review/);
   const flags = JSON.parse(fs.readFileSync(lab + '/flags.json'));
   const preflight = rpcStdio([...flags, 'app-server', '--listen', 'stdio://']);
   await preflight.call('initialize', init);
   preflight.notify('initialized');
-  const hooks = (await preflight.call('hooks/list', { cwds: [pkg] })).data[0].hooks;
+  const hooks = (await preflight.call('hooks/list', { cwds: [cwd] })).data[0].hooks;
   const trusted = Object.fromEntries(
     hooks
       .filter((h) => h.source === 'sessionFlags')
       .map((h) => [h.key, { trusted_hash: h.currentHash }]),
   );
   assert(Object.keys(trusted).length >= 6);
+  assert.equal(receivedRequests, before, 'request received before hook approval');
+  assert.equal(requests.length, before, 'model input received before hook approval');
   await preflight.call('config/value/write', {
     keyPath: 'hooks.state',
     value: trusted,
@@ -369,6 +437,15 @@ try {
     mergeStrategy: 'replace',
   });
   preflight.child.kill('SIGTERM');
+  assert.equal(receivedRequests, before, 'request received during hook review');
+  assert.equal(requests.length, before, 'model input received during hook review');
+}
+
+async function verifyOwner() {
+  if (sourceUpgrade) assert.equal(run('git', ['init', '-q', pkg]).status, 0);
+  await reviewFixtureHooks(pkg);
+  assert.equal(requests.length, 0);
+  if (sourceUpgrade) return verifySourceUpgrade();
   const first = start(launcher, ['chat', 'codex', '--mx-app-server']);
   await wait(() => fs.existsSync(state + '/.codex-idle-hook-ready.json'), 'managed readiness');
   const firstRoute = ready();
@@ -652,8 +729,16 @@ try {
   assert.equal(completions.filter((name) => name === 'wake').length, 2);
   phase = 'unrelated-human';
   phaseCount = 0;
+  const resumeIndex = drain.events.length;
   finishHuman();
   await wait(() => completions.includes('unrelated-human'), 'unrelated human input ran');
+  // The mock response ends before Codex finishes its Stop hooks. Retain the
+  // frontend until the queued turn itself succeeds and the queue is empty.
+  await wait(() => drain.events.slice(resumeIndex).some(({ method, params }) =>
+    method === 'turn/completed' && params.threadId === adoptedRoute.thread &&
+    params.turn.id !== turn.id && params.turn.status === 'completed'),
+    'queued human turn completed in Codex');
+  assert.deepEqual(await nativeQueue(), []);
   drain.child.kill();
   await wait(() => !children.has(drain.child), 'staged receipt frontend exit');
   const wrongStop = main('--mx-codex-stop', adoptedRoute.thread, firstRoute.socket);
@@ -683,6 +768,10 @@ try {
     ),
   );
   console.log('managed live evidence ' + lab + '/success.json');
+}
+
+try {
+  await verifyOwner();
 } catch (error) {
   console.error(error.stack);
   console.error(readMaybe(state + '/.codex-managed-start-error'));

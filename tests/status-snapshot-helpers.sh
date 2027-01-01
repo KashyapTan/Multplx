@@ -1896,7 +1896,7 @@ EOF
 
 # Presentation is flexible; retain truthful structured facts and read-only retrieval.
 test_chat_contract_four_sections() {
-  local skill="$ROOT/.agents/skills/catchup/SKILL.md"
+  local skill="$ROOT/cli/Runtime/.agents/skills/catchup/SKILL.md"
   assert_grep 'bounded current state' "$skill" 'catchup must retrieve current facts'
   assert_grep 'observation age, omissions, partial homes and unknown states' "$skill" 'catchup hides uncertainty'
   assert_grep 'does not mutate task state' "$skill" 'reporting gains mutation side effects'

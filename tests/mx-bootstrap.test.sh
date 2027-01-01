@@ -539,11 +539,11 @@ test_routine_bootstrap_contract_runs_under_system_bash() {
 }
 
 test_bootstrap_info_is_no_load_and_actionable_lines_trigger() {
-  local reference="$ROOT/.agents/skills/subagent-recovery/SKILL.md"
+  local reference="$ROOT/cli/Runtime/.agents/skills/subagent-recovery/SKILL.md"
   assert_grep 'Diagnostic owners' "$reference" 'recovery must route actionable diagnostics'
   assert_grep 'HEADROOM_INVALID' "$reference" 'capacity diagnostic owner missing'
   assert_grep 'Repair only the affected dependency or configuration' "$reference" 'diagnostics stop unrelated work'
-  assert_absent "$ROOT/.agents/skills/bootstrap-diagnostics" 'obsolete bootstrap policy remains injected'
+  assert_absent "$ROOT/cli/Runtime/.agents/skills/bootstrap-diagnostics" 'obsolete bootstrap policy remains injected'
   pass 'bootstrap diagnostics retain operational repair references without a mandatory playbook'
 }
 

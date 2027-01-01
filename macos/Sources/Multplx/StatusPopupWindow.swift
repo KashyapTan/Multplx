@@ -66,8 +66,12 @@ final class StatusPopupWindow: NSPanel {
             if self.anchor?.contains(NSEvent.mouseLocation) != true { self.dismiss() }
             return event
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseDown) { [weak self] _ in
-            self?.dismiss()
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseDown) { [weak self] event in
+            // A system-hosted status button can send its mouse-down here
+            // before its own action toggles the panel on mouse-up.
+            guard let self else { return }
+            if event.type == .leftMouseDown, self.anchor?.contains(NSEvent.mouseLocation) == true { return }
+            self.dismiss()
         }
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
