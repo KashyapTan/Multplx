@@ -497,14 +497,23 @@ final class OrbitSurface: NSView {
             rect = CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
         }
 
-        func bitmap(reusing previous: CGContext?) -> CGContext? {
-            if let previous, previous.width == width, previous.height == height {
+        func bitmap(reusing previous: CGContext?, colorSpace: CGColorSpace? = nil) -> CGContext? {
+            // Match the display at draw time so Core Animation can publish the
+            // frame without converting the entire image on every tick.
+            let destination = colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+            let space = destination ?? CGColorSpaceCreateDeviceRGB()
+            if let previous, previous.width == width, previous.height == height,
+               previous.colorSpace == space {
                 previous.clear(CGRect(x: 0, y: 0, width: width, height: height))
                 return previous
             }
-            return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                             space: CGColorSpaceCreateDeviceRGB(),
-                             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            func makeContext(_ profile: CGColorSpace) -> CGContext? {
+                CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                          space: profile,
+                          bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            }
+            if let context = makeContext(space) { return context }
+            return destination == nil ? nil : makeContext(CGColorSpaceCreateDeviceRGB())
         }
 
         func project(_ context: CGContext) {
@@ -522,8 +531,9 @@ final class OrbitSurface: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        let colorSpace = window?.colorSpace?.cgColorSpace ?? window?.screen?.colorSpace?.cgColorSpace
         guard let raster = Raster(bounds: bounds, coverage: dirty, scale: scale),
-              let context = raster.bitmap(reusing: buffers[nextBuffer]) else {
+              let context = raster.bitmap(reusing: buffers[nextBuffer], colorSpace: colorSpace) else {
             layer.contents = nil
             return
         }
