@@ -525,6 +525,10 @@ pub enum Command {
     Quit {
         target: Target,
     },
+    /// An open composer can request a connection handshake, never inference.
+    PreparePromptSuggestion {
+        target: Target,
+    },
     /// Only the host may choose a prediction source and provider.
     ReadPromptSuggestion {
         target: Target,
@@ -965,6 +969,7 @@ impl Command {
             | Self::EndSession { target }
             | Self::Transfer { target, .. }
             | Self::Quit { target }
+            | Self::PreparePromptSuggestion { target }
             | Self::ReadPromptSuggestion { target, .. }
             | Self::ReadWork { target }
             | Self::ReadChanges { target, .. }
@@ -1364,6 +1369,9 @@ pub struct Agent {
     /// Ephemeral, populated only on the client-facing snapshot clone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestion: Option<PromptSuggestion>,
+    /// Settlement time for this exact reply, never the first streamed token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_reply_at_ms: Option<u64>,
     pub target: Target,
     pub name: String,
     pub role: String,

@@ -392,6 +392,7 @@ impl State {
                 needs_session_recovery: false,
                 follow_up_message_id: None,
                 prompt_suggestion: None,
+                prompt_reply_at_ms: None,
                 chat_reference: None,
                 chat_references: Default::default(),
                 saved_images: vec![],

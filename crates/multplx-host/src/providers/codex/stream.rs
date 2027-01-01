@@ -201,11 +201,7 @@ impl Adapter {
         // App-server can report a global marketplace refresh warning before
         // thread/start or while resuming. It has no owner and grants no rights.
         // Never forward the message (which may contain local paths).
-        if method == "warning"
-            && p.get("threadId") == Some(&Value::Null)
-            && p["message"].is_string()
-            && p.as_object().is_some_and(|fields| fields.len() == 2)
-        {
+        if method == "warning" && global_warning(p) {
             return Ok(vec![]);
         }
         if p.get("threadId").is_some() && p["threadId"] != self.session {

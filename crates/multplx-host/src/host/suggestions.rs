@@ -2,11 +2,28 @@
 //! State and Run means no transcript, disk image, receipt or extra execution.
 use super::*;
 mod prediction;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const WINDOW_MS: u64 = 48 * 60 * 60 * 1000;
+
+fn fresh(main: bool, completed: u64, at: u64) -> bool {
+    main || completed > 0
+        && at
+            .checked_sub(completed)
+            .is_some_and(|age| age <= WINDOW_MS)
+}
+
+struct Attempt {
+    execution: String,
+    dispatched: Arc<AtomicBool>,
+}
 
 #[derive(Default)]
 pub(super) struct Offers {
     entries: BTreeMap<String, Offer>,
-    pub(super) attempted: BTreeMap<String, String>,
+    attempted: BTreeMap<String, Attempt>,
+    // One speculative CLI at most, even if several composers are open.
+    preparing: Option<(Target, crate::providers::driver::CursorPreparation)>,
     predicting: BTreeMap<String, Arc<Target>>,
     pub(super) refresh: bool,
 }
@@ -24,12 +41,16 @@ struct Offer {
 impl State {
     pub(super) fn prompt_suggestions_for(&self, chat: &Chat) -> bool {
         self.prompt_suggestions_enabled
-            && chat.agent.target.is_main()
+            // Only the main Codex conversation may sample proactively.
+            // For Claude and Cursor subscribe on the original interactive
+            // turn. Never launch Claude again to manufacture a missing hint.
+            && (chat.agent.target.is_main() || matches!(chat.agent.provider.as_str(), "claude" | "cursor"))
             && self.sample_eligible(chat)
             && chat
                 .queue
                 .active()
-                .is_some_and(|a| !titles::private_input(&a.message.text))
+                .is_some_and(|a| !titles::private_input(&a.message.text)
+                    && !a.message.text.trim_start().starts_with(['/', '$', '!']))
     }
 
     pub(super) fn sample_eligible(&self, chat: &Chat) -> bool {
@@ -90,11 +111,38 @@ impl Offer {
 }
 
 impl Offers {
+    fn discard_preparation(&mut self, target: &Target) {
+        self.preparing
+            .take_if(|(t, _)| t.execution_id == target.execution_id);
+    }
+
+    pub(super) fn handled(&mut self, target: &Target) {
+        self.discard_preparation(target);
+        self.attempted.insert(
+            target.conversation_id.clone(),
+            Attempt {
+                execution: target.execution_id.clone(),
+                dispatched: Arc::new(AtomicBool::new(true)),
+            },
+        );
+    }
+
     pub(super) fn project(&self, state: &State, snapshot: &mut Snapshot) {
-        if !state.prompt_suggestions_enabled || self.entries.is_empty() {
+        if !state.prompt_suggestions_enabled {
             return;
         }
-        for agent in &mut snapshot.agents {
+        let at = now();
+        for agent in snapshot.agents.iter_mut().chain(&mut snapshot.side_chats) {
+            if agent.target.turn_id.is_some() || agent.archived {
+                continue;
+            }
+            let Some((_, stamp)) = state.history.completed_reply(&agent.target) else {
+                continue;
+            };
+            agent.prompt_reply_at_ms = Some(stamp);
+            if !fresh(agent.target.is_main(), stamp, at) {
+                continue;
+            }
             let cid = &agent.target.conversation_id;
             if matches!(
                 (agent.state.as_str(), agent.target.turn_id.as_ref()),
@@ -206,6 +254,7 @@ impl Host {
     // Queue replacement and Steer can change the user's intent while
     // leaving the live provider turn ID unchanged.
     pub(super) fn clear_suggestion(&mut self, target: &Target) {
+        self.suggestions.discard_preparation(target);
         self.suggestions.entries.remove(&target.conversation_id);
         if let Some(run) = self.runs.get_mut(&target.execution_id)
             && (run.prompt_suggestions || run.thread_title)
@@ -218,6 +267,26 @@ impl Host {
 
     pub(super) fn prune_suggestions(&mut self) {
         let state = self.store.state();
+        self.suggestions.preparing.take_if(|(target, p)| {
+            p.expired()
+                || self.quitting
+                || !self.connected
+                || !state.prompt_suggestions_enabled
+                || !state.in_selected_session(&target.conversation_id)
+                || state.chats.get(&target.conversation_id).is_none_or(|chat| {
+                    chat.agent.target.execution_id != target.execution_id
+                        || chat.agent.archived
+                        || chat.queue.paused()
+                        || chat.queue.has_pending()
+                        || !chat.permissions.is_empty()
+                        || chat.launch_account(state).is_err()
+                        || chat
+                            .execution
+                            .as_ref()
+                            .is_some_and(|d| d.failure.is_some() || d.lost.is_some())
+                        || matches!(chat.queue.state(), "stopping" | "blocked" | "interrupted")
+                })
+        });
         self.suggestions.predicting.retain(|cid, target| {
             !self.quitting
                 && self.connected
@@ -226,6 +295,11 @@ impl Host {
                 && state.in_selected_session(cid)
                 && state.chats.get(cid).is_some_and(|chat| {
                     chat.agent.target == **target
+                        && (!target.is_side_chat() || state.side_source(target).is_ok())
+                        && state
+                            .history
+                            .completed_reply(target)
+                            .is_some_and(|(_, end)| fresh(target.is_main(), end, now()))
                         && !chat.agent.archived
                         && chat.no_execution_effects()
                         && !chat.queue.has_pending()
@@ -233,11 +307,11 @@ impl Host {
                         && chat.launch_account(state).is_ok()
                 })
         });
-        self.suggestions.attempted.retain(|cid, execution| {
+        self.suggestions.attempted.retain(|cid, attempt| {
             state
                 .chats
                 .get(cid)
-                .is_some_and(|chat| chat.agent.target.execution_id == *execution)
+                .is_some_and(|chat| chat.agent.target.execution_id == attempt.execution)
         });
         self.suggestions.entries.retain(|cid, hint| {
             !self.quitting
@@ -276,6 +350,16 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_reply_window_is_inclusive_and_only_main_is_timeless() {
+        let finish = 1_000;
+        assert!(fresh(false, finish, finish + WINDOW_MS));
+        assert!(!fresh(false, finish, finish + WINDOW_MS + 1));
+        assert!(!fresh(false, finish, finish - 1));
+        assert!(!fresh(false, 0, finish));
+        assert!(fresh(true, finish, u64::MAX));
+    }
 
     #[test]
     fn offers_are_foreground_only_and_fenced_by_live_identity_and_turn() {

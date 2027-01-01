@@ -1263,6 +1263,7 @@ fn cursor_never_offers_disabled_withdrawn_or_unsuccessful_predictions() {
     for case in [
         "disabled",
         "withdrawn",
+        "upgrade",
         "cancel",
         "cancelled",
         "refusal",
@@ -1280,6 +1281,13 @@ fn cursor_never_offers_disabled_withdrawn_or_unsuccessful_predictions() {
         assert!(a.handle(hint()).unwrap().is_empty());
         let mut stop = "end_turn";
         match case {
+            "upgrade" => {
+                a.handle(hint_update(
+                    "saved",
+                    json!([{"prompt":[{"type":"text","text":"Upgrade your plan to continue"}]}]),
+                ))
+                .unwrap();
+            }
             "withdrawn" => {
                 a.handle(hint_update("saved", json!([]))).unwrap();
             }
@@ -1297,6 +1305,11 @@ fn cursor_never_offers_disabled_withdrawn_or_unsuccessful_predictions() {
         let out = a
             .handle(reply("prompt", json!({"stopReason":stop})))
             .unwrap();
+        assert_eq!(
+            out.iter()
+                .any(|o| matches!(o, Output::Event(Event::SuggestionHandled { .. }))),
+            case == "withdrawn"
+        );
         assert!(
             !out.iter()
                 .any(|o| matches!(o, Output::Event(Event::PromptSuggestion { .. }))),

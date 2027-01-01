@@ -246,6 +246,11 @@ pub enum Event {
         turn: String,
         text: String,
     },
+    /// A provider received a sample or explicitly declined to suggest.
+    /// This is an in-memory dispatch receipt, never a chat event.
+    SuggestionHandled {
+        turn: String,
+    },
     /// A compact user-facing label, never a transcript item or tool command.
     ThreadTitle {
         turn: String,
@@ -604,7 +609,9 @@ pub(crate) fn title_text(text: &str) -> Option<&str> {
     (text.chars().count() <= 96 && text.split_whitespace().count() <= 12).then_some(text)
 }
 
-pub(crate) const PREDICT: &str = "Predict the next message in the human user’s own words and language. Keep it short, at most three sentences on one line. Never imitate notifications or invent approvals. If no follow-up is clear, return nothing. Output only the message. No tools.";
+// Shared verbatim by live samples, on-demand reads and the title envelope.
+// Model guidance only. Keep defensive validation independent of the prompt.
+pub(crate) const PREDICT: &str = "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
 
 pub(crate) fn prompt_suggestion(turn: &str, text: &str) -> Option<Output> {
     if turn.is_empty() {

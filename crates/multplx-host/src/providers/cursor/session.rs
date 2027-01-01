@@ -315,6 +315,8 @@ impl Adapter {
                     && matches!(self.phase, Phase::Prompt | Phase::Closing(End::Completed))
                 {
                     self.suggestion = acp_suggestion(update);
+                    self.suggestion_withdrawn =
+                        update["suggestions"].as_array().is_some_and(Vec::is_empty);
                 }
                 return Ok(vec![]);
             }
@@ -425,11 +427,25 @@ impl Adapter {
             && !self.cancelling
             && let Some(text) = self.suggestion.take()
         {
-            out.extend(prompt_suggestion(&turn, &text));
+            if !plan_notice(&text) {
+                out.extend(prompt_suggestion(&turn, &text));
+            }
+        } else if status == End::Completed && !self.cancelling && self.suggestion_withdrawn {
+            out.push(Output::Event(Event::SuggestionHandled {
+                turn: turn.clone(),
+            }));
         }
         out.push(Output::Event(Event::Ended { turn, status }));
         Ok(out)
     }
+}
+
+// Free accounts can receive an entitlement notice with stopReason=end_turn.
+// A normal answer discussing a plan is still valid.
+pub(crate) fn plan_notice(text: &str) -> bool {
+    text.trim()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case("Upgrade your plan to continue")
 }
 
 // ACP updates replace the entire list, including empty lists. Like T3's

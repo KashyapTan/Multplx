@@ -39,6 +39,11 @@ struct ComposerPromptSuggestionTests {
             let key = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now)
             #expect(key != nil)
             let older = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now.addingTimeInterval(1))
+            // Stream start can precede the completed reply by minutes.
+            agent.promptReplyAtMs = 27_202_000
+            let completed = ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now.addingTimeInterval(1))
+            #expect(completed?.timestamp == 27_202_000)
+            agent.promptReplyAtMs = nil
             #expect((older != nil) == (role == "orchestrator"))
             agent.messages.append(.init(id: "next", role: "user", text: "Again", status: "sent"))
             #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent), now: now) == nil)
@@ -94,6 +99,110 @@ struct ComposerPromptSuggestionTests {
         #expect(next != old)
         agent.promptSuggestion = suggestion
         #expect(ThreadSuggestions.Key(agent, snapshot: projection(agent)) == nil)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func cursorPreparesOnlyMainAndTheOpenChatWithoutPredictingEarly() async throws {
+        let main = ChatFixture.agent(provider: "cursor")
+        let worker = ChatFixture.agent("worker", provider: "cursor")
+        let other = ChatFixture.agent("hidden", provider: "cursor")
+        var snapshot = ChatFixture.projection([main, worker, other])
+        let cursor = NativeProviderInfo(id: "cursor", state: "connected", models: ["test-model"],
+                                        account: "fixture", version: "2026.12.29-c9d2c23", authSource: "cli",
+                                        supportsCLILogin: true, requiresPlanConsent: true, planApproved: true)
+        snapshot.providers = [cursor]
+        snapshot.promptSuggestionsEnabled = true
+        let (controller, peer) = try await ChatFixture.open(snapshot)
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let view = HostedView(VStack {
+            PromptHome(controller: controller)
+            ChatQueueComposer(controller: controller, agent: worker, canSend: true,
+                              onDraftStateChanged: { _ in }, inChatModal: true)
+        }.environment(host), width: 620, height: 360)
+        defer { view.close() }
+        for _ in 0..<60 where await peer.preparations.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let processed = await peer.preparations.sorted()
+        #expect(ThreadSuggestions.preparationTarget(main, snapshot: snapshot) == main.target)
+        #expect(ThreadSuggestions.preparationTarget(worker, snapshot: snapshot) == worker.target)
+        #expect(processed == ["main", "worker"])
+        #expect(await peer.predictionReads.isEmpty)
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func mainPredictsEvenWhenNoComposerIsMounted() async throws {
+        var main = recipient("orchestrator")
+        main.promptSuggestion = nil
+        main.messages = [.init(id: "settled", role: "assistant", text: "Tests passed", status: "completed", timestampMs: 1)]
+        var worker = recipient("worker")
+        worker.promptSuggestion = nil
+        worker.messages = [.init(id: "background", role: "assistant", text: "Also done", status: "completed",
+                                timestampMs: UInt64(Date.now.timeIntervalSince1970 * 1000))]
+        var snapshot = projection(main)
+        snapshot.agents.append(worker)
+        let (controller, peer) = try await ChatFixture.open(snapshot)
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        for _ in 0..<25 where await peer.predictionReads.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await peer.predictionReads == ["settled"])
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func dismissalBelongsToTheReplyAcrossGraphAndChat() async throws {
+        let main = recipient("orchestrator")
+        let (controller, peer) = try await ChatFixture.open(projection(main))
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let view = HostedView(VStack {
+            PromptHome(controller: controller)
+            ChatQueueComposer(controller: controller, agent: main, canSend: true,
+                              onDraftStateChanged: { _ in }, inChatModal: true)
+        }.environment(host), width: 620, height: 360)
+        defer { view.close() }
+        let editors = view.views(NSTextView.self).filter(\.isEditable)
+        try #require(editors.count == 2)
+        try await view.wait(for: "shared hint") { editors.allSatisfy { $0.accessibilityHelp()?.contains(suggestion.text) == true } }
+        #expect(view.window.makeFirstResponder(editors[0]))
+        editors[0].doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await view.wait(for: "both composers dismissed") {
+            editors.allSatisfy { $0.accessibilityHelp()?.contains(suggestion.text) != true }
+        }
+        #expect(await peer.writes.isEmpty)
+    }
+
+    @Test func rightArrowInSideChatAcceptsOnlyItsOwnReplyAndUndoRestoresIt() async throws {
+        let main = recipient("orchestrator")
+        let target = NativeTarget(homeID: "main", ownerID: "owner", epoch: 1, conversationID: "side",
+                                  taskID: "side_chat", attemptID: "a", generation: 1, revision: 1,
+                                  executionID: "exec-side", sessionID: "session-side", turnID: nil)
+        var side = NativeAgent(target: target, name: "Question", role: "side_chat",
+                               provider: "codex", state: "idle", parentID: main.id)
+        side.messages = [.init(id: "answer", role: "assistant", text: "Expired links", status: "completed",
+                               timestampMs: UInt64(Date.now.timeIntervalSince1970 * 1000))]
+        var snapshot = projection(main)
+        snapshot.sideChats = [side]
+        let (controller, peer) = try await ChatFixture.open(snapshot)
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let prompt = "Can you add a test for expired links?"
+        await peer.predict(prompt)
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: side, canSend: true,
+                                               onDraftStateChanged: { _ in }).environment(host), width: 424, height: 150)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        try await view.wait(for: "side suggestion") { field.accessibilityHelp()?.contains(prompt) == true }
+        #expect(view.window.makeFirstResponder(field))
+        field.doCommand(by: #selector(NSResponder.moveRight(_:)))
+        try #require(field.string == prompt)
+        try await view.wait(for: "accepted draft rendered") { field.accessibilityHelp()?.contains(prompt) != true }
+        field.undoManager?.undo()
+        let draft = controller.drafts.drafts(for: target).draft
+        try #require(field.string.isEmpty && draft.text.isEmpty)
+        try await view.wait(for: "undo restores hint") { field.accessibilityHelp()?.contains(prompt) == true }
+        field.undoManager?.redo()
+        #expect(field.string == prompt && draft.text == prompt)
+        #expect(controller.drafts.drafts(for: main.target).draft.text.isEmpty)
+        #expect(await peer.predictionReads == ["answer"])
         #expect(await peer.writes.isEmpty)
     }
 
@@ -214,6 +323,12 @@ struct ComposerPromptSuggestionTests {
         #expect(field.selectedRange() == NSRange(location: suggestion.text.utf16.count, length: 0))
         #expect(drafts.draft.text == suggestion.text && !drafts.draft.sending)
         #expect(view.window.firstResponder === field)
+        try await view.wait(for: "accepted draft rendered") { field.accessibilityHelp()?.contains(suggestion.text) != true }
+        field.undoManager?.undo()
+        try #require(field.string.isEmpty && drafts.draft.text.isEmpty)
+        try await view.wait(for: "undo restores prediction") { field.accessibilityHelp()?.contains(suggestion.text) == true }
+        field.undoManager?.redo()
+        #expect(field.string == suggestion.text && drafts.draft.text == suggestion.text)
         field.insertText("!", replacementRange: field.selectedRange())
         #expect(drafts.draft.text == suggestion.text + "!")
         field.insertText("", replacementRange: NSRange(location: 0, length: field.string.utf16.count))

@@ -108,7 +108,8 @@ struct ChatActionScope: Hashable {
             // Always advance the authoritative cursor. A clock tick, unrelated
             // project or evidence update alone does not invalidate every chat.
             let before = self.snapshot
-            if before?.ownerID != snapshot.ownerID || snapshot.promptSuggestionsEnabled != true {
+            if before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
+                || snapshot.promptSuggestionsEnabled != true {
                 self.threadSuggestions.reset()
             }
             let changed = before?.promptSuggestionsEnabled != snapshot.promptSuggestionsEnabled
@@ -119,6 +120,7 @@ struct ChatActionScope: Hashable {
                 || before?.ownerID != snapshot.ownerID || before?.homeID != snapshot.homeID
             if changed { self.objectWillChange.send() }
             self.snapshot = snapshot
+            if changed { self.threadSuggestions.updateMain(snapshot, host: host) }
             self.threadCreation.reconcile(snapshot, host: host)
             let sidesChanged = before?.sideChats != snapshot.sideChats || before?.sideQuestions != snapshot.sideQuestions
             guard changed || sidesChanged else { return }

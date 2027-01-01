@@ -223,6 +223,12 @@ fn main() {
     } else {
         vec![]
     };
+    if trace.controls.join("advertise-low").exists() {
+        controls[1]["options"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"value":"low"}));
+    }
     let mut bridge = None;
     while let Some(v) = read() {
         let id = &v["id"];
@@ -237,6 +243,7 @@ fn main() {
         }
         let result = match method {
             "initialize" => {
+                trace.record("acp-initialize", Value::Null);
                 let mut sessions = json!({"list":{}});
                 if close_barrier {
                     sessions["close"] = json!({});
@@ -245,6 +252,7 @@ fn main() {
                     "agentCapabilities":{"loadSession":true,"sessionCapabilities":sessions}})
             }
             "cursor/list_available_models" => {
+                trace.record("acp-catalog", Value::Null);
                 json!({"models":[{"value":model,"configOptions":controls}]})
             }
             "session/set_config_option" => {
@@ -322,13 +330,17 @@ fn main() {
                 assert_eq!(p["sessionId"], trace.session);
                 assert!(trace.turn.is_empty(), "second prompt on same ACP process");
                 if trace.controls.join("predict-only").exists() {
-                    assert_eq!(p["prompt"].as_array().unwrap().len(), 1);
+                    assert_eq!(mode, "ask");
+                    assert_eq!(p["prompt"].as_array().unwrap().len(), 2);
                     assert_eq!(
-                        p["prompt"]
-                            .to_string()
-                            .matches("Predict the next message")
-                            .count(),
-                        1
+                        p["prompt"][0]["text"],
+                        "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools."
+                    );
+                    assert!(
+                        p["prompt"][1]["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("completed_answer")
                     );
                 }
                 trace.turn = id.as_str().unwrap().to_owned();
@@ -401,7 +413,7 @@ fn main() {
                     )
                 })
                 .unwrap_or_else(|| {
-                    if text.contains("Predict the next message")
+                    if trace.controls.join("predict-only").exists()
                         && text.contains("completed_answer")
                         && text.contains("invoice testing")
                     {
@@ -417,7 +429,20 @@ fn main() {
                 if text == "wait" {
                     continue;
                 }
-                if text == "controlled busy cursor" {
+                if text == "native offer" || text == "native withdrawal" {
+                    update(
+                        &trace,
+                        json!({"sessionUpdate":"prompt_suggestions_update",
+                        "suggestions":[{"prompt":[{"type":"text","text":"Inspect the latest patch."}]}]}),
+                    );
+                    if text == "native withdrawal" {
+                        update(
+                            &trace,
+                            json!({"sessionUpdate":"prompt_suggestions_update","suggestions":[]}),
+                        );
+                    }
+                }
+                if text == "controlled busy cursor" || text == "invoice testing" {
                     wait_for_release(&trace, "hold-cursor-turn");
                 }
                 if let Some((name, args)) = tool(text) {

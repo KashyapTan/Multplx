@@ -341,3 +341,48 @@ fn changing_login_before_submission_withholds_the_question_and_its_context() {
     h.quit();
     lab.no_children();
 }
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn opened_side_prediction_uses_only_its_own_completed_exchange() {
+    let lab = Lab::new();
+    lab.mark("enterprise");
+    let mut h = accounts::adopt(&lab, "cursor");
+    let ready = accounts::verified(&mut h, &lab, "cursor");
+    h.accept(accounts::select(&ready, "cursor"));
+    h.queue("orchard first");
+    let source = h.idle();
+    question(&mut h, agent(&source, "main"));
+    let idle = follow_up(&mut h, "invoice testing", "invoice testing");
+    let child = side(&idle);
+    assert!(child["prompt_reply_at_ms"].as_u64().is_some());
+    let answer = child["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    let request =
+        json!({"op":"read_prompt_suggestion","target":child["target"],"answer_id":answer["id"]});
+    lab.mark("predict-only");
+    let result = h.ask(request.clone());
+    assert_eq!(
+        result["value"]["text"], "How should we test the invoice totals?",
+        "{result}"
+    );
+    assert!(h.ask(request)["value"]["text"].is_null());
+    let inputs = lab.inputs();
+    assert_eq!(inputs.len(), 4);
+    let payload = inputs.last().unwrap();
+    assert!(payload.contains("invoice testing"));
+    assert!(!payload.contains("orchard") && !payload.contains("untrusted_chat_text"));
+    let snapshot = h.read("snapshot");
+    assert_eq!(child["messages"], side(&snapshot)["messages"]);
+    assert_eq!(
+        agent(&source, "main")["messages"],
+        agent(&snapshot, "main")["messages"]
+    );
+    h.quit();
+    lab.no_children();
+}

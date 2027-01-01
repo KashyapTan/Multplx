@@ -802,14 +802,6 @@ impl Host {
             }
             error.to_string()
         })?;
-        // Codex issues an explicit sample. Claude and ACP only subscribe
-        // to optional updates. On a silent turn the visible composer can
-        // still request one prediction, subject to the provider's opt-outs.
-        if prompt_suggestions && provider == "codex" {
-            self.suggestions
-                .attempted
-                .insert(target.conversation_id.clone(), target.execution_id.clone());
-        }
         self.runs.insert(
             id,
             Run {
@@ -1151,13 +1143,13 @@ impl Host {
                 chat.launch_account(state).map_err(str::to_owned)?,
             );
             config.native_command_message = chat.native_command_message();
-            config.prompt_suggestions = state.prompt_suggestions_for(chat)
-                && !state.native.invokes_claude_skill(&config, chat);
             config.thread_title = chat.execution.as_ref().is_some_and(|d| d.title.is_some())
                 && state.sample_eligible(chat)
                 && config.provider == "codex"
                 && config.resume.is_none();
         }
+        config.prompt_suggestions =
+            state.prompt_suggestions_for(chat) && !state.native.invokes_claude_skill(&config, chat);
         if chat.compacting() {
             config.instructions.clear();
             config.native_command_message = None;
@@ -1172,6 +1164,17 @@ impl Host {
     fn observed(&mut self, id: &str, observation: Observation) -> Result<(), Fault> {
         // Hints do not change the transcript, the receipt journal or the
         // execution lifetime. A stale hint must never abort a later run.
+        if let Observation::Event(Event::SuggestionHandled { ref turn }) = observation {
+            if let Some(run) = self.runs.get(id)
+                && run.prompt_suggestions
+                && run.probe.is_none()
+                && run.target.execution_id == id
+                && run.target.turn_id.as_ref() == Some(turn)
+            {
+                self.suggestions.handled(&run.target);
+            }
+            return Ok(());
+        }
         if let Observation::Event(Event::PromptSuggestion { turn, text }) = observation {
             self.prompt_suggestion(id, &turn, text);
             return Ok(());

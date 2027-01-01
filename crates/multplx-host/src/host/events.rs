@@ -139,7 +139,7 @@ impl History {
         });
     }
 
-    pub(super) fn completed_turn_id(&self, t: &Target) -> Option<&str> {
+    pub(super) fn completed_reply(&self, t: &Target) -> Option<(&str, u64)> {
         let id = key("end", &[t.lease_id(), &t.attempt_id, &t.execution_id]);
         self.turns
             .get(&id)
@@ -152,11 +152,16 @@ impl History {
                     && !turn.denied
                     && matches!(turn.stage, Stage::Settled(Some(Outcome::Completed)))
             })
-            .and_then(|turn| turn.origin.turn_id.as_deref())
+            .and_then(|turn| {
+                Some((
+                    turn.origin.turn_id.as_deref()?,
+                    turn.observed_ns / 1_000_000,
+                ))
+            })
     }
 
     pub(super) fn completed_turn(&self, t: &Target) -> bool {
-        self.completed_turn_id(t).is_some()
+        self.completed_reply(t).is_some()
     }
 
     pub(super) fn restore(&mut self, chat: &Chat) {

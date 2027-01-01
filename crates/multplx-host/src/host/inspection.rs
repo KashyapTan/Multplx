@@ -200,7 +200,8 @@ impl Settings {
 pub(super) fn background(command: &Command, main: bool) -> bool {
     use SettingsAction::*;
     match command {
-        Command::ReadPromptSuggestion { .. }
+        Command::PreparePromptSuggestion { .. }
+        | Command::ReadPromptSuggestion { .. }
         | Command::ReadWork { .. }
         | Command::ReadChanges { .. }
         | Command::ReadChatImage { .. }
@@ -338,6 +339,13 @@ impl Host {
                 value: crate::library::auth::cancel(&self.home, id, revision, attempt)?,
             });
         }
+        if let Command::PreparePromptSuggestion { target } = &req.command {
+            self.prepare_cursor(target);
+            return Ok(Reply::Settings {
+                id: req.id.clone(),
+                value: serde_json::json!({}),
+            });
+        }
         let class = self.admit_inspection(&req.id, &req.command)?;
         let read: Box<dyn FnOnce() -> Result<Reply, String> + Send> = match req.command.clone() {
             Command::Settings {
@@ -424,9 +432,10 @@ impl Host {
                 let prediction = self.prepare_prediction(&target, &answer_id)?;
                 let id = req.id.clone();
                 Box::new(move || {
+                    let (text, retryable) = prediction.map(|p| p.run()).unwrap_or_default();
                     Ok(Reply::Settings {
                         id,
-                        value: serde_json::json!({"text":prediction.and_then(|p| p.run())}),
+                        value: serde_json::json!({"text":text,"retryable":retryable}),
                     })
                 })
             }

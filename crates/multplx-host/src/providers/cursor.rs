@@ -13,6 +13,7 @@ mod session;
 pub(crate) use agent::{
     check_cli_launch, check_credentials, supports_cli_login, use_cli_profile, workspace_approval,
 };
+pub(crate) use session::plan_notice;
 mod tools;
 use tools::Activity;
 pub(super) use tools::permission_id;
@@ -47,6 +48,7 @@ pub struct Adapter {
     turn: Option<String>,
     started: bool,
     suggestion: Option<String>,
+    suggestion_withdrawn: bool,
     pending_context: Option<crate::protocol::ContextWindow>,
     cancelling: bool,
     activity: Activity,
@@ -197,6 +199,7 @@ pub fn new(config: &Config) -> Result<Adapter, Error> {
         turn: None,
         started: false,
         suggestion: None,
+        suggestion_withdrawn: false,
         pending_context: None,
         cancelling: false,
         activity,
@@ -219,6 +222,7 @@ impl AdapterProtocol for Adapter {
     fn cancel_prompt_suggestion(&mut self) -> Vec<Output> {
         self.config.prompt_suggestions = false;
         self.suggestion = None;
+        self.suggestion_withdrawn = false;
         Vec::new()
     }
 

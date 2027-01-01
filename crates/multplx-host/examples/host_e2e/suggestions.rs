@@ -57,6 +57,12 @@ impl Peer {
         assert_eq!(p["effort"], "low");
         let prompt = p["prompt"].as_str().unwrap();
         assert!(!prompt.trim().is_empty());
+        if id == "multplx-hint" {
+            assert_eq!(
+                prompt,
+                "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools."
+            );
+        }
         let hint = "Which checks should I run next?";
         self.sample_text = Some(if prompt.contains("\"title\"") {
             let mut fields = json!({"title":"Suggestion workflow"});
