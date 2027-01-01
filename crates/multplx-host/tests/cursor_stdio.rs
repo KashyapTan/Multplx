@@ -244,7 +244,7 @@ if sys.argv[2:]==['status','--format','json']:
   print(json.dumps(dict(status='unauthenticated',isAuthenticated=False,hasAccessToken=False,hasRefreshToken=False)))
  sys.exit(0)
 probe=os.getcwd()==home
-assert sys.argv[2:]==['--sandbox','enabled']+([] if probe else ['--mode','ask'])+['acp']
+assert sys.argv[2:]==['--sandbox','enabled']+([] if probe else ['--mode','ask'])+['--disable-codebase-ref','acp']
 def recv(method):
  r=json.loads(input())
  assert r.get('method')==method

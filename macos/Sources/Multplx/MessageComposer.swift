@@ -97,11 +97,7 @@ struct ComposerBackdrop: View {
     weak var view: ComposerTextInput.Editor?
 
     func clear() {
-        guard let view else { return }
-        view.breakUndoCoalescing()
-        view.undoManager?.removeAllActions()
-        view.string = ""
-        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view?.replaceDraft(with: "")
     }
 }
 
@@ -1416,8 +1412,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         scroll.setAccessibilityEnabled(editor.isEditable)
         if editor.font?.pointSize != textSize { editor.font = .astra(ofSize: textSize) }
         if editor.string != text {
-            editor.string = text
-            editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+            editor.replaceDraft(with: text)
         }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
@@ -1580,6 +1575,34 @@ private struct ComposerTextInput: NSViewRepresentable {
         // any other editor sharing this window.
         private let history = UndoManager()
         override var undoManager: UndoManager? { history }
+
+        // An external replacement can invalidate every range in AppKit's
+        // undo stack. Ordinary edits already match the binding and keep it.
+        func replaceDraft(with text: String) {
+            breakUndoCoalescing()
+            history.removeAllActions()
+            string = text
+            setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        }
+
+        // The window's Edit menu otherwise targets the window undo manager.
+        // Keep both menu actions and their key equivalents on the focused draft.
+        private var activeHistory: UndoManager? {
+            guard isEditable, !hasMarkedText(), let window, window.firstResponder === self,
+                  window.attachedSheet == nil else { return nil }
+            return history
+        }
+
+        @objc func undo(_ sender: Any?) { activeHistory?.undo() }
+        @objc func redo(_ sender: Any?) { activeHistory?.redo() }
+
+        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            switch item.action {
+            case #selector(undo(_:)): return activeHistory?.canUndo == true
+            case #selector(redo(_:)): return activeHistory?.canRedo == true
+            default: return super.validateUserInterfaceItem(item)
+            }
+        }
 
         func observeHistory() {
             for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {

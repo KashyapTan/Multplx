@@ -195,11 +195,11 @@ struct ComposerPromptSuggestionTests {
         field.doCommand(by: #selector(NSResponder.moveRight(_:)))
         try #require(field.string == prompt)
         try await view.wait(for: "accepted draft rendered") { field.accessibilityHelp()?.contains(prompt) != true }
-        field.undoManager?.undo()
+        try performEdit("undo:", in: field)
         let draft = controller.drafts.drafts(for: target).draft
         try #require(field.string.isEmpty && draft.text.isEmpty)
         try await view.wait(for: "undo restores hint") { field.accessibilityHelp()?.contains(prompt) == true }
-        field.undoManager?.redo()
+        try performEdit("redo:", in: field)
         #expect(field.string == prompt && draft.text == prompt)
         #expect(controller.drafts.drafts(for: main.target).draft.text.isEmpty)
         #expect(await peer.predictionReads == ["answer"])
@@ -324,10 +324,10 @@ struct ComposerPromptSuggestionTests {
         #expect(drafts.draft.text == suggestion.text && !drafts.draft.sending)
         #expect(view.window.firstResponder === field)
         try await view.wait(for: "accepted draft rendered") { field.accessibilityHelp()?.contains(suggestion.text) != true }
-        field.undoManager?.undo()
+        try performEdit("undo:", in: field)
         try #require(field.string.isEmpty && drafts.draft.text.isEmpty)
         try await view.wait(for: "undo restores prediction") { field.accessibilityHelp()?.contains(suggestion.text) == true }
-        field.undoManager?.redo()
+        try performEdit("redo:", in: field)
         #expect(field.string == suggestion.text && drafts.draft.text == suggestion.text)
         field.insertText("!", replacementRange: field.selectedRange())
         #expect(drafts.draft.text == suggestion.text + "!")
@@ -338,6 +338,16 @@ struct ComposerPromptSuggestionTests {
         field.doCommand(by: tab)
         #expect(drafts.deliveries.isEmpty && drafts.draft.text == suggestion.text)
         #expect(await peer.writes.isEmpty)
+    }
+
+    // Start at the first responder, as the Edit menu does. Calling the
+    // private undo manager directly would bypass command routing.
+    private func performEdit(_ name: String, in field: NSTextView) throws {
+        try #require(field.window?.firstResponder === field)
+        let action = NSSelectorFromString(name)
+        let item = NSMenuItem(title: name, action: action, keyEquivalent: "")
+        try #require(field.validateUserInterfaceItem(item))
+        try #require(field.tryToPerform(action, with: item))
     }
 
     private func tabKey(in window: NSWindow, repeated: Bool = false,
@@ -401,6 +411,32 @@ struct ComposerPromptSuggestionTests {
         #expect(await peer.writes.isEmpty)
     }
 
+    @Test func undoBelongsOnlyToTheFocusedCurrentDraft() async throws {
+        let agent = recipient("orchestrator")
+        let (controller, peer) = try await ChatFixture.open(projection(agent))
+        let host = try #require(controller.host)
+        defer { try? FileManager.default.removeItem(at: host.home.deletingLastPathComponent()) }
+        let draft = controller.drafts.drafts(for: agent.target).draft
+        let view = HostedView(ChatQueueComposer(controller: controller, agent: agent, canSend: true,
+                                                onDraftStateChanged: { _ in }).environment(host),
+                              width: 540, height: 150)
+        defer { view.close() }
+        let field = try #require(view.views(NSTextView.self).first { $0.isEditable })
+        let undo = NSMenuItem(title: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "")
+        try #require(view.window.makeFirstResponder(field))
+        field.insertText("A previous draft", replacementRange: field.selectedRange())
+        try await view.wait(for: "typed edit") { field.validateUserInterfaceItem(undo) }
+        try #require(view.window.makeFirstResponder(nil))
+        #expect(!field.validateUserInterfaceItem(undo))
+        try #require(view.window.makeFirstResponder(field))
+        #expect(field.validateUserInterfaceItem(undo))
+        draft.text = "New"
+        try await view.wait(for: "external draft replacement") { field.string == "New" }
+        #expect(!field.validateUserInterfaceItem(undo))
+        #expect(field.undoManager?.canUndo == false)
+        #expect(await peer.writes.isEmpty)
+    }
+
     @Test func focusAndMarkedTextRetainTabAndEscape() async throws {
         let agent = recipient("orchestrator")
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -426,6 +462,8 @@ struct ComposerPromptSuggestionTests {
         field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0),
                             replacementRange: NSRange(location: 0, length: 0))
         #expect(field.hasMarkedText())
+        let undo = NSMenuItem(title: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "")
+        #expect(!field.validateUserInterfaceItem(undo))
         #expect(!field.performKeyEquivalent(with: try tabKey(in: view.window)))
         #expect(field.delegate?.textView?(field, doCommandBy: tab) == false)
         let escape = #selector(NSResponder.cancelOperation(_:))

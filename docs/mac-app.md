@@ -459,6 +459,8 @@ Pending work, approvals, uploads and sensitive requests can prevent suggestions.
 Press Tab or Right Arrow, or click the Tab key beside a suggestion, to insert an editable draft.
 This never sends a message.
 Typing hides the suggestion. Clearing the draft or undoing the insertion brings it back.
+Use **Command-Z** to undo a draft edit and **Shift-Command-Z** to redo it.
+Sending a message clears that composer's undo history.
 Escape dismisses it for that reply across both views.
 
 Suggestions are held in memory.
@@ -528,6 +530,10 @@ Stopping or steering a parent leaves its workers running.
 To stop several turns, click the coordinator’s name in Chat and choose **Task → Task actions → Stop Team…** where available.
 Review the list before confirming.
 A saved message can still be waiting for capacity, provider access or a decision.
+
+The Mac app starts Cursor Agent without its background codebase helper so it releases the working folder between turns.
+Cursor’s semantic code search and language-server diagnostics are unavailable in these chats.
+Starting Cursor outside Multplx still uses your usual settings.
 
 ### Concurrent agents
 

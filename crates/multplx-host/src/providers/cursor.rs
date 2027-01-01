@@ -324,7 +324,10 @@ impl AdapterProtocol for Adapter {
             if !self.config.probe && self.mode() == "ask" {
                 args.extend(["--mode".into(), "ask".into()]);
             }
-            args.push("acp".into());
+            // Cursor's codebase worker can hold the checkout for five minutes
+            // after ACP exits, blocking the next turn's occupancy check. Skip
+            // it on every native ACP launch, including read-only predictions.
+            args.extend(["--disable-codebase-ref".into(), "acp".into()]);
             return args;
         }
         let mut args = vec![
