@@ -103,26 +103,27 @@ extension PortfolioSnapshot {
     // Resolve names once across the session, before a view hides any siblings.
     // Task IDs can repeat under different parents. The conversation ID is unique
     // in this snapshot and survives new turns. Individual threads use it as their task ID.
-    private static func distinguishThreads(_ tasks: inout [PortfolioTask]) {
-        let titles = Dictionary(grouping: tasks.indices) { tasks[$0].title }
+    static func threadSuffixes(_ agents: some Sequence<NativeAgent>) -> [String: String] {
+        var titles = [String: [String]]()
+        for agent in agents { titles[agent.name, default: []].append(agent.id) }
+        var suffixByID = [String: String]()
         for (title, group) in titles where group.count > 1 || title == GraphModel.rootTitle {
-            var pending = group.compactMap { index in
-                tasks[index].nativeAgent.map { (index: index, id: $0.id) }
-            }
+            var pending = group
             var width = 4
             while !pending.isEmpty {
-                let suffixes = Dictionary(grouping: pending) { $0.id.suffix(width) }
+                let suffixes = Dictionary(grouping: pending) { $0.suffix(width) }
                 pending.removeAll(keepingCapacity: true)
                 for (suffix, matches) in suffixes {
                     if matches.count == 1 {
-                        tasks[matches[0].index].threadSuffix = String(suffix)
-                    } else if matches.contains(where: { $0.id.count > width }) {
+                        suffixByID[matches[0]] = String(suffix)
+                    } else if matches.contains(where: { $0.count > width }) {
                         pending += matches
                     }
                 }
                 width += 1
             }
         }
+        return suffixByID
     }
 
     /// The host binds parentDelivered to the current assignment. An older report,
@@ -302,7 +303,10 @@ extension PortfolioSnapshot {
                     && (approvals.contains(target) || agent.pendingApplicationApproval == true)))
         }
 
-        Self.distinguishThreads(&tasks)
+        let suffixes = Self.threadSuffixes(tasks.lazy.compactMap(\.nativeAgent))
+        for index in tasks.indices {
+            tasks[index].threadSuffix = tasks[index].nativeAgent.flatMap { suffixes[$0.id] }
+        }
         self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,
                   projects: projects, attention: attention, artifacts: artifacts, primary: primary,
                   descendants: [], domains: [], nativeChildren: [],

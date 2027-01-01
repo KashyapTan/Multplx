@@ -7,6 +7,8 @@ struct ChatReference: Codable, Equatable, Identifiable, Sendable {
     let id, name, role, sessionTitle, state: String
     let updatedAtMs: UInt64
     let currentSession: Bool
+    // Presentation only. The address, persisted draft and wire payload remain unchanged.
+    var threadSuffix: String?
 
     enum CodingKeys: String, CodingKey {
         case id, name, role, state, sessionTitle = "session_title"
@@ -19,6 +21,13 @@ struct ChatReference: Codable, Equatable, Identifiable, Sendable {
 
     func matches(_ query: String) -> Bool {
         name.localizedCaseInsensitiveContains(query) || sessionTitle.localizedCaseInsensitiveContains(query)
+            || (threadSuffix != nil && title.localizedCaseInsensitiveContains(query))
+    }
+
+    func labeled(_ suffix: String?) -> Self {
+        var copy = self
+        copy.threadSuffix = currentSession && role != "orchestrator" ? suffix : nil
+        return copy
     }
 
     static func validate(_ references: [Self], for recipient: NativeAgent) throws {
@@ -35,12 +44,28 @@ extension NativeAgent {
     }
 }
 
+extension NativeHostSnapshot {
+    /// Include siblings with no shareable answer when choosing the suffix,
+    /// but only return labels for addresses the host has actually supplied.
+    var chatReferenceSuffixes: [String: String] {
+        let workers = agents.lazy.filter { $0.target.taskID != "main" && !isEmptyThread($0) }
+        let suffixes = PortfolioSnapshot.threadSuffixes(workers)
+        var labels = [String: String]()
+        for worker in workers {
+            if let suffix = suffixes[worker.id], let source = worker.chatReference, source.currentSession {
+                labels[source.id] = suffix
+            }
+        }
+        return labels
+    }
+}
+
 /// These results are only for the editor that requested them. They never
 /// extend the selected session's list of writable agents.
 struct ChatReferencePage: Decodable, Sendable {
     let ownerID, workspaceSessionID: String
     let cursor: UInt64
-    let rows: [ChatReference]
+    private(set) var rows: [ChatReference]
     let before: String?
 
     enum CodingKeys: String, CodingKey {
@@ -60,6 +85,7 @@ struct ChatReferencePage: Decodable, Sendable {
         // Refresh when verification finishes, including in earlier sessions,
         // without restarting the query on every streamed token.
         private let available: Set<String>
+        fileprivate let suffixes: [String: String]
         private let backgroundActive: UInt64?
 
         @MainActor init?(host: NativeHostStore?, agent: NativeAgent?, token: ComposerToken?, anchors: [String],
@@ -80,6 +106,7 @@ struct ChatReferencePage: Decodable, Sendable {
             self.query = query
             self.anchors = anchors
             available = Set(state.agents.compactMap(\.chatReference?.id))
+            suffixes = state.chatReferenceSuffixes
             backgroundActive = state.workspaceBackgroundActiveCount
         }
     }
@@ -108,13 +135,31 @@ struct ChatReferencePage: Decodable, Sendable {
                               query: search.query, before: search.anchors.last)
         let reply: Reply = try await host.request("search_chat_references", request, decodeInBackground: true)
         try Task.checkCancellation()
-        let page = reply.value
+        var page = reply.value
         guard current(), page.ownerID == source.ownerID, page.workspaceSessionID == search.session,
               page.cursor >= source.cursor, page.rows.count <= request.limit,
               page.rows.allSatisfy({ $0.valid && $0.id != agent.chatReference?.id }),
               Set(page.rows.map(\.id)).count == page.rows.count,
               page.before.map({ !$0.isEmpty && !search.anchors.contains($0) && !page.rows.isEmpty }) ?? true
         else { throw NativeHostError.stale }
+        page.rows = page.rows.map { $0.labeled(search.suffixes[$0.id]) }
+        // The host searches raw names. Also match visible local suffixes against
+        // the same shareable addresses as drag and drop. Keep host pagination intact.
+        if page.before == nil, page.rows.count < request.limit, search.anchors.isEmpty,
+           !search.query.isEmpty, !search.suffixes.isEmpty, let live = host.snapshot {
+            for worker in live.agents {
+                guard let chat = worker.chatReference, chat.valid, chat.currentSession,
+                      worker.id != agent.id, chat.id != agent.chatReference?.id,
+                      let suffix = search.suffixes[chat.id],
+                      !page.rows.contains(where: { $0.id == chat.id }) else { continue }
+                let row = chat.labeled(suffix)
+                if suffix.caseInsensitiveCompare(search.query) == .orderedSame
+                    || (search.query.contains(" ·") && row.title.localizedCaseInsensitiveContains(search.query)) {
+                    page.rows.append(row)
+                    if page.rows.count == request.limit { break }
+                }
+            }
+        }
         return page
     }
 }
