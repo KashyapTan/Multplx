@@ -29,6 +29,7 @@ struct SecretReviewDeadline: View {
 struct SecretUseRow: View {
     let ticket: SecretUseTicket
     let runIfAllowed: Bool
+    var threadTitle: String? = nil
     let open: () -> Void
     @State private var anchor = NSView()
 
@@ -47,7 +48,7 @@ struct SecretUseRow: View {
                         Text("Starts the saved action if Always allow still matches. Otherwise opens a review.")
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(verbatim: ticket.requester.name + " · " + ticket.request.alias)
+                    Text(verbatim: (threadTitle ?? ticket.requester.name) + " · " + ticket.request.alias)
                         .foregroundStyle(AstraStyle.muted).lineLimit(2)
                     SecretReviewDeadline(ticket.request)
                 }
@@ -70,6 +71,7 @@ private struct SecretReviewAnchor: NSViewRepresentable {
 
 struct SecretUseSheet: View {
     let decision: SecretUseDecision
+    var threadTitle: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var destination = SecretEntryHandle()
     @State private var invalidAddress = false
@@ -156,6 +158,11 @@ struct SecretUseSheet: View {
             if decision.review != nil {
                 Button("Change destination") { decision.edit() }
                     .accessibilityIdentifier("secret-use-edit")
+            } else if local, let program = decision.pendingProgram {
+                Button("Review destination") {
+                    Task { await decision.prepare(.local(program)) }
+                }
+                .accessibilityIdentifier("secret-use-review")
             } else if !local {
                 Button("Review destination", action: reviewAddress)
                     .accessibilityIdentifier("secret-use-review")
@@ -185,7 +192,7 @@ struct SecretUseSheet: View {
 
     private var identity: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: ticket.requester.name).font(.astra(.headline))
+            Text(verbatim: threadTitle ?? ticket.requester.name).font(.astra(.headline))
             Text(verbatim: [ticket.role, ticket.localAllowed ? "Full access" : "Workspace edit",
                             ticket.requester.fingerprint].joined(separator: " · "))
                 .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
@@ -205,14 +212,19 @@ struct SecretUseSheet: View {
             }
             .labelsHidden().pickerStyle(.segmented).astraControlHover()
             .accessibilityIdentifier("secret-use-kind")
+            .onChange(of: local) { decision.edit() }
         }
         if local && ticket.localAllowed {
             Text("Choose a trusted program. It can read, keep or forward the secret.")
                 .fixedSize(horizontal: false, vertical: true)
-            SecretLocalProgramPicker { program in
+            SecretLocalProgramPicker(anchor: anchor, onChoose: { decision.edit() }) { program in
                 Task { await decision.prepare(.local(program)) }
             }
             .disabled(busy)
+            if let program = decision.pendingProgram {
+                Text(verbatim: URL(fileURLWithPath: program.path).lastPathComponent)
+                    .lineLimit(1).truncationMode(.middle)
+            }
         } else {
             Text("Send the secret as a bearer token in an HTTPS GET. Only use a website you trust.")
                 .fixedSize(horizontal: false, vertical: true)

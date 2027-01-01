@@ -276,6 +276,9 @@ impl Chat {
         );
         self.close_steers();
         if let Some(execution) = self.execution.as_mut() {
+            // Preserve the receipts for recovery, but close this turn's live
+            // image reader. Otherwise our own descriptor fences the checkout.
+            execution.image_output = None;
             execution.failure = Some(reason.clone());
         }
         if self.compacting() {

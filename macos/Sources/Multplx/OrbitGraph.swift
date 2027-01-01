@@ -74,7 +74,7 @@ struct OrbitGraph: View {
                         AstraLabel("Show full graph", icon: "circle-x").lineLimit(1)
                     }
                     .buttonStyle(AstraButtonStyle())
-                    .help("Clear focus on " + node.title)
+                    .help("Clear focus on " + node.threadTitle)
                     .accessibilityLabel("Show full graph")
                 }
             }
@@ -208,7 +208,7 @@ struct OrbitFilters: Equatable {
             if node.graphHidden && "Hidden from graph".localizedCaseInsensitiveContains(value) { return true }
             let design = OrbitCatalog.name(index: model.orbitIndices[node.id] ?? -1)
             let worker = node.hostAgent?.isIndividual == true ? node.task?.role : nil
-            let fields: [String?] = [node.title, node.hostAgent?.name, node.task?.title, node.subtitle, worker,
+            let fields: [String?] = [node.threadTitle, node.hostAgent?.name, node.task?.title, node.subtitle, worker,
                                      node.role, node.statusLabel, node.task?.taskID, design, node.task?.boardStatus.label]
             return fields.contains { $0?.localizedStandardContains(value) == true }
         }
@@ -431,7 +431,7 @@ struct OrbitFinder: View {
                 OrbitAvatar(index: model.orbitIndex(for: node.id), size: 26)
                     .frame(width: 30, height: 30)
                     .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 8))
-                Text(verbatim: node.title).lineLimit(1).truncationMode(.middle).help(node.title)
+                Text(verbatim: node.threadTitle).lineLimit(1).truncationMode(.middle).help(node.threadTitle)
                 Spacer(minLength: 4)
                 Text(verbatim: status)
                     .font(.astra(.caption)).foregroundStyle(AstraStyle.muted).lineLimit(1)
@@ -443,7 +443,7 @@ struct OrbitFinder: View {
         }
         .astraButtonStyle(.plain)
         .accessibilityIdentifier("orbit-open-\(node.id)")
-        .accessibilityLabel(Text(verbatim: node.title))
+        .accessibilityLabel(Text(verbatim: node.threadTitle))
         .accessibilityValue(Text(verbatim: status))
         .accessibilityHint(node.graphHidden ? "Hidden from graph" : "")
         .accessibilityAddTraits(selectedID == node.id ? .isSelected : [])

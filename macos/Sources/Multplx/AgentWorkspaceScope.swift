@@ -66,6 +66,7 @@ struct AgentWorkspaceScope {
     }
 
     func recipient(_ node: GraphNode) -> String {
+        if let task = node.task, task.threadSuffix != nil { return task.threadTitle }
         guard model.nodes.contains(where: { $0.id != node.id && $0.title == node.title }),
               let agent = node.hostAgent else { return node.title }
         return "\(node.title) · \(agent.id)"

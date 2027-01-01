@@ -107,7 +107,7 @@ struct OrbitInbox: View {
             secretReview = nil
         }
         .sheet(item: $secretReview, onDismiss: finishDetail) { decision in
-            SecretUseSheet(decision: decision)
+            SecretUseSheet(decision: decision, threadTitle: decision.ticket.threadTitle(in: workspace.store.snapshot))
         }
         .modelRequestSheet(decisions: workspace.chat.modelDecisions, selection: $modelReview, onDismiss: finishDetail)
         .onChange(of: modelReview?.request.id) { _, key in
@@ -256,7 +256,8 @@ struct OrbitInbox: View {
                             SecretUseResultRow(receipt: receipt)
                         case .secret(let ticket):
                             let deferred = workspace.inbox.secrets.deferred(ticket)
-                            SecretUseRow(ticket: ticket, runIfAllowed: deferred) {
+                            SecretUseRow(ticket: ticket, runIfAllowed: deferred,
+                                         threadTitle: ticket.threadTitle(in: workspace.store.snapshot)) {
                                 Task {
                                     guard !childOpen, let decision = await workspace.inbox.secrets.open(
                                         ticket, runIfAllowed: deferred), !childOpen else { return }

@@ -3,6 +3,8 @@ import SwiftUI
 /// A native file choice only prepares the review. It never starts a program.
 @MainActor
 struct SecretLocalProgramPicker: View {
+    let anchor: NSView
+    let onChoose: @MainActor () -> Void
     let onSelect: @MainActor (SecretLocalProgram) -> Void
     @State private var panel: NSOpenPanel?
     @State private var checking: Task<Void, Never>?
@@ -31,7 +33,9 @@ struct SecretLocalProgramPicker: View {
     }
 
     private func choose() {
-        guard panel == nil, checking == nil else { return }
+        guard panel == nil, checking == nil, let window = anchor.window,
+              window.isVisible, window.attachedSheet == nil else { return }
+        onChoose()
         failed = false
         let picker = NSOpenPanel()
         picker.title = "Choose a trusted program"
@@ -43,7 +47,7 @@ struct SecretLocalProgramPicker: View {
         picker.canCreateDirectories = false
         picker.resolvesAliases = false
         panel = picker
-        picker.begin { response in
+        picker.beginSheetModal(for: window) { response in
             guard panel === picker else { return }
             panel = nil
             guard response == .OK, let url = picker.url else { return }

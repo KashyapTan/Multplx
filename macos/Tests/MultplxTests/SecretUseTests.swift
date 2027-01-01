@@ -8,6 +8,24 @@ import Testing
     private let destination = SecretActionRecipient.https("https://api.example.org/stats")
     private let sequence = ["claim", "private_https_execute", "finish"]
 
+    @Test func duplicateThreadNameIdentifiesTheExactRequesterWithoutChangingPermission() async throws {
+        let f = try await SecretUseFixture()
+        await f.peer.requestFromMatchingThreads()
+        await f.host.refresh()
+        let decision = try await f.decision()
+        var display = try #require(f.host.snapshot)
+        let portfolio = try PortfolioSnapshot(native: display, home: AgentFixture.home)
+        #expect(decision.ticket.threadTitle(in: portfolio) == "New conversation · 98CD")
+        display.agents.removeLast()
+        let stale = try PortfolioSnapshot(native: display, home: AgentFixture.home)
+        #expect(decision.ticket.threadTitle(in: stale) == nil)
+        await decision.prepare(destination)
+        let review = try #require(decision.review)
+        #expect(review.requester.name == "New conversation")
+        #expect(review.requester == decision.ticket.requester)
+        #expect(await f.peer.calls.isEmpty)
+    }
+
     @Test func reviewDeadlineUsesTheOriginalHostExpiryAcrossReopens() async throws {
         let f = try await SecretUseFixture()
         await f.peer.changePhase("pending", lifetime: 32_125)

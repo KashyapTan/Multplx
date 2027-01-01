@@ -31,6 +31,57 @@ pub(super) fn check_owner(s: &Value, task: &str, child: &str) {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the controlled provider"]
+fn verify_interrupted_thread_releases_its_own_pin_but_respects_other_readers() {
+    let lab = Lab::new();
+    let source = project(&lab);
+    let mut h = lab.connected();
+    h.main(json!({"op":"add_project","path":source}));
+    let s = h.read("snapshot");
+    let receipt = h.main(json!({"op":"create_worker_thread","id":"owner",
+        "expected_workspace_session_id":s["workspace_session_id"],"project_id":s["projects"][0]["id"]}));
+    let owner = receipt["message"].as_str().unwrap();
+    lab.mark("observe-side-checkout");
+    send(&mut h, owner, "controlled held tool");
+    let active = h.until(|s| {
+        agent(s, owner)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["id"].as_str().unwrap().ends_with(":tool:lost-call") && row["status"] == "sent"
+            })
+    });
+    let working = &agent(&active, owner)["target"];
+    let event = lab
+        .events()
+        .into_iter()
+        .find(|e| e["event"] == "checkout")
+        .unwrap();
+    let cwd = PathBuf::from(event["data"].as_str().unwrap());
+    assert_ne!(cwd, source);
+    let reader = fs::File::open(&cwd).unwrap();
+    send(&mut h, owner, "keep this draft");
+    lab.mark("drop-active");
+    let exited = h.until(|s| agent(s, owner)["turn_verification"] == "exited_unconfirmed");
+    lab.no_children();
+    assert_eq!(agent(&exited, owner)["target"], *working);
+    h.reject(json!({"op":"reconcile","target":working}));
+    drop(reader);
+    h.accept(json!({"op":"reconcile","target":working}));
+    let recovered = h.read("snapshot");
+    let worker = agent(&recovered, owner);
+    assert_eq!(worker["state"], "interrupted");
+    assert_eq!(worker["paused"], true);
+    assert_eq!(worker["queue"], agent(&exited, owner)["queue"]);
+    assert_eq!(worker["queue"][0]["text"], "keep this draft");
+    assert_eq!(lab.inputs(), ["controlled held tool"]);
+    assert_eq!(agent(&recovered, "main")["messages"], json!([]));
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the controlled provider"]
 fn a_busy_thread_receives_its_own_verified_result_once_even_when_hidden() {
     let lab = Lab::new();
     let mut host = lab.connected();

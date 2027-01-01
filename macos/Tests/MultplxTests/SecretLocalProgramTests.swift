@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
@@ -74,6 +75,42 @@ struct SecretLocalProgramTests {
         try file.close()
         #expect(!replacement.isCurrent)
         #expect(SecretLocalProgram(selected: url) == nil)
+    }
+
+    @Test @MainActor func choosingAProgramWhileThePanelReturnsFocusPreservesOnlyTheSelection() async throws {
+        let folder = try workspace()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try build(in: folder)
+        let program = try #require(SecretLocalProgram(selected: url))
+        let fixture = try await SecretUseFixture(child: true)
+        let decision = try await fixture.decision()
+        let view = HostedView(SecretUseSheet(decision: decision).environment(\.accessibilityEnabled, true),
+                              width: 488, height: 454)
+        defer { view.close() }
+        try await view.wait(for: "local program destination") {
+            view.widgetElements().contains { $0.label == "Local program" }
+        }
+        let segment = try #require(view.widgetElements().first { $0.label == "Local program" }?.frame)
+        let frame = view.host.convert(view.window.convertFromScreen(segment), from: nil)
+        try view.click(CGPoint(x: frame.midX, y: frame.midY))
+        try await view.wait(for: "local program picker") {
+            view.widgetElements().contains { $0.id == "secret-local-program-picker" }
+        }
+        fixture.presence.interrupted(Notification(name: NSApplication.willResignActiveNotification))
+        await decision.prepare(.local(program))
+        #expect(decision.review == nil)
+        fixture.presence.activated(Notification(name: NSWindow.didBecomeKeyNotification))
+        #expect(decision.review == nil)
+        #expect(await fixture.peer.calls.isEmpty)
+        try await view.pressWidget("Review destination")
+        try await view.wait(for: "review of exact program") { decision.review?.recipient == .local(program) }
+        #expect(await fixture.peer.calls.isEmpty)
+        decision.edit()
+        try await view.wait(for: "selection cleared") {
+            !view.widgetElements().contains { $0.id == "secret-use-review" }
+        }
+        await decision.deny()
+        #expect(await fixture.peer.calls == ["decline"])
     }
 
     @Test func rejectsUnsafeSelectionsAndUntrustedDecodedMetadata() throws {

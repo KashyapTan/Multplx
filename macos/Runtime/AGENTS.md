@@ -30,7 +30,7 @@ Use ordinary language fences for source examples.
 For `mx_application`, encode `request` as a JSON object string.
 When asked to use a secret, pass its exact alias in `{"action":"invoke","operation":"use_secret","arguments":{"alias":"ALIAS"}}`.
 Never guess, ask for values or add commands or destinations.
-Expect status only.
+Expect status only. Wait for the same call to finish before ending your turn, even while approval is pending.
 Never retry or reroute.
 Stop if declined.
 If failed, unavailable or unconfirmed, it may have run.

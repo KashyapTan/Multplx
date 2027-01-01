@@ -98,6 +98,7 @@ import Observation
     private let deadline: ContinuousClock.Instant
     private(set) var stage = Stage.initial
     private(set) var review: SecretActionReview?
+    private(set) var pendingProgram: SecretLocalProgram?
     private(set) var unavailable = false
     private(set) var approving = false
     private(set) var outcome: SecretUseOutcome?
@@ -132,6 +133,7 @@ import Observation
     func requireFreshReview() {
         guard replaceable else { return }
         review = nil
+        pendingProgram = nil
         stage = .waiting
     }
 
@@ -141,6 +143,7 @@ import Observation
 
     private func close() {
         review = nil
+        pendingProgram = nil
         stage = .closed
     }
 
@@ -172,21 +175,31 @@ import Observation
     func edit() {
         guard stage == .waiting, ready else { return }
         review = nil
+        pendingProgram = nil
         unavailable = false
     }
 
     func prepare(_ recipient: SecretActionRecipient) async {
-        guard stage == .waiting, review == nil, ready, let lease = presence.lease else { return }
+        guard stage == .waiting, review == nil, current else { return }
         switch recipient {
-        case .https(let url): guard SecretActionReview.validDestination(url) else { return }
-        case .local: guard ticket.localAllowed else { return }
+        case .https(let url):
+            guard SecretActionReview.validDestination(url) else { return }
+            pendingProgram = nil
+        case .local(let program):
+            guard ticket.localAllowed else { return }
+            // A file panel can complete before the sheet regains key status.
+            // Retain only the selection. A new click must obtain a fresh lease
+            // and revalidate the executable if preparation was interrupted.
+            pendingProgram = program
         }
+        guard ready, let lease = presence.lease else { return }
         stage = .preparing
         let value = try? await vault.agentAction(alias: ticket.request.alias, recipient: recipient, requestID: id,
                                                 requester: ticket.requester, in: ticket.owner)
         let refreshed = await ticket.ready(in: host)
         guard stage == .preparing else { return }
         guard refreshed, lease.current, ready else { stage = .waiting; return }
+        pendingProgram = nil
         if let value, value.requiredApproval == nil, value.recipient == recipient, ticket.accepts(value) {
             review = value
         } else {
