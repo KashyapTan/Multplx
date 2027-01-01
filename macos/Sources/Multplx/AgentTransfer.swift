@@ -67,9 +67,10 @@ struct AgentTransfer: Encodable, Identifiable, Sendable {
             throw WorkspaceFailure("Review the saved draft before transferring this assignment.")
         }
         guard host.isReady, let current = host.snapshot, isCurrent(in: current) else { throw NativeHostError.stale }
-        guard host.pendingAgentActions[target] == nil, host.pendingTransfers.insert(target).inserted else {
+        guard !host.hasPendingAssignmentChange(target) else {
             throw NativeHostError.overloaded
         }
+        host.pendingTransfers.insert(target)
         defer { host.pendingTransfers.remove(target) }
         let receipt: NativeReceipt = try await host.request("transfer", self, id: id.uuidString)
         guard receipt.status == "saved", receipt.id == id.uuidString else {
@@ -110,7 +111,8 @@ struct AgentTransferButton: View {
                     }
                 })
                 .id([first.target, first.previousParent] + choices.map(\.parent))
-                .fixedSize().disabled(working || host.pendingAgentActions[agent.target] != nil || submission == .uncertain || !host.hasLiveSnapshot)
+                .fixedSize().disabled(working || host.hasPendingAssignmentChange(agent.target) ||
+                                      submission == .uncertain || !host.hasLiveSnapshot)
                 .accessibilityIdentifier("agent-transfer")
             }
             if working {

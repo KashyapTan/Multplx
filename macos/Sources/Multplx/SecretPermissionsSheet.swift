@@ -102,7 +102,15 @@ struct SecretPermissionsSheet: View {
         Button { model.review(entry) } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: entry.requester.name).fontWeight(.medium).lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(verbatim: entry.requester.name).fontWeight(.medium).lineLimit(2)
+                        if model.hasNamesake(entry.requester) {
+                            Text(verbatim: entry.requester.fingerprint)
+                                .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                                .fixedSize()
+                                .accessibilityLabel("Agent ID \(entry.requester.fingerprint)")
+                        }
+                    }
                     Text(verbatim: entry.recipient.reviewDestination ?? "Unavailable recipient")
                         .lineLimit(1).truncationMode(.middle)
                         .font(SettingsLayout.secondaryFont).foregroundStyle(AstraStyle.muted)

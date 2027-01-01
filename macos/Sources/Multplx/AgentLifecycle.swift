@@ -19,7 +19,7 @@ struct AgentLifecycle: View {
     }
 
     private var pending: Bool {
-        working || host.pendingAgentActions[agent.target] != nil || host.pendingTransfers.contains(agent.target)
+        working || host.hasPendingAssignmentChange(agent.target)
     }
 
     var body: some View {

@@ -8,6 +8,37 @@ import Testing
     private let destination = SecretActionRecipient.https("https://api.example.org/stats")
     private let sequence = ["claim", "private_https_execute", "finish"]
 
+    @Test func resultKeepsTheReviewedThreadNameWhenItsTurnEnds() async throws {
+        struct Review: View {
+            let decision: SecretUseDecision
+            let title: String
+            var body: some View {
+                // Once the turn ends, its exact target leaves the portfolio.
+                SecretUseSheet(decision: decision, threadTitle: decision.outcome == nil ? title : nil)
+            }
+        }
+        let f = try await SecretUseFixture()
+        await f.peer.requestFromMatchingThreads()
+        await f.host.refresh()
+        let decision = try await f.decision()
+        let snapshot = try PortfolioSnapshot(native: #require(f.host.snapshot), home: AgentFixture.home)
+        let title = try #require(decision.ticket.threadTitle(in: snapshot))
+        await decision.prepare(destination)
+        let view = HostedView(Review(decision: decision, title: title).environment(\.accessibilityEnabled, true),
+                              width: 488, height: 454)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        func text() -> String {
+            view.widgetElements(scanVisibleContent: true).map { $0.label + " " + $0.value }.joined(separator: " ")
+        }
+        try await view.wait(for: "thread-specific approval") { text().contains(title) }
+        let confirm = try #require(view.widgetElements().first { $0.id == "secret-use-once" })
+        try confirm.press()
+        try await view.wait(for: "action result") { text().contains("The action succeeded") }
+        #expect(text().contains(title))
+        #expect(await f.peer.calls == sequence)
+    }
+
     @Test func duplicateThreadNameIdentifiesTheExactRequesterWithoutChangingPermission() async throws {
         let f = try await SecretUseFixture()
         await f.peer.requestFromMatchingThreads()

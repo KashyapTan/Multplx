@@ -15,7 +15,7 @@ struct AgentHandoffButton: View {
         .accessibilityHint("Choose a model to continue this task")
         .accessibilityIdentifier("agent-handoff")
         .disabled(!host.hasLiveSnapshot || review.current(in: host.snapshot) == nil ||
-                  review.source.handoffPending || host.pendingTransfers.contains(review.id))
+                  review.source.handoffPending || host.hasPendingAssignmentChange(review.id))
         .sheet(item: $presented) {
             AgentHandoffPicker(review: $0, host: host, controller: controller)
         }

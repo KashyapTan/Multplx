@@ -77,6 +77,7 @@ struct SecretUseSheet: View {
     @State private var invalidAddress = false
     @State private var local = false
     @State private var anchor = NSView()
+    @State private var approvedTitle: String?
 
     private var ticket: SecretUseTicket { decision.ticket }
     private var busy: Bool { decision.stage != .waiting || !decision.ready }
@@ -186,13 +187,17 @@ struct SecretUseSheet: View {
         Task {
             guard let window = anchor.window, window.isKeyWindow, window.isVisible,
                   !window.isMiniaturized, !anchor.isHiddenOrHasHiddenAncestor else { return }
+            // The host can release this exact turn before the result is
+            // shown. Keep its reviewed label only for this sheet's result.
+            approvedTitle = threadTitle
             await decision.allow(review, always: always)
         }
     }
 
     private var identity: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: threadTitle ?? ticket.requester.name).font(.astra(.headline))
+            Text(verbatim: (decision.approving ? approvedTitle : threadTitle) ?? ticket.requester.name)
+                .font(.astra(.headline))
             Text(verbatim: [ticket.role, ticket.localAllowed ? "Full access" : "Workspace edit",
                             ticket.requester.fingerprint].joined(separator: " · "))
                 .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)

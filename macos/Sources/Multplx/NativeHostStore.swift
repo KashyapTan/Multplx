@@ -18,6 +18,18 @@ import HostBridge
     let compactions = ContextCompactions()
     var pendingAgentActions: [NativeTarget: AgentAction] = [:]
     var pendingTransfers = Set<NativeTarget>()
+    var pendingRecoveries = Set<NativeTarget>()
+
+    // The successor can be visible before the receipt has verified it and
+    // moved the draft. Only the original or its exact recovery waits.
+    func isRecovering(_ target: NativeTarget) -> Bool {
+        pendingRecoveries.contains { target == $0 || target.isRecovery(of: $0) }
+    }
+
+    func hasPendingAssignmentChange(_ target: NativeTarget) -> Bool {
+        pendingAgentActions[target] != nil || pendingTransfers.contains(target) || isRecovering(target)
+    }
+
     let threadCreation = WorkerThreadCreation()
     private(set) var snapshot: NativeHostSnapshot? {
         get {

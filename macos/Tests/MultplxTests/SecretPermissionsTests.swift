@@ -14,7 +14,7 @@ struct SecretPermissionsTests {
 
     /// Install previously reviewed metadata directly in a private in-memory
     /// test store. No application store, agent request or delivery is involved.
-    private func fixture() async throws -> (WidgetSecretVault, WidgetSecretRecord) {
+    private func fixture(sameDestination: Bool = false) async throws -> (WidgetSecretVault, WidgetSecretRecord) {
         let store = WidgetSessionSecrets()
         let vault = WidgetSecretVault(storage: .session, store: store)
         let input = WidgetSecretInput(bytes: Data(repeating: 76, count: 32))
@@ -22,7 +22,8 @@ struct SecretPermissionsTests {
         let item = try #require(store.list(scope.home).first)
         let policy = try WidgetSecretPolicy(alias: item.alias, credentialID: item.credentialID, in: scope)
             .remembering(requester("a"), recipient: recipient, mode: .ask, in: scope)
-            .remembering(requester("b"), recipient: other, mode: .always, in: scope)
+            .remembering(requester("b"), recipient: sameDestination ? recipient : other,
+                         mode: sameDestination ? .ask : .always, in: scope)
         try store.update(scope.home, item, to: item.replacingPolicy(policy), value: nil)
         let record = try #require(try await vault.list(in: scope).first)
         return (vault, record)
@@ -73,6 +74,26 @@ struct SecretPermissionsTests {
         #expect(await third.apply(.revoke, confirming: revised))
         let remaining = try await current(vault)
         #expect(remaining.entries == [otherAgent] && remaining.record.id == first.record.id)
+        #expect(!remaining.hasNamesake(otherAgent.requester))
+    }
+
+    @Test func sameNameAndDestinationExposeDistinctPermissionRows() async throws {
+        let (vault, _) = try await fixture(sameDestination: true)
+        let model = try await current(vault)
+        let view = HostedView(SecretPermissionsSheet(model: model).environment(\.accessibilityEnabled, true),
+                              width: 506, height: 400)
+        defer { view.close() }
+        func rows() -> [HostedWidgetElement] {
+            view.widgetElements().filter { $0.role == .button && $0.label.contains("Worker") }
+        }
+        try await view.wait(for: "both matching permission rows") { rows().count == 2 }
+        let labels = rows().map(\.label)
+        #expect(Set(labels).count == 2)
+        for id in ["a", "b"] {
+            let actor = requester(id)
+            #expect(labels.filter { $0.contains(actor.fingerprint) }.count == 1)
+            #expect(!labels.contains { $0.contains(actor.principal) })
+        }
     }
 
     @Test func backgroundOrStaleReviewsCannotUpgradeAccess() async throws {

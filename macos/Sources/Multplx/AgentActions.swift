@@ -235,7 +235,7 @@ enum AgentAction: String, CaseIterable, Identifiable {
                  reviewed: AgentResume? = nil) async throws -> NativeReceipt {
         guard host.isReady, let snapshot = host.snapshot,
               Self.available(for: target, in: snapshot).contains(self) else { throw NativeHostError.stale }
-        guard host.pendingAgentActions[target] == nil, !host.pendingTransfers.contains(target) else {
+        guard !host.hasPendingAssignmentChange(target) else {
             throw WorkspaceFailure("An assignment change is already waiting for confirmation.")
         }
         host.pendingAgentActions[target] = self

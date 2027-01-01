@@ -249,7 +249,7 @@ struct ChatActionScope: Hashable {
     private func queueAgent(_ target: NativeTarget) -> NativeAgent? {
         guard target.ownerID == snapshot?.ownerID,
               let agent = agent(for: target), agent.target == target, !agent.archived, !agent.handoffPending,
-              !writing.contains(ChatActionScope(target)) else { return nil }
+              !writing.contains(ChatActionScope(target)), host?.isRecovering(target) != true else { return nil }
         return agent
     }
 
@@ -277,9 +277,10 @@ struct ChatActionScope: Hashable {
         let editor = drafts.drafts(for: target)
         guard sending[target.conversationID] == nil, !writing.contains(key),
               !editor.managing, !editor.current.busy, !editor.current.changingSettings,
-              host.pendingAgentActions[target] == nil, host.pendingTransfers.insert(target).inserted else {
+              !host.hasPendingAssignmentChange(target) else {
             throw NativeHostError.overloaded
         }
+        host.pendingTransfers.insert(target)
         writing.insert(key)
         defer {
             writing.remove(key)
@@ -345,9 +346,12 @@ struct ChatActionScope: Hashable {
     /// operation has no message, answer, permission or resume payload.
     func reconcile(_ target: NativeTarget) async throws {
         try await perform(target, recovery: true) { host in
-            guard let previous = host.snapshot?.chatAgents.first(where: { $0.target == target }) else {
+            guard !host.hasPendingAssignmentChange(target),
+                  let previous = host.snapshot?.chatAgents.first(where: { $0.target == target }) else {
                 throw NativeHostError.stale
             }
+            host.pendingRecoveries.insert(target)
+            defer { host.pendingRecoveries.remove(target) }
             let receipt: NativeReceipt = try await host.request("reconcile", NativeTargetPayload(target: target))
             // An unrelated worker may already have advanced the write fence.
             // This receipt can carry a draft to its verified paused successor.

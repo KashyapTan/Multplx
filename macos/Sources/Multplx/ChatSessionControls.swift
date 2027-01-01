@@ -171,8 +171,11 @@ private struct SessionActions: View {
                 .disabled(!writable || target != agent.target || !controller.canDisplayRecovery(target))
                 .accessibilityIdentifier("chat-confirm-recovery")
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Multplx will check that \(agent.name) has stopped. Earlier actions may have taken effect. Recovery keeps your history and drafts, leaves queued messages paused and never approves or repeats a request.")
+        } message: { target in
+            let title = workspace?.store.snapshot?.tasks.first {
+                $0.nativeTarget == target && $0.threadSuffix != nil
+            }?.threadTitle ?? agent.name
+            Text("Multplx will check that \(title) has stopped. Earlier actions may have taken effect. Recovery keeps your history and drafts, leaves queued messages paused and never approves or repeats a request.")
         }
     }
 }
