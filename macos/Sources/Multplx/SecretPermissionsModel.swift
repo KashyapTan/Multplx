@@ -75,6 +75,12 @@ final class SecretPermissionsModel {
         }
     }
 
+    func hasNamesake(_ requester: SecretActionRequester) -> Bool {
+        entries?.contains { entry in
+            entry.requester.name == requester.name && entry.requester.principal != requester.principal
+        } == true
+    }
+
     func review(_ permission: WidgetSecretPermission) {
         guard current, !saving, !forgettingAll, selection == nil, entries?.contains(permission) == true else { return }
         selection = permission

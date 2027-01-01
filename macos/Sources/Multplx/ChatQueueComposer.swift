@@ -76,6 +76,7 @@ struct ChatQueueComposer: View {
 
     var body: some View {
         let drafts = controller.drafts.drafts(for: agent?.target)
+        let recovering = agent.flatMap { controller.host?.isRecovering($0.target) } ?? false
         // A held edit belongs to the full transcript. Closing it leaves the
         // ordinary home draft available, without silently saving the edit.
         let message = compact ? drafts.draft : drafts.current
@@ -164,7 +165,7 @@ struct ChatQueueComposer: View {
             }
             // A separate AppKit editor and undo history for each message.
             .id(ObjectIdentifier(message))
-            .disabled(drafts.managing && editing)
+            .disabled(recovering || (drafts.managing && editing))
             .task(id: prepare) {
                 guard let prepare, let host = controller.host else { return }
                 await controller.threadSuggestions.prepare(prepare, host: host)

@@ -133,6 +133,16 @@ import Testing
         recovered.paused = true
         recovered.queue = interrupted.queue
         recovered.messages = [.init(id: "prior", role: "system", text: original.text, status: "uncertain")]
+        // The host publishes the successor before the reconcile receipt
+        // returns to Chat. Inspect this exact gap without relying on timing.
+        var earlyResume: Bool?
+        chat.host?.addObserver { [weak chat] snapshot in
+            guard let chat, snapshot.main?.target == next, earlyResume == nil else { return }
+            earlyResume = chat.canDisplayQueueManagement(next)
+            #expect(chat.host?.hasPendingAssignmentChange(next) == true)
+            #expect(chat.host?.hasPendingAssignmentChange(worker.target) == false)
+            #expect(chat.canDisplayQueueManagement(worker.target))
+        }
         await peer.afterWrite(ChatFixture.projection([recovered, worker]))
         if overtaken {
             // The receipt and its paused successor are at cursor 2. Only the
@@ -156,6 +166,9 @@ import Testing
         } else {
             try await chat.reconcile(interrupted.target)
         }
+        #expect(earlyResume == false)
+        #expect(chat.host?.hasPendingAssignmentChange(next) == false)
+        #expect(chat.canDisplayQueueManagement(next))
         #expect(chat.main?.queue == interrupted.queue)
         #expect(chat.main?.canResumeQueue == true)
         #expect(!chat.canSend(recovered))
@@ -206,6 +219,7 @@ import Testing
         if change == "parent" { next.parentID = "changed" }
         await peer.afterWrite(ChatFixture.projection([main, next], readOnly: change == "readOnly"))
         await #expect(throws: ChatFailure.self) { try await chat.reconcile(prior.target) }
+        #expect(chat.host?.pendingRecoveries.isEmpty == true)
         #expect(chat.drafts.drafts(for: prior.target).draft.text == "Keep private")
         #expect(!chat.drafts.hasInput(for: target))
         #expect(chat.displayedAgent(for: prior.target) == nil)
@@ -278,6 +292,40 @@ extension ChatRecoveryTests {
         next.messages.append(.init(id: "recovery:" + target.executionID, role: "system",
                                    text: "Review changes before repeating the request.", status: "uncertain"))
         return next
+    }
+
+    @Test func recoveryConfirmsTheSameThreadAsTheSidebar() async throws {
+        var snapshot = AgentFixture.snapshot()
+        for number in [1234, 5678] {
+            let target = IndividualThreadGraphTests.thread(number, busy: true).target
+            var thread = NativeAgent(target: target, name: "New conversation", role: "worker",
+                                     provider: "codex", state: "uncertain")
+            thread.turnVerification = "owner_lost"
+            thread.paused = true
+            snapshot.agents.append(thread)
+        }
+        let worker = try #require(snapshot.agents.last)
+        let peer = ChatPeer(snapshot)
+        let host = NativeHostStore(home: AgentFixture.home, transport: peer)
+        let workspace = Workspace(demo: false, host: host)
+        await host.refresh()
+        let expected = try #require(workspace.store.snapshot?.tasks.first { $0.nativeTarget == worker.target }?.threadTitle)
+        #expect(expected == "New conversation · 5678")
+        let view = HostedView(ChatSessionControls(controller: workspace.chat, agent: worker, writable: true)
+            .environment(workspace).environment(\.accessibilityEnabled, true), width: 540, height: 140)
+        defer { view.close() }
+        view.window.setFrameOrigin(NSPoint(x: -12_000, y: -12_000))
+        try await view.pressWidget("Recover Conversation…")
+        try await view.wait(for: "recovery confirmation") { view.window.attachedSheet?.defaultButtonCell != nil }
+        let sheet = try #require(view.window.attachedSheet)
+        defer { view.window.endSheet(sheet) }
+        let content = try #require(sheet.contentView)
+        func mentionsThread(_ item: NSView) -> Bool {
+            if let field = item as? NSTextField, field.stringValue.contains(expected) { return true }
+            return item.subviews.contains(where: mentionsThread)
+        }
+        #expect(mentionsThread(content))
+        #expect(await peer.writes.isEmpty)
     }
 
     @Test(arguments: [false, true])
