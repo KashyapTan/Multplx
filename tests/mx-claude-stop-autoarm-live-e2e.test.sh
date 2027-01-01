@@ -27,7 +27,7 @@ fail() {
 command -v claude >/dev/null 2>&1 || fail "claude not found"
 
 LAB="$ROOT/.claude-autoarm-live-e2e.$$"
-PROJECT="$LAB/project"
+PROJECT="$LAB/package/runtime"
 HOME_DIR="$LAB/fmhome"
 LIVE_OWNER_HOME="$LAB/live-owner-home"
 TRANSCRIPT="$LAB/claude.jsonl"
@@ -39,11 +39,10 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$LAB"
-# git clone of this worktree carries only committed state, so copy the
-# working-tree surfaces under test (same pattern as the continuity live E2E).
-git clone -q "$ROOT" "$PROJECT"
-cp -R "$ROOT/bin/." "$PROJECT/bin/"
-cp "$ROOT/.claude/settings.json" "$PROJECT/.claude/settings.json"
+# Exercise the installed instructions and provider hooks in a disposable project.
+"$ROOT/bin/mx-release-package.sh" "$LAB/package" "${MX_RUST_BIN:-$ROOT/target/release/mx}" >/dev/null \
+  || fail "could not stage the CLI runtime"
+git init -q "$PROJECT" || fail "could not initialize the runtime fixture"
 # The lab keeps the real tracked .claude/settings.json SessionStart nudge,
 # Stop guard, and asyncRewake auto-arm registration.
 # The only local hook records model-issued Bash calls without acquiring the

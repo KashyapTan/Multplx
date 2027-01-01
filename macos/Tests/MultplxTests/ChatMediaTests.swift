@@ -256,6 +256,11 @@ extension ChatMediaTests {
             }
             .frame(width: 900, height: 480)
             .environment(\.accessibilityEnabled, true)
+            // Keep the tool strip's Next animation out of the resize and wheel gesture.
+            .transaction {
+                $0.disablesAnimations = true
+                $0.animation = nil
+            }
         }
         let view = HostedView(content(false), width: 900, height: 480)
         defer { view.close() }

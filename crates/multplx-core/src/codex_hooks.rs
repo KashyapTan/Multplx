@@ -377,7 +377,7 @@ mod tests {
         let input = temp.path().join("hook-input.json");
         fs::write(&input, b"{}").unwrap();
         let project: serde_json::Value =
-            serde_json::from_str(include_str!("../../../.codex/hooks.json")).unwrap();
+            serde_json::from_str(include_str!("../../../cli/Runtime/.codex/hooks.json")).unwrap();
         for definition in arguments(&root, &binary).unwrap().iter().skip(1).step_by(2) {
             let definition = definition.to_str().unwrap();
             let event = definition

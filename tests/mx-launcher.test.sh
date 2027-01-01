@@ -286,6 +286,135 @@ test_managed_clone_and_linked_worktree_refusal() {
   pass "managed mode separates clean runtime/home and linked task roots refuse"
 }
 
+# The old updater performs its refresh before it rebuilds. The first code
+# aware of the new layout is the resulting launcher-install --upgrade.
+test_upgrade_retargets_git_homes_and_nested_agents() {
+  local folder="$TMP_ROOT/git-homes" root="$TMP_ROOT/flat-git" project="$TMP_ROOT/git-project"
+  local owner="$folder/owner" data="$folder/alternate-data" child token home rev
+  local isolated=(env -i PATH="$PATH" HOME="$folder/user" TMPDIR="$folder" \
+                  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null MX_MULTICALL_EXPLICIT=1)
+  local args=(--root "$root" --home "$owner" --bin-dir "$folder/bin" \
+              --config-dir "$folder/config" --data-dir "$owner/data")
+  make_runtime "$root"
+  mkdir -p "$folder/user" "$owner"/{data,state,config,projects} "$data"
+  "${isolated[@]}" "$RUST_BINARY" launcher-install "${args[@]}" >/dev/null \
+    || fail "could not install a flat source tree for Git leases"
+  "${isolated[@]}" git init -q -b main "$project"
+  "${isolated[@]}" git -C "$project" -c user.name=Test -c user.email=test@example.invalid \
+    commit --allow-empty -qm initial || fail "could not create test project"
+  rev=$(git -C "$project" rev-parse HEAD)
+  isolated+=(MX_ROOT_OVERRIDE="$root" MX_AGENT_CHARTER="Test assignment")
+  local parent=("${isolated[@]}" MX_HOME="$owner" MX_DATA_OVERRIDE="$data" "$RUST_BINARY")
+  "${parent[@]}" worktree acquire "$project" --request git-own --task git-own --attempt attempt-git \
+    --base "$rev" --persistent >"$folder/lease.json" || fail "could not acquire a Git home"
+  child=$(jq -er '.binding.path' "$folder/lease.json") || fail "missing Git home path"
+  token=$(jq -er '.binding.allocation_id' "$folder/lease.json") || fail "missing Git lease"
+  "${parent[@]}" home-seed git-own "$child" --no-projects --git-allocation "$project" "$token" \
+    >/dev/null || fail "could not seed a Git home"
+  "${isolated[@]}" MX_HOME="$child" "$RUST_BINARY" home-seed subown "$folder/nested" --no-projects \
+    >/dev/null || fail "could not seed a nested home"
+  [ -f "$data/.home-allocation-git-own.json" ] && [ -f "$child/data/.home-allocation-subown.json" ] \
+    || fail "data override did not exercise separate parent and child stores"
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$folder/previous-skills"
+  printf '# Contributor guide\n' >"$root/AGENTS.md"
+  "${parent[@]}" launcher-install --upgrade "${args[@]}" >/dev/null || fail "Git home upgrade failed"
+  for home in "$child" "$folder/nested"; do
+    cmp -s "$home/AGENTS.md" "$root/cli/Runtime/AGENTS.md" && \
+      [ -f "$home/.agents/skills/recap/SKILL.md" ] || fail "lost runtime links in $home"
+  done
+  pass "source upgrades follow persistent Git leases and nested agents with a custom data directory"
+}
+
+test_upgrade_retargets_existing_private_homes() {
+  local case_dir="$TMP_ROOT/moved-runtime" root="$TMP_ROOT/old-runtime" owner="$TMP_ROOT/owner" home
+  make_runtime "$root"
+  mkdir -p "$case_dir" "$owner"/{data,state,config,projects}
+  local args=(--root "$root" --home "$owner" --bin-dir "$case_dir/bin" \
+              --config-dir "$case_dir/config" --data-dir "$owner/data")
+  "$INSTALLER" "${args[@]}" >/dev/null || fail "could not install the flat layout"
+  python3 - "$root" "$owner" "$case_dir" <<'PY' || fail "could not register private homes"
+from pathlib import Path
+import json
+import sys
+
+root, owner, folder = map(Path, sys.argv[1:])
+def register(parent, name, state='active', valid=True):
+    home = folder / name
+    for sub in ('state', 'config', 'data', 'projects'):
+        (home / sub).mkdir(parents=True)
+    (home / '.mx-daemon-home').write_text(name + '\n')
+    for entry in ('bin', 'AGENTS.md', '.agents'):
+        (home / entry).symlink_to(root / entry)
+    identity = home.stat()
+    record = dict(version=1, binding=dict(id=name, owner_home=str(parent), path=str(home),
+                  lease_id="fixture", generation=1), state=state, runtime_root=str(root),
+                  directory_identity=[identity.st_dev, identity.st_ino if valid else 0])
+    (parent / 'data' / f'.home-allocation-{name}.json').write_text(json.dumps(record))
+    with (parent / 'data/daemons.md').open('a') as registry:
+        registry.write(f'- {name} - {name} (home: {home}; scope: test; projects: none; added 2026-01-01)\n')
+    return home
+
+child = register(owner, 'child')
+register(child, 'nested')
+register(owner, 'retired', state='retired')
+register(owner, 'replaced', valid=False)
+custom = register(owner, 'custom')
+(custom / 'AGENTS.md').unlink()
+(custom / 'AGENTS.md').write_text('my private instructions\n')
+PY
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$case_dir/previous-skills"
+  printf '# Developing\n' >"$root/AGENTS.md"
+  "$INSTALLER" --upgrade "${args[@]}" >/dev/null || fail "first upgrade failed"
+  for home in child nested; do
+    [ "$(readlink "$case_dir/$home/AGENTS.md")" = "$root/cli/Runtime/AGENTS.md" ] \
+      && [ "$(readlink "$case_dir/$home/.agents")" = "$root/cli/Runtime/.agents" ] \
+      && [ -d "$case_dir/$home/.agents/skills" ] || fail "upgrade left $home on the old layout"
+  done
+  for home in retired replaced; do
+    [ "$(readlink "$case_dir/$home/AGENTS.md")" = "$root/AGENTS.md" ] \
+      && [ "$(readlink "$case_dir/$home/.agents")" = "$root/.agents" ] \
+      || fail "upgrade changed $home without an active lease"
+  done
+  [ "$(cat "$case_dir/custom/AGENTS.md")" = "my private instructions" ] || fail "local contract overwritten"
+  pass "one source upgrade redirects only owned private instruction and skill links"
+}
+
+test_source_contract_isolated_from_contributor_guidance() {
+  local root="$TMP_ROOT/source-runtime" case_dir="$TMP_ROOT/source-case" harness record
+  make_runtime "$root"
+  mkdir -p "$root/cli"
+  cp -R "$ROOT/cli/Runtime" "$root/cli/Runtime"
+  mv "$root/.agents" "$TMP_ROOT/legacy-skills" || fail "could not isolate developer checkout"
+  printf '# contributor guidance only\n' >"$root/AGENTS.md"
+  install_fixture "$case_dir" "$root" || fail "source runtime did not install"
+  make_fake_harnesses "$case_dir/fakebin"
+  for harness in codex claude cursor pi; do
+    record="$case_dir/$harness"
+    PATH="$case_dir/fakebin:/usr/bin:/bin" MX_FAKE_HARNESS_RECORD="$record" \
+      "$case_dir/bin/multplx" "$harness" >/dev/null || fail "source $harness launch failed"
+    [ "$(cat "$record/cwd")" = "$root/cli/Runtime" ] || fail "$harness saw contributor guidance"
+    [ "$(cat "$record/root")" = "$root" ] && [ "$(cat "$record/home")" = "$root" ] \
+      || fail "$harness changed the source or state owner"
+    cmp -s "$(cat "$record/cwd")/AGENTS.md" "$ROOT/cli/Runtime/AGENTS.md" || fail "wrong CLI instructions"
+    [ -x "$(cat "$record/cwd")/bin/mx-lock.sh" ] || fail 'source hook cannot locate the CLI scripts'
+    if [ "$harness" = codex ]; then
+      grep -Fxq 'project_root_markers=[]' "$record"/arg.* || fail 'Codex still discovers the contributor guide'
+    elif [ "$(cat "$record/argc")" -gt 0 ] && grep -Fxq 'project_root_markers=[]' "$record"/arg.*; then
+      fail "Codex discovery setting reached $harness"
+    fi
+  done
+  mv "$root/cli/Runtime/AGENTS.md" "$root/cli/Runtime/missing"
+  if PATH="$case_dir/fakebin:/usr/bin:/bin" MX_FAKE_HARNESS_RECORD="$case_dir/broken" \
+      "$case_dir/bin/multplx" claude >/dev/null 2>&1; then
+    fail "launcher fell back to contributor guidance"
+  fi
+  pass "source harnesses load only runtime assets and retain the same state owner"
+}
+
 test_harness_cwd_arguments_environment_and_backend() {
   local root="$TMP_ROOT/harness-root" case_dir="$TMP_ROOT/harness-case" fakebin record caller status
   make_runtime "$root"
@@ -632,6 +761,9 @@ test_atomic_interruption_recovery
 test_verified_artifact_upgrade_and_broken_download_recovery
 test_plan13_adapters_are_exec_only
 test_managed_clone_and_linked_worktree_refusal
+test_upgrade_retargets_existing_private_homes
+test_upgrade_retargets_git_homes_and_nested_agents
+test_source_contract_isolated_from_contributor_guidance
 test_harness_cwd_arguments_environment_and_backend
 test_workspace_default_and_explicit_shell_grammar
 test_live_lock_refusal_and_stale_permission

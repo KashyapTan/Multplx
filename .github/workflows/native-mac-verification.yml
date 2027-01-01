@@ -1,0 +1,26 @@
+name: Local Mac evidence
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+# A body edit should recheck the evidence without restarting the build.
+permissions:
+  contents: read
+concurrency:
+  group: native-mac-verification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: Native Mac verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the report for this revision
+        run: python3 -B ci/native_report.py

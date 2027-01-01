@@ -348,6 +348,15 @@ extension ChatReaderTests {
         }
     }
 
+    // The short HTML report replaces a taller placeholder. An early wheel
+    // gesture can be clamped back to the end when WebKit fits the report.
+    private func waitForFittedReport(in view: HostedView<PanelReader>) async throws {
+        try await view.wait(for: "inline report fitted before scrolling or resizing") {
+            guard let web = view.views(WKWebView.self).first else { return false }
+            return !web.isLoading && web.estimatedProgress == 1 && (80..<220).contains(web.bounds.height)
+        }
+    }
+
     @Test(arguments: [false, true])
     func returningToTheClampedEndResumesFollowingWithoutAnotherResize(restored: Bool) async throws {
         let panel = Panel(width: 553)
@@ -370,6 +379,7 @@ extension ChatReaderTests {
         }
         try await afterLayout(view)
         if restored { try await wheel(-document.frame.height) }
+        try await waitForFittedReport(in: view)
         try #require(tail())
         try await wheel(9)
         try #require(!tail())
@@ -439,12 +449,7 @@ extension ChatReaderTests {
             let rect = row.convert(row.bounds, to: clip)
             return rect.minY <= clip.bounds.minY && rect.maxY >= clip.bounds.minY
         }
-        // The short HTML fragment initially reserves a width-dependent placeholder.
-        // Measure the round trip from its rendered layout, after WebKit has fitted it.
-        try await view.wait(for: "inline report fitted before resizing") {
-            guard let web = view.views(WKWebView.self).first else { return false }
-            return !web.isLoading && web.estimatedProgress == 1 && (80..<220).contains(web.bounds.height)
-        }
+        try await waitForFittedReport(in: view)
         try await view.wait(for: "opening at the end", until: tail)
         try await resize(696)
         #expect(tail())

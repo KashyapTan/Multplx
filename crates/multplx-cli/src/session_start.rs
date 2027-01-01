@@ -548,10 +548,9 @@ pub(crate) fn run(paths: &Paths, harness: &str) -> String {
     }
     let afk = paths.state.join(".afk").exists();
     if harness == "pi" {
-        let watch = paths.root.join(".pi/extensions/mx-primary-pi-watch.ts");
-        let turn = paths
-            .root
-            .join(".pi/extensions/mx-primary-turnend-guard.ts");
+        let runtime = multplx_core::paths::cli_runtime(&paths.root);
+        let watch = runtime.join(".pi/extensions/mx-primary-pi-watch.ts");
+        let turn = runtime.join(".pi/extensions/mx-primary-turnend-guard.ts");
         if !pi_loaded(
             &paths.state.join(".pi-watch-extension-loaded"),
             &watch,

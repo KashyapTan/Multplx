@@ -13,6 +13,66 @@ import native_impact as native
 
 
 class Evidence(unittest.TestCase):
+    def test_mac_report_workflow_checks_current_head_and_base_on_edits(self):
+        path = Path(__file__).resolve().parents[1] / ".github/workflows/native-mac-verification.yml"
+        workflow = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path]))
+        # Psych uses YAML 1.1 and may interpret the bare 'on' key as true.
+        triggers = workflow.get("on", workflow.get("true"))
+        self.assertTrue({"opened", "reopened", "synchronize", "edited", "ready_for_review"}
+                        <= set(triggers["pull_request"]["types"]))
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        checkout, check = workflow["jobs"]["evidence"]["steps"]
+        self.assertIn("pull_request.head.sha", checkout["with"]["ref"])
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        self.assertEqual(check["run"], "python3 -B ci/native_report.py")
+
+    def test_only_current_complete_native_report_matches_the_plan(self):
+        import native_report as report
+        head, base, tree = "a" * 40, "b" * 40, "c" * 40
+        plans = ({"app": ["ui-guards", "ui-selected"], "cli": ["contracts"]}, ["testA", "testB"])
+        def format_for(scope):
+            groups, methods = (v.MAC_LANES, []) if scope == "full" else plans
+            return report.render(head, tree, base if scope != "full" else None, groups, methods,
+                                 121, {"macos": "27.2.1", "arch": "arm64", "xcode": "Xcode 27.3\nBuild 1"},
+                                 dict.fromkeys(groups, 23))
+        focused = format_for("affected")
+        full = format_for("full")
+        skipped = report.no_changes(base, head)
+        def body(section):
+            return v.update_body("## Summary\n\n`$(false)`", section)
+        for result, plan in [(full, plans), (focused, plans), (skipped, ({}, [])),
+                             (full.replace("Local result, unsigned.", "```text\nmx-mac-v1 YQ== Yg==\n```"), plans)]:
+            report.validate((body(result) + "\nReview notes").replace("\n", "\r\n"), head, tree, base, plan)
+        for invalid in [
+            "", full, body("Pending"), body(full) + body(full), body(focused + "\n" + skipped),
+            f"{v.MAC_END}\n{v.MAC_BEGIN}\n{full}\n", body(full).replace(v.MAC_END, "note " + v.MAC_END),
+            body(full.replace(head, base)) + f"\nCommit `{head}` still pending",
+            body(focused.replace(base, head)) + f"\nBase `{base}`",
+            body(full.replace(tree, head)), body(focused.replace("testA", "testC")),
+            body(focused.replace("testB", "testA")), body(focused.replace("ui-guards, ui-selected, contracts", "none")),
+            body(full.replace("Passed", "Failed")), body(full.replace("17 full", "1 full")),
+            body(f"### Native Mac verification\n\nPassed 1 full stage\nCommit `{head}`"),
+            body(skipped), body(full + f"\nCommit `{head}`"), body(full) + "\n### Native Mac verification",
+        ]:
+            with self.subTest(report=invalid), self.assertRaises(ValueError):
+                report.validate(invalid, head, tree, base, plans)
+
+    def test_impact_follows_shared_xctest_helpers_across_files(self):
+        helper = "    func resizeWorkspace() {\n        resize()\n    }"
+        sources = [helper, "    func useHelper() {\n        resizeWorkspace()\n    }",
+                   "    func testA() {\n        useHelper()\n    }\n    func testB() { resizeWorkspace() }",
+                   "    func testUnrelated() { unrelated() }"]
+        changed = native.changed_methods(helper, [(2, 3)])
+        self.assertEqual(native.test_callers(changed, sources), {"testA", "testB"})
+        with self.assertRaisesRegex(ValueError, "Missing selected UI tests"):
+            native.select(["macos/UITests/ShellUITests.swift"], {native.SMOKE, "testA"},
+                          native.test_callers(changed, sources))
+        folder = Path(__file__).resolve().parents[1] / "macos/UITests"
+        callers = native.test_callers(changed, [p.read_text() for p in folder.rglob("*.swift")])
+        self.assertIn("testNarrowTitleBarButtonsRemainClickableAfterClosingSheets", callers)
+        self.assertGreaterEqual(len(callers), 8)
+
     def test_native_impact_covers_unedited_consumers(self):
         available = {native.SMOKE, "testSessionPullRequestsFixture", "testGitHubCLIAccountsFixture",
                      "testInlineDiagramsFixture", "testChatAppearanceChangesLayout", "testConsecutiveRepliesFixture"}
@@ -22,6 +82,19 @@ class Evidence(unittest.TestCase):
         self.assertIn("swift-tests", groups["app"])
         self.assertEqual(set(ui), available)
         self.assertEqual(native.select(["docs/help.md"], available, set()), ({}, []))
+        for asset in ("cli/Runtime/AGENTS.md", "cli/Runtime/.codex/hooks.json", "bin/mx-release-package.sh",
+                      "bin/mx-session-start.sh"):
+            self.assertEqual(native.select([asset], available, set()),
+                             ({"cli": ["platform-package", "contracts"]}, []))
+        groups, _ = native.select(["cli/Runtime/AGENTS.md", "crates/multplx-cli/src/launcher.rs"], available, set())
+        self.assertEqual(groups["cli"], ["rust-selected", "platform-package", "contracts"])
+        # Release profile and dependency changes also affect the embedded host,
+        # which is compiled for a different macOS target than the standalone CLI.
+        for manifest in ("Cargo.toml", "Cargo.lock"):
+            with self.subTest(manifest=manifest):
+                groups, _ = native.select([manifest], available, set())
+                self.assertIn("mac-distribution", groups.get("host", []))
+                self.assertIn("rust-selected", groups["cli"])
         self.assertIn("swift-tests", native.select(["new-shared-input"], available, set())[0]["app"])
         with self.assertRaises(ValueError):
             native.select(["macos/Sources/Multplx/ChatMarkdown.swift"], set(), set())
@@ -40,6 +113,17 @@ class Evidence(unittest.TestCase):
             with self.subTest(source=source):
                 _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
                 self.assertEqual(set(ui), {native.SMOKE, existing, expected})
+
+    def test_pointer_changes_cover_the_affected_controls_without_test_edits(self):
+        header = {"testChatKeepsItsNavigationFixture", "testLightSystemKeepsLightHeaderFixture"}
+        menu = {"testMenuBarActivityAndReopenFixture", "testMenuBarActivityStaysFixture"}
+        previews = {"testInlineDiagramsFixture"}
+        available = {native.SMOKE} | header | menu | previews
+        for source, expected in (("WorkspaceToolbar", header), ("StatusPopupWindow", menu),
+                                 ("AstraPointerHover", header | previews)):
+            with self.subTest(source=source):
+                _, ui = native.select([f"macos/Sources/Multplx/{source}.swift"], available, set())
+                self.assertEqual(set(ui), {native.SMOKE} | expected)
 
     def test_changed_xctest_and_exact_result(self):
         text = "    func testA() {\n        check()\n    }\n    func testB() {\n    }"

@@ -2,7 +2,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Text, type Component } from "@earendil-works/pi-tui";
@@ -12,7 +11,7 @@ import {
   calmTranscriptClassIsVisible,
   MULTPLX_CALM_PRESENTATION_EVENT,
 } from "./lib/mx-calm-visibility.ts";
-import { encodeMultplxOperationalInput } from "./lib/mx-operational-input.ts";
+import { encodeMultplxOperationalInput, multplxRoot } from "./lib/mx-operational-input.ts";
 
 type ArmResult = {
   ok: boolean;
@@ -71,8 +70,7 @@ function refreshWatchToolShell(
 }
 
 const extensionFile = fileURLToPath(import.meta.url);
-const extensionDir = dirname(extensionFile);
-const root = resolve(extensionDir, "../..");
+const root = multplxRoot(import.meta.url);
 const fmHome = process.env.MX_HOME || process.env.MX_ROOT_OVERRIDE || root;
 const fmRoot = process.env.MX_ROOT_OVERRIDE || root;
 const state = process.env.MX_STATE_OVERRIDE || `${fmHome}/state`;

@@ -198,16 +198,25 @@ pub fn fast_forward(
     if !ok(dir, &["merge-base", "--is-ancestor", "HEAD", &base]) {
         return skipped(label, format!("diverged from {base}"));
     }
-    let instructions: Vec<&'static str> = [
-        "AGENTS.md",
-        "CLAUDE.md",
-        "bin",
-        ".agents/skills",
-        ".claude/skills",
-    ]
-    .into_iter()
-    .filter(|path| !ok(dir, &["diff", "--quiet", "HEAD", &base, "--", path]))
-    .collect();
+    // Compare the instruction surface the agent actually loaded. Flat homes
+    // also watch the new directory so the first update across the move nudges.
+    let watched: &[&str] = if multplx_core::paths::cli_runtime(dir) == dir {
+        &[
+            "AGENTS.md",
+            "CLAUDE.md",
+            "bin",
+            ".agents/skills",
+            ".claude/skills",
+            "cli/Runtime",
+        ]
+    } else {
+        &["cli/Runtime", "bin"]
+    };
+    let instructions: Vec<_> = watched
+        .iter()
+        .copied()
+        .filter(|path| !ok(dir, &["diff", "--quiet", "HEAD", &base, "--", path]))
+        .collect();
     let before = text(dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let output = match git(dir, &["merge", "--ff-only", &base]) {
         Ok(output) if output.status.success() => output,
@@ -363,6 +372,19 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
     lines.push(broker.line);
     let mut seen = HashSet::new();
     let mut nudges = Vec::new();
+    // The registry identifies the active data directory, even for an
+    // MX_DATA_OVERRIDE. Managed links move independently of Git updates.
+    let root = fs::canonicalize(&context.root).unwrap_or_else(|_| context.root.clone());
+    let data = registry
+        .parent()
+        .map_or_else(|| context.home.join("data"), Path::to_owned);
+    let migrated = super::home_seed::migrate_source_homes(&root, &context.home, &data)
+        .unwrap_or_else(|error| {
+            lines.push(format!(
+                "standing-agent links retained for reconciliation: {error}"
+            ));
+            Default::default()
+        });
     let mut records = Vec::<(String, String, String)>::new();
     if let Ok(entries) = fs::read_dir(state) {
         let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
@@ -405,7 +427,6 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
         }
         let raw = PathBuf::from(&home);
         let resolved = fs::canonicalize(&raw).unwrap_or(raw.clone());
-        let root = fs::canonicalize(&context.root).unwrap_or_else(|_| context.root.clone());
         if resolved == root || !seen.insert(resolved.clone()) {
             continue;
         }
@@ -420,7 +441,8 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
         };
         // Private homes are not Git checkouts: refresh only their verified
         // runtime aliases, preserving any uncertain legacy/local instructions.
-        match super::home_seed::read_home_allocation(&context.home.join("data"), &id) {
+        let links_moved = migrated.contains(&resolved);
+        match super::home_seed::read_home_allocation(&data, &id) {
             Ok(Some(allocation)) if allocation.git_allocation.is_none() => {
                 let result = if allocation.binding.path != resolved
                     || allocation.binding.owner_home
@@ -440,11 +462,11 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
                     })
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(moved) => {
                         lines.push(format!(
                             "standing agent {id}: current runtime instructions linked"
                         ));
-                        if reread && !window.is_empty() {
+                        if (reread || moved || links_moved) && !window.is_empty() {
                             nudges.push(format!("mx-{id}"));
                         }
                     }
@@ -467,7 +489,7 @@ pub fn update(context: &Context, state: &Path, registry: &Path) -> UpdateReport 
             true,
             true,
         );
-        if outcome.status == Status::Updated && !window.is_empty() {
+        if (outcome.status == Status::Updated || links_moved) && !window.is_empty() {
             nudges.push(format!("mx-{id}"));
         }
         lines.push(outcome.line);
@@ -525,6 +547,27 @@ mod tests {
             ],
         );
         run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn source_updates_only_signal_runtime_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        run_git(repo, &["init", "-b", "main", "--quiet"]);
+        fs::create_dir_all(repo.join("cli/Runtime")).unwrap();
+        let contract = repo.join("cli/Runtime/AGENTS.md");
+        fs::write(&contract, "operating").unwrap();
+        let base = commit(repo, "base");
+        fs::write(repo.join("AGENTS.md"), "developing").unwrap();
+        let guide = commit(repo, "guide");
+        fs::write(&contract, "updated").unwrap();
+        let runtime = commit(repo, "runtime");
+        run_git(repo, &["reset", "--hard", &base, "--quiet"]);
+        let first = fast_forward(repo, "repo", &Base::Commit(guide), false, false);
+        assert_eq!(first.status, Status::Updated);
+        assert!(first.instructions.is_empty());
+        let second = fast_forward(repo, "repo", &Base::Commit(runtime), false, false);
+        assert_eq!(second.instructions, vec!["cli/Runtime"]);
     }
 
     #[test]
@@ -678,6 +721,34 @@ mod tests {
         assert_eq!(
             fs::read_to_string(child.join("CLAUDE.md")).unwrap(),
             "new delegation\n"
+        );
+        // A previous updater could leave stale links despite an up-to-date
+        // checkout. Notify the live owner once when those links are repaired.
+        let runtime = root.join("cli/Runtime");
+        fs::create_dir_all(runtime.join(".agents/skills")).unwrap();
+        fs::write(runtime.join("AGENTS.md"), "runtime\n").unwrap();
+        fs::write(
+            active.join("state/child.meta"),
+            "kind=daemon\nwindow=fixture\n",
+        )
+        .unwrap();
+        let repaired = update(&context, &active.join("state"), &registry);
+        assert!(
+            repaired
+                .lines
+                .iter()
+                .any(|line| line == "nudge-agents: mx-child")
+        );
+        assert_eq!(
+            fs::read_to_string(child.join("CLAUDE.md")).unwrap(),
+            "runtime\n"
+        );
+        let current = update(&context, &active.join("state"), &registry);
+        assert!(
+            current
+                .lines
+                .iter()
+                .any(|line| line == "nudge-agents: none")
         );
         fs::remove_file(child.join("AGENTS.md")).unwrap();
         fs::write(child.join("AGENTS.md"), "unverifiable legacy contract\n").unwrap();

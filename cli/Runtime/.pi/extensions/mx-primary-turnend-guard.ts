@@ -1,18 +1,16 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { encodeMultplxOperationalInput } from "./lib/mx-operational-input.ts";
+import { encodeMultplxOperationalInput, multplxRoot } from "./lib/mx-operational-input.ts";
 
 let guardFollowupActive = false;
 
 type LockOwnership = "owned" | "missing" | "other";
 
 const extensionFile = fileURLToPath(import.meta.url);
-const extensionDir = dirname(extensionFile);
-const root = resolve(extensionDir, "../..");
+const root = multplxRoot(import.meta.url);
 const fmHome = process.env.MX_HOME || process.env.MX_ROOT_OVERRIDE || root;
 const state = process.env.MX_STATE_OVERRIDE || `${fmHome}/state`;
 const marker = `${state}/.pi-turnend-extension-loaded`;

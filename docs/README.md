@@ -1,20 +1,21 @@
 # Multplx documentation
 
-This index is the human entry point for Multplx documentation.
-Choose the Mac guide for the standalone workspace or the CLI guide for the separate command-line installation.
+Start with the [product overview](../README.md) or [your first task on Mac](mac-getting-started.md).
+The native workspace and the CLI have separate setup and runtime instructions.
 
-Start with the [product overview](../README.md) and [Your first task on Mac](mac-getting-started.md).
+## Develop Multplx
 
-[Contributor context and design direction](../VISION.md) covers developing Multplx itself, while [the operating contract](../AGENTS.md) defines agent responsibilities.
-The discoverable [operational skills](../.agents/skills/) include task dispatch, supervision and delivery entry points alongside harness and home operations.
+- [Vision](../VISION.md) explains why agents choose their own methods and the runtime owns coordination.
+- [Contributor guide](../AGENTS.md) covers core behavior, focused changes, tests and visual evidence.
+- [Build and verification](../CONTRIBUTING.md#local-preflight) covers local preflight, [Mac evidence for every PR](../CONTRIBUTING.md#native-verification) and [native builds](../CONTRIBUTING.md#native-mac-builds).
+- [Instruction ownership](architecture.md#instruction-ownership) maps the repo guide, [Mac instructions](../macos/Runtime/AGENTS.md), [CLI operating contract](../cli/Runtime/AGENTS.md) and [CLI skills](../cli/Runtime/.agents/skills/).
 
-## Start here
+## Mac workspace
 
 - [Your first task in Multplx for Mac](mac-getting-started.md) walks you through sign-in, your first message and where to find replies.
 - [Multplx for Mac](mac-app.md) covers source installation, the standalone app, provider limits and update recovery.
 - [Create a custom widget](mac-app.md#create-a-custom-widget) explains how to request a widget, revise it from another chat and manage it in Settings.
 - [Secrets](mac-app.md#secrets) explains how to save a credential, review agent requests and connect a private widget feed.
-- [Native Mac builds](../CONTRIBUTING.md#native-mac-builds) covers build prerequisites and verification.
 
 ## Command-line workspace
 
@@ -74,7 +75,7 @@ The discoverable [operational skills](../.agents/skills/) include task dispatch,
 | --- | --- |
 | New CLI operator | [Getting Started](getting-started.md) -> [User guide](user-guide.md) -> [Configuration](configuration.md) -> one backend guide -> [Delivery](delivery.md) |
 | Day-to-day operator | [User guide](user-guide.md) -> [Doctor](doctor.md) -> [mx-viz](viz.md) -> [vplan](vplan.md) or [Workflows](workflows.md) |
-| Contributor | [Contributing](../CONTRIBUTING.md) -> [Architecture](architecture.md) -> the relevant mechanism page |
+| Contributor | [Contributor guide](../AGENTS.md) -> [Contributing](../CONTRIBUTING.md) -> [Architecture](architecture.md) -> the relevant mechanism page |
 | Maintainer validating a guarantee | The relevant page under [guard](verification/guards.md), [supervision](verification/supervision.md), backend, or test verification |
 
 Maintained prose is audience-classified in [`documentation-audiences.json`](documentation-audiences.json).

@@ -279,7 +279,7 @@ jobs:
           set -euo pipefail
           name="multplx-${{ runner.os }}-${{ runner.arch }}"
           tar -xOf "$RUNNER_TEMP/$name.tar.gz" "$name/runtime/.pi/extensions/mx-native-chat.ts" \
-            | cmp .pi/extensions/mx-native-chat.ts -
+            | cmp cli/Runtime/.pi/extensions/mx-native-chat.ts -
       - name: Exercise production Rust command boundaries
         run: target/release/mx test-run --family pure-contract-unit --jobs auto
       - name: Require CLI selection to match the verified full workspace package
@@ -776,7 +776,9 @@ jobs:
       - name: Symlinks must stay intact
         run: |
           set -eu
-          [ "$(readlink .claude/skills)" = "../.agents/skills" ] || { echo "::error::.claude/skills must be a symlink to ../.agents/skills"; exit 1; }
+          [ "$(readlink CLAUDE.md)" = AGENTS.md ]
+          [ "$(readlink cli/Runtime/CLAUDE.md)" = AGENTS.md ]
+          [ "$(readlink cli/Runtime/.claude/skills)" = "../.agents/skills" ] || { echo "::error::cli/Runtime/.claude/skills must be a symlink to ../.agents/skills"; exit 1; }
       - name: Personal system paths must not be tracked
         run: |
           set -eu

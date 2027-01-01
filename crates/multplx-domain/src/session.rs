@@ -356,6 +356,7 @@ pub fn supervision_instructions(
         _ => "unknown",
     };
     let codex_active = harness == "codex" && codex_idle_activated(logical_root);
+    let runtime = multplx_core::paths::cli_runtime(logical_root);
     if options.status {
         let state = std::env::var_os("MX_STATE_OVERRIDE")
             .map(std::path::PathBuf::from)
@@ -395,7 +396,7 @@ pub fn supervision_instructions(
     if options.repair_line {
         return CommandResult {
             status: 0,
-            stdout: repair_line(&options, harness, logical_root, codex_active),
+            stdout: repair_line(&options, harness, &runtime, codex_active),
             stderr: String::new(),
         };
     }
@@ -415,13 +416,13 @@ pub fn supervision_instructions(
     let mut snippet = fs::read_to_string(&snippet_path).unwrap_or_default();
     snippet = snippet.replace(
         "__MX_PI_EXT__",
-        &logical_root
+        &runtime
             .join(".pi/extensions/mx-primary-pi-watch.ts")
             .to_string_lossy(),
     );
     snippet = snippet.replace(
         "__MX_PI_TURNEND_EXT__",
-        &logical_root
+        &runtime
             .join(".pi/extensions/mx-primary-turnend-guard.ts")
             .to_string_lossy(),
     );

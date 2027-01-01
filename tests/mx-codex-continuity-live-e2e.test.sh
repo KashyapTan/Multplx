@@ -18,7 +18,7 @@ fail() {
 command -v codex >/dev/null 2>&1 || fail "codex not found"
 
 LAB="$ROOT/.codex-live-e2e.$$"
-PROJECT="$LAB/project"
+PROJECT="$LAB/package/runtime"
 HOME_DIR="$LAB/fmhome"
 TRANSCRIPT="$LAB/codex.jsonl"
 CODEX_VERSION=$(codex --version)
@@ -29,7 +29,10 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$LAB"
-git clone -q "$ROOT" "$PROJECT"
+# Exercise the installed instructions and provider hooks in a disposable project.
+"$ROOT/bin/mx-release-package.sh" "$LAB/package" "${MX_RUST_BIN:-$ROOT/target/release/mx}" >/dev/null \
+  || fail "could not stage the CLI runtime"
+git init -q "$PROJECT" || fail "could not initialize the runtime fixture"
 mkdir -p "$HOME_DIR/state" "$HOME_DIR/config"
 # shellcheck disable=SC2016 # Backticks are literal prompt markup.
 PROMPT='Run exactly `bin/mx-watch-checkpoint.sh --seconds 1` as one foreground shell call. Do not use a background task and do not run mx-watch-arm.sh. After the checkpoint returns, reply briefly.'

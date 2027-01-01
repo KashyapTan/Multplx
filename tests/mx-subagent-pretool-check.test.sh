@@ -8,8 +8,90 @@ set -u
 
 export MX_RUST_BIN=${MX_RUST_BIN:-$ROOT/target/release/mx}
 CHECK="$ROOT/bin/mx-subagent-pretool-check.sh"
-SETTINGS="$ROOT/.claude/settings.json"
+SETTINGS="$ROOT/cli/Runtime/.claude/settings.json"
 TMP_ROOT=$(mx_test_tmproot mx-subagent-pretool-check)
+
+# A live session retains the original commands across an in-place update.
+check_retained_hooks() {
+  local cwd=$1 command=$2 expected=$3 mode=${4:-managed} hook rc reason= restart=
+  while IFS= read -r hook; do
+    rc=0
+    (
+      cd "$cwd" || exit 1
+      unset MX_ROOT_OVERRIDE MX_RUST_SOURCE_ROOT MX_HOME MX_CODEX_IDLE_CLI MX_CODEX_SHARED_WORKER_HOOKS MX_TASK_ID
+      if [ "$mode" = managed ]; then
+        export MX_ROOT_OVERRIDE="$source" MX_RUST_SOURCE_ROOT="$source" \
+          MX_HOME="$source" MX_CODEX_IDLE_CLI=1 MX_CODEX_SHARED_WORKER_HOOKS=1
+      fi
+      jq -nc --arg command "$command" \
+        '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}' | bash -c "$hook"
+    ) >"$source/out" 2>"$source/err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      [ "$rc" -eq 2 ] && [ -z "$reason" ] || fail "unexpected hook failure: $(cat "$source/err")"
+      reason=$(cat "$source/err")
+      jq -e '.hookSpecificOutput.permissionDecision == "deny"' "$source/err" >/dev/null \
+        || fail "wrong denial format: $reason"
+    elif [ "$mode" = direct ] && [ "$expected" = restart ] && [ -s "$source/out" ]; then
+      jq -e '.systemMessage | contains("Restart") and contains("turn-end")' "$source/out" >/dev/null \
+        && [ ! -s "$source/err" ] && [ -z "$restart" ] || fail "unexpected restart notice"
+      restart=yes
+    else
+      [ ! -s "$source/out" ] && [ ! -s "$source/err" ] || fail "unexpected output for a permitted command"
+    fi
+  done <"$source/commands"
+  if [ "$expected" = restart ]; then
+    [ -z "$reason" ] && [ "$restart" = yes ] || fail "missing restart notice for a retained direct session"
+  elif [ "$expected" = allow ]; then
+    [ -z "$reason" ] || fail "unexpected denial in $cwd: $reason"
+  else
+    assert_contains "$reason" "$expected" "lost $expected in $cwd"
+  fi
+}
+
+check_direct_stop() {
+  local cwd=$1
+  (cd "$cwd" && unset MX_CODEX_SHARED_WORKER_HOOKS &&
+   printf '%s' '{"hook_event_name":"Stop"}' | bash -c "$stop_hook") >"$source/stop.out" \
+    || fail "could not replay direct Stop command"
+  [ "$(cat "$source/stop.out")" = stopped ] || fail "direct session missed its turn-end hook in $cwd"
+}
+
+test_retained_primary_guards() {
+  local source="$TMP_ROOT/live-primary" runtime cwd stop_hook
+  mkdir -p "$source"/{bin,.codex}
+  source=$(cd "$source" && pwd -P)
+  runtime="$source/cli/Runtime"
+  git -C "$source" init -q || fail "could not create a primary checkout"
+  cp "$ROOT"/bin/mx-{arm,cd,subagent}-pretool-check.sh "$source/bin/"
+  cp "$ROOT/cli/Runtime/.codex/hooks.json" "$source/.codex/"
+  cp "$ROOT/cli/Runtime/AGENTS.md" "$source/"
+  jq -r '.hooks.PreToolUse[0].hooks[].command' "$source/.codex/hooks.json" >"$source/commands"
+  stop_hook=$(jq -er '.hooks.Stop[0].hooks[0].command' "$source/.codex/hooks.json")
+  printf '#!/bin/sh\necho stopped\n' >"$source/bin/mx-turnend-guard.sh"
+  chmod +x "$source/bin/mx-turnend-guard.sh"
+  check_direct_stop "$source"
+  check_retained_hooks "$source" 'git status' allow direct
+  check_retained_hooks "$source" 'cd projects/example' persistent-cd
+  check_retained_hooks "$source" 'bin/mx-watch-arm.sh &' watcher-background
+  mkdir -p "$runtime"
+  mv "$source/.codex" "$source/AGENTS.md" "$runtime/"
+  printf '# Developer guide\n' >"$source/AGENTS.md"
+  ln -s ../../bin "$runtime/bin"
+  for cwd in "$source" "$runtime"; do
+    check_retained_hooks "$cwd" 'cd projects/example' persistent-cd
+    check_retained_hooks "$cwd" 'bin/mx-watch-arm.sh &' watcher-background
+    check_retained_hooks "$cwd" 'gh pr merge 17 --auto' remote-pr-merge
+    check_retained_hooks "$cwd" 'git status' allow
+    check_retained_hooks "$cwd" 'cd projects/example' persistent-cd direct
+    check_retained_hooks "$cwd" 'bin/mx-watch-arm.sh &' watcher-background direct
+    check_retained_hooks "$cwd" 'gh pr merge 17 --auto' remote-pr-merge direct
+  done
+  check_retained_hooks "$source" 'git status' restart direct
+  check_retained_hooks "$runtime" 'git status' allow direct
+  check_direct_stop "$runtime"
+  [ ! -e "$source/.codex" ] || fail "the root acquired developer hooks"
+  pass "retained and restarted primary sessions keep the original command checks"
+}
 
 test_every_tool_shape_is_allowed() {
   local tool output error rc
@@ -117,7 +199,7 @@ test_remote_merge_matrix_and_local_git_freedom() {
 }
 
 test_native_observers_are_non_authoritative_and_nonblocking() {
-  local pi="$ROOT/.pi/extensions/mx-native-delegation-observe.ts"
+  local pi="$ROOT/cli/Runtime/.pi/extensions/mx-native-delegation-observe.ts"
   jq -e '
     .hooks.SubagentStart[0].hooks[0]
       | .async == true and (.command | contains("mx-native-observe.sh"))
@@ -135,6 +217,7 @@ test_native_observers_are_non_authoritative_and_nonblocking() {
   pass "Claude and Pi native observers record lifecycle without becoming delegation fences"
 }
 
+test_retained_primary_guards
 test_every_tool_shape_is_allowed
 test_stdin_transport_guards_only_remote_merge_actions
 test_cursor_permission_protocol

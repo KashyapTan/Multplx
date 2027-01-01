@@ -1533,9 +1533,26 @@ fn pretool_denial(denial: &multplx_core::command_policy::Denial, claude: bool) -
 /// Preserve the retired delegation-hook grammar while applying the one
 /// retained product permission boundary to shell commands.
 #[must_use]
-pub fn subagent_guard(args: &[String], payload: &str, _root: &Path) -> CommandResult {
+pub fn subagent_guard(args: &[String], payload: &str, root: &Path) -> CommandResult {
+    // A running Codex primary retains its old PreToolUse commands. The first
+    // two skip a cwd without .codex/hooks.json, but this stable hook still
+    // runs. Bridge only that primary until it restarts in the new runtime.
+    let retained_primary = args.is_empty()
+        && env::var_os("MX_TASK_ID").is_none_or(|id| id.is_empty())
+        && multplx_core::paths::cli_runtime(root) != root
+        && env::current_dir()
+            .is_ok_and(|cwd| root.canonicalize().is_ok_and(|source| source == cwd));
+    if retained_primary {
+        for policy in [PretoolPolicy::WatcherArm, PretoolPolicy::PersistentCd] {
+            let decision = pretool_guard(policy, args, payload, root);
+            if decision.status != 0 {
+                return decision;
+            }
+        }
+    }
     let mut command = None;
     let mut tool = None;
+    let mut restart_required = false;
     let mut claude = false;
     let mut cursor = false;
     let mut index = 0;
@@ -1603,6 +1620,15 @@ pub fn subagent_guard(args: &[String], payload: &str, _root: &Path) -> CommandRe
     if command.is_none() {
         match serde_json::from_str::<serde_json::Value>(payload) {
             Ok(value) => {
+                // Only directly started Codex retains the Stop command that
+                // requires the old cwd's hooks.json. Managed launches inject
+                // their own Stop hook independently of project discovery.
+                restart_required = retained_primary
+                    && value
+                        .get("hook_event_name")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("PreToolUse")
+                    && env::var("MX_CODEX_SHARED_WORKER_HOOKS").as_deref() != Ok("1");
                 tool = tool.or_else(|| {
                     value
                         .get("toolName")
@@ -1653,6 +1679,12 @@ pub fn subagent_guard(args: &[String], payload: &str, _root: &Path) -> CommandRe
             return cursor_denied(&format!("[{}] {}", denial.code, denial.reason));
         }
         return pretool_denial(&denial, claude);
+    }
+    if restart_required {
+        return CommandResult::success(concat!(
+            r#"{"systemMessage":"Multplx moved its CLI hooks. Restart this Codex session with multplx codex or from cli/Runtime to restore turn-end checks."}"#,
+            "\n"
+        ));
     }
     allowed()
 }

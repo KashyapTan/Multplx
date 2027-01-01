@@ -11,13 +11,13 @@ extension MultplxUITests {
         let identifiedItem = app.descendants(matching: .any).matching(identifier: "multplx-status-item").firstMatch
         let statusItem = identifiedItem.exists ? identifiedItem : app.statusItems["Multplx"].firstMatch
         XCTAssertTrue(statusItem.existsOrWait(timeout: 5))
-        XCTAssertTrue(statusItem.isHittable)
+        XCTAssertTrue(statusItem.wait(for: \.isHittable, toEqual: true, timeout: 5))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(workspace.waitForNonExistence(timeout: 5))
 
         let helper = try launchOtherApp(windowed: true)
         XCTAssertTrue(helper.windows["Windowed fixture ready"].existsOrWait(timeout: 8))
-        XCTAssertTrue(statusItem.isHittable)
+        XCTAssertTrue(statusItem.wait(for: \.isHittable, toEqual: true, timeout: 5))
         statusItem.click()
         let open = app.buttons["Open workspace"]
         XCTAssertTrue(open.existsOrWait(timeout: 5))
@@ -97,7 +97,11 @@ extension MultplxUITests {
             fullscreenOrigin.withOffset(CGVector(dx: frame.midX - fullscreenFrame.minX,
                                                  dy: frame.midY - fullscreenFrame.minY)).click()
         }
-        fullscreenOrigin.withOffset(CGVector(dx: menuX - fullscreenFrame.minX, dy: 1)).hover()
+        // A fullscreen window can start below the camera housing. Reveal
+        // the menu at the display edge, in the same coordinates as XCTest.
+        let screen = try displayFrame(containing: fullscreenFrame)
+        fullscreenOrigin.withOffset(CGVector(dx: menuX - fullscreenFrame.minX,
+                                             dy: screen.minY - fullscreenFrame.minY)).hover()
         let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: statusItem)
         XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 5), .completed)
         click(at: statusItem)
@@ -157,6 +161,16 @@ extension MultplxUITests {
 
 extension WorkspaceUITestCase {
     @MainActor
+    func displayFrame(containing frame: CGRect) throws -> CGRect {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        var display: CGDirectDisplayID = 0
+        var count: UInt32 = 0
+        try requireSetup(CGGetDisplaysWithPoint(center, 1, &display, &count) == .success && count == 1,
+                         "Could not locate the test window's display")
+        return CGDisplayBounds(display)
+    }
+
+    @MainActor
     func clickWorkerControl(_ control: XCUIElement, in app: XCUIApplication) {
         // XCTest attempts to scroll already-visible controls in the nested
         // transcript and queue. Click their measured window positions.
@@ -173,13 +187,33 @@ extension WorkspaceUITestCase {
 
     @MainActor
     func resizeWorkspace(window: XCUIElement, toWidth width: CGFloat) {
-        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.65))
-            .withOffset(CGVector(dx: -1, dy: 0))
-        edge.click(forDuration: 0.2, thenDragTo: edge.withOffset(CGVector(dx: width - window.frame.width, dy: 0)))
+        let tolerance: CGFloat = 6
+        // A long live resize can stop short. Measure the actual frame after
+        // dragging the right edge and correct any remaining error from the left.
+        func drag(rightEdge: Bool, by delta: CGFloat) {
+            let direction: CGFloat = rightEdge ? 1 : -1
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: rightEdge ? 1 : 0, dy: 0.65))
+                .withOffset(CGVector(dx: -direction, dy: 0))
+            // AppKit can consume the first few points before the edge moves.
+            // Allow for that travel without changing the width assertion.
+            let travel = delta + copysign(tolerance / 2, delta)
+            let destination = edge.withOffset(CGVector(dx: direction * travel, dy: 0))
+            edge.click(forDuration: 0.2, thenDragTo: destination,
+                       withVelocity: XCUIGestureVelocity(rawValue: 75), thenHoldForDuration: 0.2)
+        }
+        let delta = width - window.frame.width
+        if abs(delta) >= tolerance {
+            drag(rightEdge: true, by: delta)
+            let remaining = width - window.frame.width
+            if abs(remaining) >= tolerance && abs(remaining) < abs(delta) {
+                drag(rightEdge: false, by: remaining)
+            }
+        }
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            abs(window.frame.width - width) < 6
+            abs(window.frame.width - width) < tolerance
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 5), .completed,
+                       "Requested width \(width), measured \(window.frame.width)")
     }
 
     @MainActor
@@ -363,7 +397,11 @@ extension MultplxUITests {
         closeSheet(app, "Close tasks")
         send("wait", in: app)
         try await waitForEvent("input", count: 3)
-        try requireSetup(button("chat-stop", app).isEnabled, "Earlier work must be active")
+        // The peer can receive input before the graph has an interruptible turn ID.
+        // Stop is visible but disabled during that transition.
+        let activeStop = window.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND enabled == true", "chat-stop")).element
+        try requireSetup(activeStop.existsOrWait(timeout: 8), "Earlier work must be active")
         let before = try await observed([assignment("original", name: "Writer"), "original", "wait"])
         let active = try XCTUnwrap(before.last { $0.name == "input" })
         // Sending “wait” continues the orchestrator's thread after delegation.

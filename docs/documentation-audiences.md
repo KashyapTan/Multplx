@@ -16,7 +16,8 @@ The audience classes have one placement purpose each:
 - `agent-runtime` is loaded or rendered as an operating contract for Multplx agents rather than read as product documentation.
 
 [Contributor context](../CONTRIBUTING.md) owns repository writing conventions.
-The [operating contract](../AGENTS.md) and its `CLAUDE.md` alias are classified as agent runtime; contributor guidance belongs in [VISION.md](../VISION.md).
+The [root guide](../AGENTS.md) and its `CLAUDE.md` alias are contributor guidance.
+The [CLI contract](../cli/Runtime/AGENTS.md), its Claude alias and the [Mac host contract](../macos/Runtime/AGENTS.md) are agent runtime instructions.
 Task-specific chronology, delivery transcripts, temporary paths, branches, failed hypotheses, and one-off process identifiers stay in private task reports or PR evidence by default.
 Before removing that evidence from a tracked page, distill every unique current fact into its classified owner and retain a focused regression pointer.
 

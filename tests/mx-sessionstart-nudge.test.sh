@@ -96,16 +96,16 @@ test_owned_lock_is_silent() {
 
 test_tracked_harness_registration() {
   local command pi_plugin codex_config
-  jq -e '.hooks.SessionStart | length == 1' "$ROOT/.claude/settings.json" >/dev/null \
+  jq -e '.hooks.SessionStart | length == 1' "$ROOT/cli/Runtime/.claude/settings.json" >/dev/null \
     || fail "Claude SessionStart hook is not registered exactly once"
-  jq -e '.hooks.SessionStart[0].matcher == "startup|resume|clear"' "$ROOT/.claude/settings.json" >/dev/null \
+  jq -e '.hooks.SessionStart[0].matcher == "startup|resume|clear"' "$ROOT/cli/Runtime/.claude/settings.json" >/dev/null \
     || fail "Claude SessionStart matcher must include startup/resume/clear and exclude compact"
   jq -e 'any(.hooks.SessionStart[]?.hooks[]?.command?; contains("mx-sessionstart-nudge.sh"))' \
-    "$ROOT/.claude/settings.json" >/dev/null || fail "Claude SessionStart hook does not invoke the wrapper"
+    "$ROOT/cli/Runtime/.claude/settings.json" >/dev/null || fail "Claude SessionStart hook does not invoke the wrapper"
 
   jq -e '[.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-sessionstart-nudge.sh"))] | length == 1' \
-    "$ROOT/.codex/hooks.json" >/dev/null || fail "Codex startup nudge must be registered exactly once"
-  command=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-sessionstart-nudge.sh"))' "$ROOT/.codex/hooks.json")
+    "$ROOT/cli/Runtime/.codex/hooks.json" >/dev/null || fail "Codex startup nudge must be registered exactly once"
+  command=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-sessionstart-nudge.sh"))' "$ROOT/cli/Runtime/.codex/hooks.json")
   # shellcheck disable=SC2016
   assert_contains "$command" 'payload=$(cat' "Codex SessionStart hook does not read its payload"
   # shellcheck disable=SC2016
@@ -113,30 +113,30 @@ test_tracked_harness_registration() {
   assert_contains "$command" 'mx-sessionstart-nudge.sh' "Codex SessionStart hook does not invoke the wrapper"
 
   jq -e '[.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-codex-idle.sh"))] | length == 1' \
-    "$ROOT/.codex/hooks.json" >/dev/null || fail "Codex readiness capture must be registered exactly once"
-  command=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-codex-idle.sh"))' "$ROOT/.codex/hooks.json")
+    "$ROOT/cli/Runtime/.codex/hooks.json" >/dev/null || fail "Codex readiness capture must be registered exactly once"
+  command=$(jq -r '.hooks.SessionStart[]?.hooks[]?.command? | select(type == "string" and contains("mx-codex-idle.sh"))' "$ROOT/cli/Runtime/.codex/hooks.json")
   assert_contains "$command" 'mx-codex-idle.sh" --register' "Codex readiness capture does not invoke the SessionStart handler"
   # shellcheck disable=SC2016
   assert_contains "$command" 'root=${MX_RUST_SOURCE_ROOT:-$(pwd -P)}' "Codex readiness capture is not anchored to its runtime source root"
 
-  codex_config="$ROOT/.codex/config.toml"
+  codex_config="$ROOT/cli/Runtime/.codex/config.toml"
   [ -f "$codex_config" ] || fail "tracked Codex project config is missing"
   grep -Fx 'sandbox_mode = "danger-full-access"' "$codex_config" >/dev/null \
     || fail "Codex project config does not grant the host access Multplx requires"
   ! grep -Eq '^[[:space:]]*approval_policy[[:space:]]*=' "$codex_config" \
     || fail "Codex project config must leave approval policy to the maintainer"
 
-  command=$(jq -r '.hooks.sessionStart[0].command' "$ROOT/.cursor/hooks.json")
+  command=$(jq -r '.hooks.sessionStart[0].command' "$ROOT/cli/Runtime/.cursor/hooks.json")
   assert_contains "$command" 'mx-cursor-hook.sh session-start' \
     "Cursor sessionStart hook does not invoke the native adapter"
-  jq -e '.hooks.sessionStart[0].failClosed == true' "$ROOT/.cursor/hooks.json" >/dev/null \
+  jq -e '.hooks.sessionStart[0].failClosed == true' "$ROOT/cli/Runtime/.cursor/hooks.json" >/dev/null \
     || fail "Cursor sessionStart hook is not configured fail-closed"
-  grep -F 'read `VISION.md`' "$ROOT/.cursor/rules/multplx.mdc" >/dev/null \
+  grep -F 'read `VISION.md`' "$ROOT/cli/Runtime/.cursor/rules/multplx.mdc" >/dev/null \
     || fail "Cursor always-applied rule does not route to checkout restrictions"
-  grep -F 'When developing Multplx itself, do not run Multplx operational session start in this development checkout.' "$ROOT/.cursor/rules/multplx.mdc" >/dev/null \
+  grep -F 'When developing Multplx itself, do not run Multplx operational session start in this development checkout.' "$ROOT/cli/Runtime/.cursor/rules/multplx.mdc" >/dev/null \
     || fail "Cursor always-applied rule does not preserve development checkout startup restrictions"
 
-  pi_plugin=$(cat "$ROOT/.pi/extensions/mx-primary-turnend-guard.ts")
+  pi_plugin=$(cat "$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts")
   assert_contains "$pi_plugin" '["startup", "new", "resume"]' "Pi SessionStart handler has the wrong reason allowlist"
   assert_contains "$pi_plugin" 'mx-sessionstart-nudge.sh' "Pi SessionStart handler does not invoke the wrapper"
   assert_contains "$pi_plugin" 'multplx-sessionstart-nudge' "Pi SessionStart handler does not inject a custom context message"

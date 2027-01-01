@@ -16,7 +16,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
   ExtensionAPI,
   ToolDefinition,
@@ -34,6 +33,7 @@ import {
 import { Box, Container, getKeybindings, type Component } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { installCalmAssistantLayout } from "./lib/mx-calm-assistant-layout.ts";
+import { multplxRoot } from "./lib/mx-operational-input.ts";
 import { installCalmOperationalUserLayout } from "./lib/mx-calm-operational-user-layout.ts";
 import {
   calmPresentationHides,
@@ -70,9 +70,7 @@ type StandardShellState = {
   result?: Component;
 };
 
-const extensionFile = fileURLToPath(import.meta.url);
-const extensionDir = dirname(extensionFile);
-const root = resolve(extensionDir, "../..");
+const root = multplxRoot(import.meta.url);
 
 export default function (pi: ExtensionAPI) {
   installCalmAssistantLayout();

@@ -61,7 +61,7 @@ with Path("${root}/hook-payloads.jsonl").open("a") as output:
     output.write(json.dumps(payload)+"\\n")
 print("{}")
 `);
-const registration = JSON.parse(fs.readFileSync(`${repo}/.codex/hooks.json`, 'utf8'))
+const registration = JSON.parse(fs.readFileSync(`${repo}/cli/Runtime/.codex/hooks.json`, 'utf8'))
   .hooks.SessionStart[0].hooks.find(hook => hook.command.includes('mx-codex-idle.sh'));
 assert(registration, 'tracked SessionStart registration required');
 fs.writeFileSync(`${root}/home/hooks.json`, JSON.stringify({ hooks: {

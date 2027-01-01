@@ -45,6 +45,8 @@ struct WorkspaceToolbarButton: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(AstraInputMode.self) private var input: AstraInputMode?
     @FocusState private var focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
@@ -67,7 +69,11 @@ struct WorkspaceToolbarButton: View {
                 }
                 .contentShape(Rectangle())
         }
-        .astraButtonStyle(.plain)
+        .buttonStyle(.plain)
+        .opacity(AstraControlAppearance.hoverOpacity(enabled: isEnabled, hovered: hovered,
+                                                     increasedContrast: contrast == .increased))
+        .astraPointerHover($hovered)
+        .astraKeyboardFocus()
         .focused($focused)
         .help(help ?? label)
         .accessibilityLabel(label)

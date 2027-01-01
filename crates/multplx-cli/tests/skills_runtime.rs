@@ -262,6 +262,72 @@ sleep 0.08
 }
 
 #[test]
+fn source_move_preserves_native_opt_outs_without_importing_checkout_skills() {
+    let temp = fixture();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("runtime");
+    let old = create(&base, "runtime/.agents/skills", "old-path");
+    create(&base, "runtime/.agents/skills", "local-name");
+    create(&base, "user/.agents/skills", "independent");
+    create(&base, "user/.agents/skills", "permitted");
+    create(&base, "user/.agents/skills", "manual");
+    create(&base, "project/.agents/skills", "assigned");
+    fs::create_dir_all(base.join("user/.codex")).unwrap();
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    let config = base.join("user/.codex/config.toml");
+    let rules = format!(
+        "[[skills.config]]\npath='{}'\nenabled=false\n",
+        old.join("SKILL.md").display()
+    );
+    fs::write(&config, &rules).unwrap();
+    fs::write(
+        root.join(".claude/settings.local.json"),
+        r#"{"skillOverrides":{"local-name":"off","independent":"off","assigned":"off","manual":"user-invocable-only"}}"#,
+    )
+    .unwrap();
+    // Record what Pi actually receives. An explicit --skill would re-enable
+    // the file even if the catalog marked it as unavailable.
+    let assert_pi_launch = || {
+        let args = success(
+            command(&base)
+                .args(["launch-harness", "pi"])
+                .env("MX_REAL_PI", "/bin/echo")
+                .env("MX_LAUNCH_VALIDATED", "1")
+                .output()
+                .unwrap(),
+        );
+        assert!(args.contains("--no-skills"), "{args}");
+        assert!(args.contains("/permitted/SKILL.md"), "{args}");
+        assert!(!args.contains("/independent/SKILL.md"), "{args}");
+        assert!(!args.contains("/developer-only/"), "{args}");
+    };
+    fs::write(root.join("AGENTS.md"), "runtime instructions\n").unwrap();
+    symlink("/usr/bin/true", root.join("bin/mx-lock.sh")).unwrap();
+    let before = list(&base, &["list"]);
+    assert_pi_launch();
+    let runtime = root.join("cli/Runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    fs::rename(root.join("AGENTS.md"), runtime.join("AGENTS.md")).unwrap();
+    symlink("../../bin", runtime.join("bin")).unwrap();
+    fs::rename(root.join(".agents"), runtime.join(".agents")).unwrap();
+    create(&base, "runtime/.agents/skills", "developer-only");
+    let after = list(&base, &["list"]);
+    assert_pi_launch();
+    for name in ["old-path", "local-name", "independent", "assigned"] {
+        assert_eq!(skill(&before, name)["available"], false);
+        assert_eq!(skill(&after, name)["id"], skill(&before, name)["id"]);
+        assert_eq!(skill(&after, name)["available"], false);
+        assert_eq!(skill(&after, name)["enabled"], false);
+    }
+    for catalog in [&before, &after] {
+        assert_eq!(skill(catalog, "manual")["explicitOnly"], true);
+        assert_eq!(skill(catalog, "permitted")["enabled"], true);
+    }
+    assert!(!after.to_string().contains("developer-only"));
+    assert_eq!(fs::read_to_string(config).unwrap(), rules);
+}
+
+#[test]
 fn native_disables_survive_catalog_lookup_and_cross_provider_launches() {
     let temp = fixture();
     let base = temp.path().canonicalize().unwrap();

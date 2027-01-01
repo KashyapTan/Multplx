@@ -6,7 +6,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 TMP_ROOT=$(mx_test_tmproot mx-pi-watch-extension)
-EXT="$ROOT/.pi/extensions/mx-primary-pi-watch.ts"
+EXT="$ROOT/cli/Runtime/.pi/extensions/mx-primary-pi-watch.ts"
 # Node 24 warns when these test-only dynamic imports load tracked ESM plugins
 # without an explicit package boundary. The warning is
 # unrelated to plugin output, which the assertions intentionally require empty.
@@ -20,8 +20,8 @@ install_pi_watch_extension_fixture() {
     "$repo/node_modules/@earendil-works/pi-tui" \
     "$repo/node_modules/typebox"
   cp "$EXT" "$repo/.pi/extensions/mx-primary-pi-watch.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-calm-visibility.ts" "$repo/.pi/extensions/lib/mx-calm-visibility.ts"
-  cp "$ROOT/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-calm-visibility.ts" "$repo/.pi/extensions/lib/mx-calm-visibility.ts"
+  cp "$ROOT/cli/Runtime/.pi/extensions/lib/mx-operational-input.ts" "$repo/.pi/extensions/lib/mx-operational-input.ts"
   mkdir -p "$repo/bin"
   cp "$ROOT/bin/mx-operational-input.sh" "$repo/bin/mx-operational-input.sh"
   cp "$ROOT/bin/mx-rust-runtime.sh" "$repo/bin/mx-rust-runtime.sh"
@@ -1270,6 +1270,36 @@ JS
   pass "Pi suppresses acknowledged large groups and repairs rejected delivery exactly once"
 }
 
+test_source_extensions_share_checkout_lock() {
+  local repo="$TMP_ROOT/source-lock"
+  install_pi_watch_extension_fixture "$repo"
+  mkdir -p "$repo/cli/Runtime" "$repo/state"
+  cp "$ROOT/cli/Runtime/.pi/extensions/mx-primary-turnend-guard.ts" "$repo/.pi/extensions/"
+  mv "$repo/.pi" "$repo/cli/Runtime/"
+  ln -s ../../bin "$repo/cli/Runtime/bin"
+  env -i PATH="$PATH" NODE_NO_WARNINGS=1 node --input-type=module - "$repo" <<'JS' \
+    || fail "direct Pi startup split the session lock and readiness markers"
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const root = process.argv[2];
+const assets = `${root}/cli/Runtime`;
+writeFileSync(`${root}/state/.lock`, `${process.pid}\n`);
+for (const name of ["mx-primary-pi-watch", "mx-primary-turnend-guard"]) {
+  const plugin = await import(pathToFileURL(`${assets}/.pi/extensions/${name}.ts`).href);
+  plugin.default({ on() {} });
+}
+for (const kind of ["watch", "turnend"]) {
+  const marker = `state/.pi-${kind}-extension-loaded`;
+  const pid = readFileSync(`${root}/${marker}`, "utf8").split("\n")[1];
+  if (pid !== String(process.pid) || existsSync(`${assets}/${marker}`)) {
+    throw new Error(`misplaced readiness marker ${kind}`);
+  }
+}
+JS
+  pass "direct Pi startup keeps both readiness markers beside the checkout lock"
+}
+
+test_source_extensions_share_checkout_lock
 test_pi_relay_repair_and_large_group_acknowledgement
 
 test_pi_native_startup_timeout_can_repair

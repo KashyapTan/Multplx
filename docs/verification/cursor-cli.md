@@ -1,7 +1,7 @@
 # Cursor CLI adapter verification
 
 This record contains dated, version-specific evidence for the verified Cursor harness.
-Current operating knowledge is summarized in [the harness-adapters skill](../../.agents/skills/harness-adapters/SKILL.md), and launch mechanics remain in `bin/mx-launch-harness.sh` and `bin/mx-spawn.sh`.
+Current operating knowledge is summarized in [the harness-adapters skill](../../cli/Runtime/.agents/skills/harness-adapters/SKILL.md), and launch mechanics remain in `bin/mx-launch-harness.sh` and `bin/mx-spawn.sh`.
 
 ## Environment
 

@@ -51,6 +51,7 @@ struct Peer {
     writable: bool,
     full: bool,
     loaded: bool,
+    prediction_only: bool,
     session: String,
     turn: String,
     text: String,
@@ -511,7 +512,12 @@ impl Peer {
                     // override or a fabricated default effort. Explicit saves
                     // still have to send the complete reviewed parameters.
                     let override_model = if self.controls.join("preferences").exists() {
-                        requested.is_some()
+                        // A detached prediction pins the model on argv but must
+                        // not override the saved thread or start a real turn.
+                        self.prediction_only = requested.is_some()
+                            && effort.is_none()
+                            && *p == json!({"threadId":self.session,"excludeTurns":true});
+                        requested.is_some() && !self.prediction_only
                     } else {
                         p.get("model").is_some()
                     };
@@ -638,6 +644,10 @@ impl Peer {
                     "activePermissionProfile":if self.full {Value::Null} else {json!({"id":profile,"extends":null})},"sandbox":sandbox})
             }
             "turn/start" => {
+                assert!(
+                    !self.prediction_only,
+                    "missing saved model override for a turn"
+                );
                 if self.full {
                     assert_eq!(p["sandboxPolicy"], json!({"type":"dangerFullAccess"}));
                     assert_eq!(p["approvalPolicy"], self.approval());
@@ -1305,6 +1315,7 @@ fn main() {
         full: !env::args().any(|arg| arg.starts_with("default_permissions=")),
         writable: env::args().any(|arg| arg == r#"default_permissions="multplx-workspace-write""#),
         loaded: false,
+        prediction_only: false,
         session: format!("thread{pid}"),
         turn: format!("turn{pid}"),
         text: String::new(),
