@@ -57,7 +57,7 @@ enum TaskBoardStatus: String, CaseIterable, Sendable {
 
 extension PortfolioTask {
     var cardTitle: String {
-        for value in [title, summary, taskID] {
+        for value in [threadTitle, summary, taskID] {
             if let line = value?.trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(whereSeparator: \.isNewline).first {
                 return String(line)

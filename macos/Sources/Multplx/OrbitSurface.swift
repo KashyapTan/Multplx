@@ -129,7 +129,7 @@ final class OrbitSurface: NSView {
                 starts[node.id] = lightStarts[node.id] ?? clock.time
             }
             return Appearance(identity: OrbitPress.Identity(node), parent: body.parent,
-                              title: node.title, subtitle: node.subtitle, status: node.statusLabel,
+                              title: node.threadTitle, subtitle: node.subtitle, status: node.statusLabel,
                               index: model.orbitIndex(for: node.id),
                               question: node.attention.contains { $0.kind == .question })
         }
@@ -191,11 +191,11 @@ final class OrbitSurface: NSView {
             let identity = OrbitPress.Identity(node)
             let button = buttons[body.id].flatMap { $0.identity == identity ? $0 : nil }
                 ?? OrbitAgentButton(identity: identity, surface: self)
-            let parent = body.parent.flatMap { model.byID[scene.bodies[$0].id]?.title }
+            let parent = body.parent.flatMap { model.byID[scene.bodies[$0].id]?.threadTitle }
             let status = node.isRoot && turn.working && node.statusLabel != "Working"
                 ? "Working · " + node.statusLabel : node.statusLabel
             let worker = node.hostAgent?.isIndividual == true ? "Worker" : nil
-            let label = [node.title, node.subtitle, worker, status, parent.map { "Reports to \($0)" }]
+            let label = [node.threadTitle, node.subtitle, worker, status, parent.map { "Reports to \($0)" }]
                 .compactMap { $0 }.joined(separator: ", ")
             button.setAccessibilityLabel(label)
             button.setAccessibilityEnabled(!suspended)
@@ -618,8 +618,8 @@ final class OrbitSurface: NSView {
             }
         }
         if let i = inspectedIndex, let node = model.byID[scene.bodies[i].id] {
-            let parent = scene.bodies[i].parent.flatMap { model.byID[scene.bodies[$0].id]?.title }
-            OrbitPainter.peek(points[i], in: bounds.size, title: node.title, detail: node.statusLabel, parent: parent)
+            let parent = scene.bodies[i].parent.flatMap { model.byID[scene.bodies[$0].id]?.threadTitle }
+            OrbitPainter.peek(points[i], in: bounds.size, title: node.threadTitle, detail: node.statusLabel, parent: parent)
         }
     }
 

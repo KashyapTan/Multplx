@@ -88,6 +88,18 @@ actor SecretUsePeer: NativeHostTransport {
     }
     func remove() { snapshot.secretRequests = [] }
 
+    func requestFromMatchingThreads() {
+        for id in ["thread-draft-12AB", "thread-draft-98CD"] {
+            let target = NativeTarget(homeID: snapshot.homeID, ownerID: snapshot.ownerID, epoch: 1,
+                                      conversationID: id, taskID: id, attemptID: "attempt-" + id,
+                                      generation: 1, revision: 1, executionID: "run-" + id,
+                                      sessionID: "session-" + id, turnID: "turn-" + id)
+            snapshot.agents.append(NativeAgent(target: target, name: "New conversation", role: "worker",
+                                               provider: "one", state: "busy"))
+        }
+        next()
+    }
+
     func next(principal: String = "a", alias: String = "work", permission: String = "full_access") {
         guard let target = snapshot.agents.last?.target else { return }
         snapshot.secretRequests = [Self.makeRequest(target: target, permission: permission, alias: alias, principal: principal)]

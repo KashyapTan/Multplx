@@ -138,6 +138,7 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
         assert_eq!(digest["context"]["role"], role);
         assert_eq!(digest["context"]["revision"], 3);
         let mut guidance = String::from(directions);
+        check_secret_guidance(directions);
         for row in &catalog.skills {
             assert!(row.available && row.enabled && !row.explicit_only);
             assert_eq!(row.source, "builtin");
@@ -218,6 +219,15 @@ fn every_role_receives_one_private_contract_and_only_available_actions() {
         assert_eq!(tool_names(&guidance), names, "{role}");
         assert_eq!(tool_names(data), names, "{role}");
     }
+}
+
+fn check_secret_guidance(directions: &str) {
+    let secret = directions
+        .split_once("\"operation\":\"use_secret\"")
+        .unwrap()
+        .1;
+    assert!(secret.contains("Wait for the same call to finish before ending your turn"));
+    assert!(secret.contains("Never retry or reroute."));
 }
 
 fn check_library_guidance(inventory: &[Value]) {
@@ -326,6 +336,7 @@ fn individual_thread_gets_direct_instructions_and_only_its_available_tools() {
         assert!(!startup.contains("private-session"));
         assert!(!startup.contains("main orchestrator"));
         let (directions, data) = startup.rsplit_once('\n').unwrap();
+        check_secret_guidance(directions);
         let expected = BTreeSet::from([
             "mx_application",
             "mx_inspect",

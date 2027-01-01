@@ -100,6 +100,30 @@ extension NativeAgent {
 }
 
 extension PortfolioSnapshot {
+    // Compare the full session before search or status grouping hides a peer.
+    // Only extend a shared suffix. Row order and the current turn are irrelevant.
+    private static func distinguishThreads(_ tasks: inout [PortfolioTask]) {
+        let threads = tasks.indices.filter { tasks[$0].nativeAgent?.isIndividual == true }
+        guard threads.count > 1 else { return }
+        let titles = Dictionary(grouping: threads) { tasks[$0].title }
+        for group in titles.values where group.count > 1 {
+            var pending = group
+            var width = 4
+            while !pending.isEmpty {
+                let suffixes = Dictionary(grouping: pending) { tasks[$0].taskID.suffix(width) }
+                pending.removeAll(keepingCapacity: true)
+                for (suffix, matches) in suffixes {
+                    if matches.count == 1 {
+                        tasks[matches[0]].threadSuffix = String(suffix)
+                    } else if matches.contains(where: { tasks[$0].taskID.count > width }) {
+                        pending += matches
+                    }
+                }
+                width += 1
+            }
+        }
+    }
+
     /// The host binds parentDelivered to the current assignment. An older report,
     /// a user's read receipt and a worker's completion alone cannot settle it.
     private static func graphCandidates(in snapshot: NativeHostSnapshot,
@@ -277,6 +301,7 @@ extension PortfolioSnapshot {
                     && (approvals.contains(target) || agent.pendingApplicationApproval == true)))
         }
 
+        Self.distinguishThreads(&tasks)
         self.init(home: home.path, statePath: nil, generatedAt: observed, freshness: fresh, tasks: tasks,
                   projects: projects, attention: attention, artifacts: artifacts, primary: primary,
                   descendants: [], domains: [], nativeChildren: [],

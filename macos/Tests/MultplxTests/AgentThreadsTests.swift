@@ -88,12 +88,18 @@ struct AgentThreadsTests {
         var state = AgentFixture.snapshot()
         state.agents.append(contentsOf: [first, second, third, unique])
         let expected = [first.id: "12345", second.id: "22345", third.id: "9876"]
+        let snapshot = try PortfolioSnapshot(native: state, home: AgentFixture.home)
+        let model = GraphModel(snapshot)
         let original = try rows(state)
         for row in original {
             if let suffix = expected[row.agent.id] {
                 #expect(row.node.title == title && row.role == "Individual thread")
                 #expect(row.subtitle == suffix + " · Individual thread")
                 #expect(row.recipient == title + " · " + suffix)
+                let scope = AgentWorkspaceScope(agent: row.agent, node: row.node, model: model,
+                                                snapshot: snapshot, changed: false, readOnly: false)
+                #expect(scope.recipient(row.node) == row.recipient)
+                #expect(row.node.task?.cardTitle == row.recipient)
             } else {
                 #expect(row.subtitle == row.role && row.recipient == row.node.title)
             }

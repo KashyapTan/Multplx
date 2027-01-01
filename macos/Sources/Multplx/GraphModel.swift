@@ -38,6 +38,7 @@ struct GraphNode: Identifiable {
     }
 
     var hostAgent: NativeAgent? { task?.nativeAgent ?? primary?.nativeAgent ?? threadDraft }
+    var threadTitle: String { task?.threadTitle ?? title }
     var chatRecipient: ChatRecipient? {
         if isRoot { return hostAgent?.allowsConversation == false ? nil : .orchestrator }
         if let task, task.canMessage { return .managedTask(task) }

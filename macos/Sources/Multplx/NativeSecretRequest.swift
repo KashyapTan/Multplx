@@ -35,6 +35,16 @@ struct SecretUseTicket: Identifiable, Equatable, Sendable, WidgetSecretRedacted 
     var id: String { request.id }
     var localAllowed: Bool { request.permission == "full_access" }
 
+    // A display suffix can change as chats appear. Never store it in the
+    // permission, the principal or the requester's identity.
+    func threadTitle(in snapshot: PortfolioSnapshot?) -> String? {
+        guard request.target.isWorkerThread,
+              let suffix = snapshot?.tasks.first(where: { $0.nativeTarget == request.target })?.threadSuffix,
+              suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
+        else { return nil }
+        return requester.name + " · " + suffix
+    }
+
     @MainActor init?(_ request: NativeSecretRequest, in host: NativeHostStore) {
         guard host.hasLiveSnapshot, let snapshot = host.snapshot,
               snapshot.secretRequests.filter({ $0.id == request.id }) == [request],

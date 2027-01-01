@@ -80,13 +80,13 @@ struct TasksWidget: View {
             .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(Text(verbatim: task.title))
+        .accessibilityLabel(Text(verbatim: task.threadTitle))
         .accessibilityValue(Text(verbatim: detail))
-        .help(Text(verbatim: task.title + "\n" + detail))
+        .help(Text(verbatim: task.threadTitle + "\n" + detail))
     }
 
     private func title(_ task: PortfolioTask) -> some View {
-        Text(verbatim: task.title)
+        Text(verbatim: task.threadTitle)
             .font(.astra(size: fontSize))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)

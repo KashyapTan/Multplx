@@ -84,6 +84,9 @@ struct PortfolioTask: Identifiable, Sendable {
     var updatedAt: Date? = nil
 
     var nativeAgent: NativeAgent?
+    // This label is presentation only. Commands and grants always use the exact target.
+    var threadSuffix: String?
+    var threadTitle: String { threadSuffix.map { title + " · " + $0 } ?? title }
     var nativeTarget: NativeTarget? { nativeAgent?.target }
     var parentKey: String?
     var needsApproval = false
