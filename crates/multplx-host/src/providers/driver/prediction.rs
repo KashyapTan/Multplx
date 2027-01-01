@@ -31,7 +31,7 @@ pub(crate) struct CursorPreparation {
 }
 
 impl CursorPreparation {
-    pub(crate) fn start(config: Config) -> Option<Self> {
+    pub(crate) fn start(config: Config, checkout: Option<mpsc::Sender<()>>) -> Option<Self> {
         if config.provider != "cursor"
             || !super::super::version::cursor_agent(&config.version)
             || !isolated(&config)
@@ -49,6 +49,9 @@ impl CursorPreparation {
         std::thread::Builder::new()
             .name("cursor-prepare".into())
             .spawn(move || {
+                // A successful claim transfers the driver to a prediction
+                // with its own guard. Otherwise this covers all cleanup.
+                let _checkout = checkout;
                 let Ok(mut driver) = Driver::spawn(startup) else {
                     return;
                 };

@@ -4,11 +4,14 @@ struct TaskSearchField: View {
     let prompt: String
     @Binding var text: String
     let id: String
+    var focusOnOpen = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             AstraIcon("search", size: 15).foregroundStyle(AstraStyle.muted)
-            TextField(prompt, text: $text).textFieldStyle(.plain).astraKeyboardFocus().accessibilityIdentifier(id)
+            TextField(prompt, text: $text).textFieldStyle(.plain).focused($focused)
+                .astraKeyboardFocus().accessibilityIdentifier(id)
             if !text.isEmpty {
                 AstraIconButton("Clear search", icon: "x", size: 12) { text = "" }
             }
@@ -16,7 +19,14 @@ struct TaskSearchField: View {
         .font(.astra(size: 13))
         .padding(.horizontal, 10).frame(minHeight: 34)
         .background(AstraStyle.card, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AstraStyle.line).allowsHitTesting(false))
+        .task {
+            // Hand typing to the popover once. Refreshing its results must
+            // never steal focus from the selected row or the parent board.
+            guard focusOnOpen else { return }
+            await Task.yield()
+            if !Task.isCancelled { focused = true }
+        }
     }
 }
 

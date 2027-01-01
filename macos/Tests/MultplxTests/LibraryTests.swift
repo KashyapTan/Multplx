@@ -500,7 +500,8 @@ extension ExtensionSettingsTests {
         #expect(model.review.first?.choice.enabled == true)
         model.back(clear: true)
         model.removing = copy
-        await model.remove(host: host)
+        let dismissed = await model.remove(host: host)
+        #expect(dismissed == copy.id)
         #expect(model.visible.isEmpty)
         #expect(await peer.kinds == ["library_scan", "library_apply", "library_scan", "library_remove", "library_scan"])
         let calls = await peer.calls
@@ -852,7 +853,7 @@ extension ExtensionSettingsTests {
         model.selectAll()
         model.removingSelection = true
         #expect(model.removals.count == 3)
-        await model.remove(host: host)
+        #expect(await model.remove(host: host) == nil)
         #expect(model.error?.hasPrefix("1 of 3") == true)
         #expect(model.error?.contains("fixture-secret") == false)
         #expect(await peer.kinds == ["library_scan", "native_apply", "library_remove"])
@@ -934,7 +935,7 @@ extension ExtensionSettingsTests {
         let excluded = try #require(model.visible.first)
         #expect(excluded.exclusionRequested && excluded.native?.available == true && !excluded.active)
         model.removing = excluded
-        await model.remove(host: host)
+        #expect(await model.remove(host: host) == nil)
         #expect(model.visible.first?.status == "Available natively")
         let calls = await peer.calls
         for index in [1, 3] {

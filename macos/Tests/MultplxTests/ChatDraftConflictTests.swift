@@ -28,6 +28,38 @@ import Testing
         try #require(await condition(), stage)
     }
 
+    @Test func unsupportedDocumentPreservesTheWholeDraftBeforeDispatch() async throws {
+        defer {
+            ChatDrafts.flushPendingWrites()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let agent = ChatFixture.agent(state: "idle", turn: nil)
+        let peer = DeliveryPeer([agent])
+        let sender = await viewer(peer)
+        let local = sender.drafts.drafts(for: agent.target)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "report.txt")
+        let store = ChatAttachmentStore(home: home)
+        try Data("notes".utf8).write(to: source)
+        let notes = try store.importAttachment(.file(source))
+        try Data("%PDF-1.7\n".utf8).write(to: source)
+        let document = try store.importAttachment(.file(source))
+        let draft = local.draft
+        draft.text = "Read both"
+        draft.attachments = [notes, document]
+        do {
+            _ = try sender.enqueue(draft.text, attachments: draft.attachments, target: agent.target,
+                                   mode: "queue", from: draft)
+            Issue.record("The PDF must be rejected before staging the message")
+        } catch let failure as ChatFailure {
+            #expect(failure.localizedDescription.contains("PDF"))
+        }
+        #expect(draft.text == "Read both")
+        #expect(draft.attachments == [notes, document])
+        #expect(local.deliveries.isEmpty)
+        #expect(await peer.sends.isEmpty)
+    }
+
     @Test func retryFromSecondViewerSupersedesPendingDispatchOnlyAfterInspection() async throws {
         defer {
             ChatDrafts.flushPendingWrites()

@@ -60,8 +60,7 @@ impl Activity {
                 .all(|t| !t.active || self.cursor && !t.announced)
     }
 
-    fn record(&mut self, call: &Value, initial: bool) -> Result<&mut Tool, Error> {
-        let id = field(call, "toolCallId")?;
+    fn record(&mut self, call: &Value, id: &str, initial: bool) -> Result<&mut Tool, Error> {
         if self.tools.len() >= 4096 && !self.tools.contains_key(id) {
             return Err(Error::Oversize);
         }
@@ -112,12 +111,12 @@ impl Activity {
     }
 
     pub(super) fn observe(&mut self, update: &Value, initial: bool) -> Result<Event, Error> {
-        let id = field(update, "toolCallId")?;
+        let id = tool_id(update)?;
         // Don't let an outstanding grant silently change its scope.
         if self.permissions.values().any(|p| p.tool == id) {
             return Err(Error::Uncertain);
         }
-        let tool = self.record(update, initial)?;
+        let tool = self.record(update, &id, initial)?;
         if initial {
             tool.integration = Integration::cursor(update);
             tool.gh_create = tool.kind == "execute"
@@ -174,14 +173,14 @@ impl Activity {
         let name = tool.title.clone();
         let active = tool.active;
         self.images.observe(
-            id,
+            &id,
             update,
             eligible && !self.cancelled,
             active,
             &mut activity,
         );
         Ok(Event::Tool {
-            id: id.into(),
+            id,
             name,
             active,
             activity,
@@ -191,14 +190,14 @@ impl Activity {
     fn request(&mut self, id: &Value, params: &Value, policy: McpPolicy) -> Result<Event, Error> {
         let key = permission_id(id);
         let call = &params["toolCall"];
-        let tool_id = field(call, "toolCallId")?;
+        let tool_id = tool_id(call)?;
         if self.permissions.len() >= 48 || self.seen.len() >= 4096 {
             return Err(Error::Oversize);
         }
         if !self.seen.insert(key.clone()) || self.permissions.values().any(|p| p.tool == tool_id) {
             return Err(Error::Stale);
         }
-        let tool = self.record(call, false)?;
+        let tool = self.record(call, &tool_id, false)?;
         if tool.reports_write && !policy.external_decision() {
             return Err(Error::Policy);
         }
@@ -281,7 +280,7 @@ impl Activity {
             key.clone(),
             Pending {
                 rpc: id.clone(),
-                tool: tool_id.into(),
+                tool: tool_id,
                 allow: yes,
                 reject: no,
             },

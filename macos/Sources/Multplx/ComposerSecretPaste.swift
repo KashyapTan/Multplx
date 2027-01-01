@@ -27,6 +27,33 @@ struct ComposerSecretReference: Codable, Equatable, Identifiable, Sendable {
         try container.encode(alias)
     }
 
+    struct Contents {
+        let prompt: String
+        let references: [ComposerSecretReference]
+        var label: String {
+            if references.isEmpty { return prompt }
+            let names = references.map(\.alias).joined(separator: ", ")
+            return prompt.isEmpty ? "Secret · " + names : prompt + "\n" + names
+        }
+    }
+
+    // Saved sends use the provider's wire text. Only unfold a complete,
+    // byte-for-byte match from our own encoder. Preserve ordinary prose,
+    // quoted examples, malformed aliases and unknown versions verbatim.
+    static func contents(_ text: String) -> Contents {
+        let plain = Contents(prompt: text, references: [])
+        let marker = "Private secret references ("
+        guard text.hasSuffix("No use was requested.") || text.hasSuffix("check the recipient first."),
+              let start = text.range(of: marker, options: .backwards),
+              let end = text[start.upperBound...].firstIndex(of: ")") else { return plain }
+        let names = text[start.upperBound..<end].components(separatedBy: ", ")
+        let refs = names.compactMap(Self.init)
+        guard !refs.isEmpty, refs.count == names.count, Set(refs.map(\.alias)).count == refs.count else { return plain }
+        let prompt = String(text[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard message(prompt, references: refs).utf8.elementsEqual(text.utf8) else { return plain }
+        return Contents(prompt: prompt, references: refs)
+    }
+
     static func message(_ text: String, references: [Self]) -> String {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !references.isEmpty else { return prompt }

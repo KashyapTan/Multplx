@@ -41,6 +41,24 @@ const LOGIN: Duration = Duration::from_secs(600);
 const CANCEL_LOGIN: Duration = Duration::from_secs(2);
 const INTERRUPT: Duration = Duration::from_secs(30);
 
+// Reject unsupported formats before a Send can become a durable turn.
+// The adapter still checks the chosen model's negotiated image capability.
+pub(crate) fn validate_files(provider: &str, files: &[Attachment]) -> Result<(), String> {
+    for file in files {
+        match file.mime.as_str() {
+            "text/plain" | "image/png" | "image/jpeg" | "image/webp" | "image/gif" => {}
+            "application/pdf" if provider == "claude" => {}
+            "application/pdf" => return Err("Remove the PDF or send it with Claude.".into()),
+            _ => {
+                return Err(
+                    "Remove the unsupported file. Use plain text, PNG, JPEG, GIF or WebP.".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub enum Observation {
     Launched(ProcessProof),

@@ -624,6 +624,75 @@ fn stopped_fixture(host: &Host, interrupt: bool) -> (State, Target) {
 }
 
 #[test]
+fn a_verified_unsent_answer_stays_paused_on_the_same_attempt_after_exit() {
+    let tmp = TempDir::new().unwrap();
+    let mut host = open(&tmp);
+    let (mut state, target) = stopped_fixture(&host, false);
+    state
+        .chat(&target)
+        .unwrap()
+        .execution
+        .as_mut()
+        .unwrap()
+        .delivery_failure = Some(DeliveryFailure::Connection);
+    state.tree.ask(&target, "choice", "Which day?").unwrap();
+    let answer = state
+        .tree
+        .answer(&target, "request", "choice", "Sunday")
+        .unwrap();
+    assert!(host.recovery_path(&state, &target).is_err());
+    let mut altered = state.clone();
+    let mut forged = answer.clone();
+    forged.text.push('x');
+    altered.route(&target, forged.clone()).unwrap();
+    assert_eq!(
+        altered.chats[MAIN]
+            .project(&altered)
+            .queue
+            .last()
+            .unwrap()
+            .text,
+        forged.text
+    );
+    assert!(host.recovery_path(&altered, &target).is_err());
+    state.route(&target, answer.clone()).unwrap();
+    assert_eq!(
+        state.chats[MAIN].project(&state).queue.last().unwrap().text,
+        "Answer · Sunday"
+    );
+    assert_eq!(
+        state.chats[MAIN].queue.items().last().unwrap().text,
+        answer.text
+    );
+    let mut sent = state.clone();
+    sent.tree.submitted(&target, &answer.id).unwrap();
+    assert!(host.recovery_path(&sent, &target).is_err());
+    let mut unrelated = state.clone();
+    unrelated
+        .tree
+        .wait(&target, "wait", "another", None)
+        .unwrap();
+    assert!(host.recovery_path(&unrelated, &target).is_err());
+    let before = state.chats[MAIN].queue.items();
+    host.store.commit(state).unwrap();
+    host.handle(&req(
+        "verify",
+        Command::Reconcile {
+            target: target.clone(),
+        },
+    ))
+    .unwrap_or_else(|e| panic!("{}", e.1));
+    let state = host.store.state();
+    let chat = &state.chats[MAIN];
+    assert_eq!(chat.agent.target.attempt_id, target.attempt_id);
+    assert_ne!(chat.agent.target.execution_id, target.execution_id);
+    assert_eq!(state.tree.questions()[0].status, "saved");
+    assert_eq!(chat.queue.items(), before);
+    assert!(chat.queue.paused() && !chat.queue.ready() && chat.queue.active().is_none());
+    assert_eq!(chat.agent.messages[0].status, "uncertain");
+}
+
+#[test]
 fn explicit_interrupt_recovery_keeps_edits_and_never_replays() {
     let tmp = TempDir::new().unwrap();
     let mut host = open(&tmp);

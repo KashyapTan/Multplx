@@ -110,6 +110,15 @@ struct WidgetFrameMessage {
     static let transportLimit = 2 * limit + 1024
     static let ok = #"{"ok":true,"value":null}"#
     static let denied = #"{"ok":false,"error":"Widget request unavailable"}"#
+    static func reviewDelayed(_ delay: WidgetReviewDelay) -> String {
+        let unit = delay.seconds == 1 ? "second" : "seconds"
+        return #"{"ok":false,"error":"Try again in \#(delay.seconds) \#(unit)."}"#
+    }
+
+    static func missingPermission(_ missing: WidgetMissingPermission) -> String {
+        #"{"ok":false,"error":"Add \#(missing.rawValue) to the widget manifest permissions."}"#
+    }
+
     static let storageConflict = #"{"ok":false,"code":"storage_conflict","error":"Saved state changed. Reload or reconcile before saving."}"#
 
     static func reply(_ data: Data) -> String? {

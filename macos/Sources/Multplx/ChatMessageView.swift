@@ -46,9 +46,13 @@ struct ChatPromptLayout: Layout {
 }
 
 extension ChatMessage {
+    var promptContents: ComposerSecretReference.Contents {
+        role == .user ? ComposerSecretReference.contents(text) : .init(prompt: text, references: [])
+    }
+
     /// This label is never used for copying, replaying or editing.
     var promptPreview: String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = promptContents.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             if !images.isEmpty { return images.count == 1 ? "1 image" : "\(images.count) images" }
             if attachments.isEmpty { return hasUnrestorableInput ? "Attachment unavailable" : "Empty message" }
@@ -242,8 +246,10 @@ struct ChatMessageView<Actions: View>: View {
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .help(expanded ? "Collapse prompt" : "Show full prompt")
             }
-            if !message.chatReferences.isEmpty || (expanded && !message.attachments.isEmpty) {
+            let secrets = message.promptContents.references
+            if !message.chatReferences.isEmpty || (expanded && (!message.attachments.isEmpty || !secrets.isEmpty)) {
                 AttachmentRow(attachments: expanded ? message.attachments : [], chats: message.chatReferences,
+                              secrets: expanded ? secrets : [],
                               sentRow: message.sentFileTarget.map { ($0, message.id) })
             }
             if message.needsRecovery {
@@ -269,7 +275,8 @@ struct ChatMessageView<Actions: View>: View {
     }
 
     @ViewBuilder private var expandedPrompt: some View {
-        let text = Text(verbatim: message.text.isEmpty ? message.promptPreview : message.text)
+        let contents = message.promptContents
+        let text = Text(verbatim: contents.prompt.isEmpty ? (contents.references.isEmpty ? message.promptPreview : "Secret reference") : contents.prompt)
             .font(.astra(size: size)).lineSpacing(size * 0.28)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: compact ? 22 : 26, alignment: .leading)

@@ -47,7 +47,7 @@ struct ChatReplay {
 
     var hasEdits: Bool {
         guard let editedContent else { return false }
-        return editedContent != original.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return editedContent != original.promptContents.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func validatedContent() throws -> String {
@@ -60,6 +60,6 @@ struct ChatReplay {
         guard !Self.isProtected(text) else {
             throw ChatFailure.unavailable("Enter a message without a provider command or internal instruction.")
         }
-        return text
+        return ComposerSecretReference.message(text, references: original.promptContents.references)
     }
 }

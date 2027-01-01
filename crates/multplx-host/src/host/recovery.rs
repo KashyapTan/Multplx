@@ -18,6 +18,9 @@ pub(super) enum DeliveryFailure {
 impl DeliveryFailure {
     pub(super) fn from_error(error: Error, started: bool) -> Option<Self> {
         let kind = match error {
+            // A model can reject a file even after the format passed local
+            // checks. Require a verified exit and explicit recovery as usual.
+            Error::Unsupported if !started => return Some(Self::BeforeAck),
             Error::Oversize => Self::Oversize,
             Error::Transport
             | Error::Protocol
@@ -291,7 +294,9 @@ impl Host {
             || self.bridge_pending(target)
             || !state.pending_quits.is_empty()
             || state.timing.active(target)
-            || !state.tree.can_isolate_interrupt(target)
+            || !state
+                .tree
+                .can_isolate_interrupt(target, failed && dispatch.tools.is_empty())
             || state.pending_reviews().any(|r| r.involves(cid))
             || target.session_id.as_ref().is_none_or(String::is_empty)
             || !matching_turn

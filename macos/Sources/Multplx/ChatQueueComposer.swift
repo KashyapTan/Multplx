@@ -286,7 +286,8 @@ struct ChatPendingMessages: View {
                         ForEach(Array(agent.queue.enumerated()), id: \.element.presentationID) { index, item in
                             HStack(spacing: 8) {
                                 Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
-                                Text(verbatim: item.text).lineLimit(1).help(item.text)
+                                let label = item.userEditable ? ComposerSecretReference.contents(item.text).label : item.text
+                                Text(verbatim: label).lineLimit(1).help(label)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 let chats = agent.references(for: item.clientMessageID)
                                 if !chats.isEmpty {
@@ -450,7 +451,7 @@ private struct PreviousChatDrafts: View {
     private func inputRow(_ text: String, files: [ChatAttachment], chats: [ChatReference]) -> some View {
         VStack(alignment: .leading) {
             Divider()
-            if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
+            if !text.isEmpty { Text(verbatim: ComposerSecretReference.contents(text).label).textSelection(.enabled) }
             if !files.isEmpty || !chats.isEmpty { AttachmentRow(attachments: files, chats: chats) }
         }
     }

@@ -1230,24 +1230,31 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                    message: item.native == nil ? "Disabled \(item.name)." : "Turned off the assignment for \(item.name).")
     }
 
-    func remove(host: NativeHostStore) async {
+    /// Only dismiss a single-tool inspector when a confirmed removal and a
+    /// fresh scan agree. A discoverable tool still has live details to show.
+    @discardableResult
+    func remove(host: NativeHostStore) async -> String? {
+        let detail = removing?.id
         let entries = removals.filter(\.imported)
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty else { return nil }
         if entries.filter({ $0.native != nil }).count > 2048 {
             back()
             error = "Remove up to 2,048 provider assignments at a time."
-            return
+            return nil
         }
-        await save(entries.map { ($0, disabledChoice($0)) }, host: host, remove: true,
+        let saved = await save(entries.map { ($0, disabledChoice($0)) }, host: host, remove: true,
                    message: entries.count == 1 ? "Removed \(entries[0].name) from Multplx." : "Removed \(entries.count) assignments.")
+        guard saved, let detail, current(host), catalog != nil, item(id: detail) == nil else { return nil }
+        return detail
     }
 
+    @discardableResult
     private func save(_ entries: [(item: LibraryItem, choice: LibraryChoice)], host: NativeHostStore,
-                      remove: Bool = false, message: String) async {
+                      remove: Bool = false, message: String) async -> Bool {
         guard !busy, let target, let binding = context, !entries.isEmpty, displaysLive(host),
               entries.allSatisfy({ catalog?.cachedIDs.contains($0.item.id) == false &&
                   item(id: $0.item.id)?.change(from: $0.item) == nil && held[$0.item.id] == nil &&
-                  item(id: $0.item.id)?.revision == $0.choice.revision }) else { return }
+                  item(id: $0.item.id)?.revision == $0.choice.revision }) else { return false }
         let id = scanID
         readID = UUID()
         busy = true
@@ -1259,7 +1266,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
         guard await host.readySnapshot(for: target) != nil, scanID == id, current(host),
               !reviewing || entries.map(\.choice) == review.map(\.choice) else {
             error = "The workspace changed. Check the selection and try again."
-            return
+            return false
         }
         var notices = [message]
         do {
@@ -1289,18 +1296,19 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
                 confirmed += ids.count
                 if let notice = await LibraryBindings.invalidate(home: target.homeID, ids: ids) { notices.append(notice) }
             }
-            guard scanID == id else { return }
+            guard scanID == id else { return false }
             let approved = Dictionary(uniqueKeysWithValues: local.filter(\.approveEnvironment).map { ($0.id, $0.revision) })
             for entry in entries { discard(entry.item.id) }
             back()
             await scan(host: host, project: projectID, saved: notices.joined(separator: " "), approved: approved)
+            return context == binding && error == nil
         } catch {
-            guard scanID == id else { return }
+            guard scanID == id else { return false }
             busy = false
             if confirmed == 0, error as? NativeHostError == .tooLarge {
                 back()
                 self.error = "The change exceeds the 1 MB request limit. Review fewer tools at once."
-                return
+                return false
             }
             for (item, _) in entries where selected[item.id] != nil {
                 held[item.id] = LibraryHeldSelection(item: item, binding: binding,
@@ -1319,6 +1327,7 @@ private struct NativeAssignmentRequest: Encodable, Sendable {
             } else {
                 self.error = progress + "Change unconfirmed. Rescan to check what was saved."
             }
+            return false
         }
     }
 }

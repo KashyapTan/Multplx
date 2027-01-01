@@ -243,7 +243,7 @@ Keep network, polling, process and credential handling in the host.
 | Read shorthand | Projection |
 | --- | --- |
 | `multplx.cli.run("git.changes")` | Aggregate change counts for the selected project |
-| `multplx.workspace.summary()` | Agent, pending, project and active counts |
+| `multplx.workspace.summary()` | Declare `"permissions":["workspace.summary"]`. Read `data.agents`, `data.active`, `data.projects` and `data.pending` (questions and approvals). |
 | `multplx.http.get("public.readings")` | JSON from a fixed destination you declare in the manifest |
 
 The host enables these built-in and public sources after validation, subject to project restrictions.
@@ -351,6 +351,8 @@ The [offline tests](tests/private.test.mjs) run the example with simulated respo
 Declare the matching operation in `permissions` and call its API only from a deliberate user action.
 The app asks for confirmation at the time of the action.
 Check the returned `{accepted:boolean}` and respect refusals.
+The next action can be proposed after 30 seconds on refusal or 2 seconds on acceptance.
+Show the remaining delay if the user tries again early. Never retry automatically.
 
 - `multplx.agent.draft(text)` with `agent.draft` places up to 4096 UTF-8 bytes in an empty main draft.
   Only the user can send it.

@@ -220,6 +220,7 @@ enum ChatFixture {
         try await chat.edit(edit, target: main.target, text: "updated", attachments: [.init(reference: "opaque")])
         try await chat.cancelEdit(one, target: main.target)
         try await chat.delete(held, target: main.target)
+        #expect(chat.outcome(for: main, includeDelivery: false) == nil)
         let writes = await peer.writes
         #expect(writes.map(\.op) == ["hold", "edit", "cancel_edit", "delete"])
         #expect(writes.map(\.itemID) == [original.id, held.id, one.id, held.id])

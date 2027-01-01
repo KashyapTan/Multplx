@@ -355,6 +355,7 @@ Review any permission requests in that side chat.
 Closing an empty side chat discards it.
 To share an answer, choose **Add to chat** on that reply.
 Review the quoted answer in the original draft before sending it.
+Press **⌘Z** there to remove the quote and keep your earlier draft.
 
 ### Reference another chat
 
@@ -603,6 +604,10 @@ If delivery is uncertain, choose **Check delivery** before responding again.
 
 ### Preview a sent attachment
 
+When sending files, you can attach up to eight files totaling 512 KiB.
+Use plain text or images supported by your model. For PDFs, choose Claude.
+If Multplx can't send a file, remove it from the draft and try again.
+
 Expand your completed message in its original conversation and click **File** or a numbered file.
 Files follow the order in which you sent them.
 The preview shows plain text, including Markdown source, or the first frame of a PNG, JPEG, GIF or WebP image.
@@ -616,6 +621,8 @@ Click a local file link in Chat to read it in a viewer that fills the window.
 With the keyboard, focus the file’s **Open** button and press Return or Space.
 You can also select a file under **Files** in an agent’s conversation or choose **Browse artifacts** on the task board.
 The viewer opens HTML reports, formatted Markdown, text and code, images and PDFs.
+For a file with an unusual extension, include its path or use a Markdown link.
+This keeps API names such as `workspace.summary` readable as code.
 
 Choose **View source** to inspect the markup or **Preview** to return to the rendered document.
 If you follow another file link, choose **Go back** to return to the previous document.

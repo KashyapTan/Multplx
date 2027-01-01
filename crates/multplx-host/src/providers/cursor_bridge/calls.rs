@@ -51,9 +51,7 @@ impl Calls {
         if let Some(rpc) = frame.get("id")
             && frame["method"] == "session/request_permission"
         {
-            let id = frame["params"]["toolCall"]["toolCallId"]
-                .as_str()
-                .ok_or(Error::Protocol)?;
+            let id = crate::providers::cursor::tool_id(&frame["params"]["toolCall"])?;
             let key = crate::providers::cursor::permission_id(rpc);
             let tool = format!("mcp.{id}");
             if self.routed.contains(&tool) || self.permissions.insert(key, tool).is_some() {
@@ -71,7 +69,7 @@ impl Calls {
         {
             return Ok(());
         }
-        let id = update["toolCallId"].as_str().ok_or(Error::Protocol)?;
+        let id = crate::providers::cursor::tool_id(update)?;
         let id = format!("mcp.{id}");
         if matches!(
             update["status"].as_str(),

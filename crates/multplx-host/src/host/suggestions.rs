@@ -1,6 +1,7 @@
 //! Provider hints belong to the foreground client only. Keeping them outside
 //! State and Run means no transcript, disk image, receipt or extra execution.
 use super::*;
+mod checkout;
 mod prediction;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,6 +25,7 @@ pub(super) struct Offers {
     attempted: BTreeMap<String, Attempt>,
     // One speculative CLI at most, even if several composers are open.
     preparing: Option<(Target, crate::providers::driver::CursorPreparation)>,
+    checkout_reads: Vec<checkout::Read>,
     predicting: BTreeMap<String, Arc<Target>>,
     pub(super) refresh: bool,
 }

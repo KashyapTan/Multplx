@@ -4,6 +4,8 @@ use super::*;
 use crate::providers::{Config, PREDICT, driver::CursorPreparation};
 
 pub(in crate::host) struct Prediction {
+    // Released after predict() closes the driver, even when its result is stale.
+    _checkout: Option<mpsc::Sender<()>>,
     config: Config,
     preparation: Option<CursorPreparation>,
     source: String,
@@ -50,6 +52,15 @@ fn previous_request<'a>(messages: &'a [Message], brief: Option<&str>) -> Option<
     })
 }
 
+impl Offers {
+    fn checkout_guard(&mut self, state: &State, target: &Target) -> Option<mpsc::Sender<()>> {
+        let owner = state.workspace_target(target).ok()?;
+        let chat = state.chats.get(&owner.conversation_id)?;
+        (!owner.is_main() && chat.agent.project_id.is_some())
+            .then(|| self.borrow_checkout(&owner.conversation_id, &target.conversation_id))
+    }
+}
+
 impl Host {
     pub(in crate::host) fn prepare_cursor(&mut self, target: &Target) {
         let state = self.store.state();
@@ -62,6 +73,7 @@ impl Host {
             || chat.agent.target != *target
             || target.session_id.is_none()
             || chat.agent.provider != "cursor"
+            || state.preparing_side_checkout(target)
             || !state.prompt_suggestions_for(chat)
             || target.is_side_chat() && state.side_source(target).is_err()
             || state.upgrades.blocked("cursor").is_some()
@@ -85,7 +97,8 @@ impl Host {
             return;
         }
         if let Ok(Some(config)) = self.prediction_config(chat)
-            && let Some(prepared) = CursorPreparation::start(config)
+            && let Some(prepared) =
+                CursorPreparation::start(config, self.suggestions.checkout_guard(state, target))
         {
             self.suggestions.preparing = Some((target.clone(), prepared));
         }
@@ -179,6 +192,7 @@ impl Host {
             || !state.in_selected_session(cid)
             || &agent.target != target
             || !matches!(agent.provider.as_str(), "cursor" | "codex")
+            || state.preparing_side_checkout(target)
             || target.is_side_chat() && state.side_source(target).is_err()
             || target.session_id.is_none()
             || agent.archived
@@ -263,6 +277,7 @@ impl Host {
         );
         let current = Arc::new(target.clone());
         let prediction = Prediction {
+            _checkout: self.suggestions.checkout_guard(state, target),
             config,
             preparation,
             source,

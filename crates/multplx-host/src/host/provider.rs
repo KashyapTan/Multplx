@@ -949,8 +949,10 @@ impl Host {
         let scope = bridge::Scope::new(&next.chats[&target.conversation_id]);
         let home = self.home.clone();
         self.store.commit(next)?;
+        let readers = self.suggestions.reclaim_checkout(&target.conversation_id);
         let updates = self.updates.clone();
         thread::spawn(move || {
+            readers.wait();
             let result = review
                 .and_then(|()| projects.prepare(&target))
                 .map(|_| projects);

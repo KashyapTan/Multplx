@@ -28,8 +28,16 @@ extension NativeMessage {
 extension NativeHostStore {
     func canRead(_ item: SentAttachment?) -> Bool {
         guard let item, hasLiveSnapshot, let snapshot, snapshot.ownerID == item.target.ownerID,
-              let agent = snapshot.agents.first(where: { $0.target == item.target }),
+              let agent = snapshot.agents.first(where: { $0.id == item.target.conversationID }),
               let row = agent.messages.first(where: { $0.id == item.messageID }) else { return false }
+        // A reply settling clears only the turn ID. Keep an authorized file
+        // visible across that transition. Never retarget the host read.
+        let current = agent.target
+        guard current == item.target ||
+                (item.target.turnID != nil && current.turnID == nil && current.belongsToAssignment(item.target)
+                 && current.ownerID == item.target.ownerID && current.epoch == item.target.epoch
+                 && current.executionID == item.target.executionID && current.sessionID == item.target.sessionID)
+        else { return false }
         return row.canPreviewFiles(in: agent) && row.attachments.contains(item.attachmentID)
     }
 

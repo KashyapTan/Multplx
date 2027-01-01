@@ -141,6 +141,29 @@ struct ChatAttachmentStore: Sendable {
         return metadata.st_nlink == 1 && metadata.st_size == attachment.byteCount
     }
 
+    // Check the bounded private copy before the composer hands off its draft.
+    // Only the host can inspect opaque handles and confirm model capabilities.
+    func validateDelivery(_ files: [ChatAttachment], provider: String) throws {
+        for file in files where file.reference == nil {
+            guard let url = file.url, validated(file) else { throw ChatAttachmentError.invalidFile }
+            let bytes = try Self.readSelectedFile(url)
+            if bytes.starts(with: "%PDF-".utf8) {
+                guard provider == "claude" else {
+                    throw ChatFailure.unavailable("Remove the PDF or send it with Claude.")
+                }
+            } else if !Self.isSupportedImage(bytes) &&
+                      (bytes.contains(0) || String(data: bytes, encoding: .utf8) == nil) {
+                throw ChatFailure.unavailable("Remove the unsupported file. Use plain text, PNG, JPEG, GIF or WebP.")
+            }
+        }
+    }
+
+    private static func isSupportedImage(_ bytes: Data) -> Bool {
+        bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) || bytes.starts(with: [255, 216, 255]) ||
+            bytes.starts(with: "GIF87a".utf8) || bytes.starts(with: "GIF89a".utf8) ||
+            (bytes.starts(with: "RIFF".utf8) && bytes.dropFirst(8).starts(with: "WEBP".utf8))
+    }
+
     func restored(id: UUID, name: String, isImage: Bool, byteCount: Int) -> ChatAttachment? {
         guard let url = Self.expectedFileURL(name: name, inside: folder(for: id)) else { return nil }
         let attachment = ChatAttachment(id: id, name: name, url: url, isImage: isImage, byteCount: byteCount)

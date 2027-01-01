@@ -401,7 +401,9 @@ struct ChatDraftKey: Codable, Hashable, Sendable {
     func beginEditing(_ item: NativeQueueItem, chatReferences: [ChatReference] = []) {
         guard item.held, edit == nil, !draft.busy else { return }
         let buffer = MessageDraft()
-        buffer.text = item.text
+        let contents = ComposerSecretReference.contents(item.text)
+        buffer.text = contents.prompt
+        buffer.secretReferences = contents.references
         buffer.chatReferences = chatReferences
         buffer.attachments = item.attachments.map(ChatAttachment.init(reference:))
         observe(buffer)
@@ -625,8 +627,9 @@ extension ChatDrafts {
         let delivery = deliveries.remove(at: index)
         if draft.hasContent || draft.unconfirmed { alternates.append(draft) }
         let buffer = MessageDraft()
-        buffer.text = original?.text ?? delivery.text
-        buffer.secretReferences = original?.secretReferences ?? []
+        let contents = ComposerSecretReference.contents(delivery.text)
+        buffer.text = original?.text ?? contents.prompt
+        buffer.secretReferences = original?.secretReferences ?? contents.references
         buffer.attachments = delivery.attachments
         buffer.chatReferences = delivery.chatReferences
         buffer.missingAttachment = delivery.missingAttachment

@@ -79,6 +79,25 @@ struct ComposerBackdrop: View {
     var hasReferences: Bool { !chatReferences.isEmpty || !secretReferences.isEmpty }
     var hasContent: Bool { !text.isEmpty || !attachments.isEmpty || hasReferences }
     @ObservationIgnored var changed: (() -> Void)?
+    @ObservationIgnored fileprivate weak var chatEditor: ComposerTextInput.Editor?
+
+    @MainActor func appendSideReply(_ quote: String) throws {
+        // A programmatic binding replacement clears the editor's undo history.
+        // Let the mounted parent own this edit, just like an accepted suggestion.
+        guard let editor = chatEditor, let window = editor.window, !editor.isHiddenOrHasHiddenAncestor,
+              let coordinator = editor.delegate as? ComposerTextInput.Coordinator,
+              coordinator.parent.draftOwner === self else {
+            text += quote
+            return
+        }
+        guard editor.isEditable, !editor.hasMarkedText(), editor.string == text,
+              window.attachedSheet == nil, window.makeFirstResponder(editor) else {
+            throw WorkspaceFailure("Finish the current edit before adding this reply.")
+        }
+        editor.breakUndoCoalescing()
+        editor.insertText(quote, replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        editor.breakUndoCoalescing()
+    }
     @ObservationIgnored var archiveVersion: UUID? = UUID()
     // A saved draft releases staged files only after its archive transaction.
     @ObservationIgnored var archived = false
@@ -448,6 +467,7 @@ struct MessageComposer: View {
     private var editor: some View {
         let rendered = prompt
         return ComposerTextInput(text: Binding(get: { draft }, set: { editDraft($0) }), focused: $focused, control: editorControl,
+                          draftOwner: compact ? nil : content,
                           placeholder: inputHint, identifier: editorID,
                           focusOnAppear: focusOnAppear, focusRequest: focusRequest, height: editorHeight, textSize: textSize,
                           onSubmit: submit, onAttachments: importAttachments,
@@ -1154,6 +1174,11 @@ struct AttachmentRow: View {
                             .help("Secret name \(secret.alias). Removing this reference leaves the saved secret in Settings.")
                     }
                     .modifier(DraftChipFocus(index: chats.count + attachments.count + index, reveal: reveal))
+                } else {
+                    AstraLabel(secret.alias, icon: "shield-check")
+                        .font(.astra(.caption)).foregroundStyle(AstraStyle.muted)
+                        .accessibilityLabel("Secret reference \(secret.alias)")
+                        .accessibilityIdentifier("chat-secret-reference")
                 }
             }
         }
@@ -1325,6 +1350,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     let control: ComposerEditor
+    var draftOwner: MessageDraft? = nil
     let placeholder: String
     let identifier: String
     let focusOnAppear: Bool
@@ -1395,6 +1421,7 @@ private struct ComposerTextInput: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
         context.coordinator.parent = self
+        if draftOwner?.chatEditor !== editor { draftOwner?.chatEditor = editor }
         editor.onAttachments = onAttachments
         editor.onSecret = onSecret
         editor.onPasteProblem = onPasteProblem

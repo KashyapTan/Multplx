@@ -201,6 +201,9 @@ fn stdio_rejects_inline_code_and_pins_interpreter_script() {
     let program = resolve("python3").unwrap();
     let args = [tmp.path().join("server.py").to_str().unwrap().into()];
     let digest = stdio_digest(&program, &args).unwrap();
+    assert!(stdio_digest(&program, &["-I".into(), args[0].clone()]).is_ok());
+    let error = stdio_digest(&program, &["-IS".into(), args[0].clone()]).unwrap_err();
+    assert!(error.contains("Unsupported Python option") && !error.contains("inline shell"));
     assert_ne!(
         digest,
         stdio_digest(&program, &["-u".into(), args[0].clone()]).unwrap()

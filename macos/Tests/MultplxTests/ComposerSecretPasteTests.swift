@@ -384,6 +384,29 @@ struct ComposerSecretPasteTests {
         #expect(!sent.contains("shell") && !sent.contains("command") && !sent.contains("destination"))
     }
 
+    @Test func protectedMessageEditsKeepReferencesSeparateFromThePrompt() throws {
+        let secret = try #require(ComposerSecretReference("temp-secret-0123abcd"))
+        let prompt = "Review the fixture"
+        let text = ComposerSecretReference.message(prompt, references: [secret])
+        let draft = ChatDrafts()
+        draft.beginEditing(NativeQueueItem(id: "message@1", text: text, held: true, routed: false))
+        #expect(draft.edit?.text == prompt)
+        #expect(draft.edit?.secretReferences == [secret])
+        #expect(draft.edit?.submissionText == text)
+        let row = ChatMessage(id: "message", role: .user, text: text)
+        #expect(try ChatReplay(original: row).validatedContent() == text)
+        #expect(!ChatReplay(original: row, editedText: prompt).hasEdits)
+        #expect(try ChatReplay(original: row, editedText: "New").validatedContent() ==
+                ComposerSecretReference.message("New", references: [secret]))
+        let only = ComposerSecretReference.message("", references: [secret])
+        #expect(ChatMessage(id: "name", role: .user, text: only).promptPreview == "Secret · " + secret.alias)
+        #expect(ChatMessage(id: "quoted", role: .assistant, text: only).promptPreview == only)
+        let ordinary = text + " Additional instructions."
+        let other = ChatDrafts()
+        other.beginEditing(NativeQueueItem(id: "other@1", text: ordinary, held: true, routed: false))
+        #expect(other.edit?.text == ordinary && other.edit?.secretReferences.isEmpty == true)
+    }
+
     @Test func oneApprovalWritesOneNameAndStoppingPreservesIt() async throws {
         let vault = WidgetSecretVault.session()
         let scope = WidgetSecretScope(homeID: "fixture", ownerID: "test")

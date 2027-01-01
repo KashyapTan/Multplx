@@ -187,6 +187,6 @@ extension Workspace {
         guard !draft.busy, !draft.unconfirmed, !drafts.managing, drafts.edit == nil else {
             throw WorkspaceFailure("Finish the current draft action before adding this reply.")
         }
-        draft.text += Self.quoteSeparator(after: draft.text) + Self.quote(message.text)
+        try draft.appendSideReply(Self.quoteSeparator(after: draft.text) + Self.quote(message.text))
     }
 }

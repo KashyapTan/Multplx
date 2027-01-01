@@ -119,6 +119,13 @@ pub(super) fn message(id: String, text: String) -> Message {
     }
 }
 
+fn decision_message(question: &str, correlation: &str, text: &str) -> Message {
+    message(
+        correlation.into(),
+        format!("Decision for {question}. Reply using correlation {correlation}.\n{text}"),
+    )
+}
+
 fn handoff_notice(recipient: &Target, id: &str, text: &str) -> Message {
     message(
         key("handoff-notice", &[id, recipient.lease_id()]),
@@ -313,13 +320,84 @@ impl Tree {
         Ok(messages)
     }
 
-    /// Recovery may keep a never-sent notification on this exact assignment.
-    /// No delivery, answer or other correlated instruction moves with it.
+    /// Project just the recorded human response. Leave the provider's delivery
+    /// envelope and any unrelated or edited queue item untouched.
+    pub(crate) fn queued_answer<'a>(
+        &'a self,
+        target: &Target,
+        id: &str,
+        text: &str,
+    ) -> Option<&'a str> {
+        if !id.starts_with("answer-") {
+            return None;
+        }
+        self.node(target)
+            .ok()?
+            .inbox
+            .questions
+            .iter()
+            .find_map(|(question, decision)| {
+                let answer = decision.answer.as_ref()?;
+                (answer.message == id
+                    && same_assignment(&decision.original, target)
+                    && decision_message(question, id, &answer.text).text == text)
+                    .then_some(answer.text.as_str())
+            })
+    }
+
+    /// Keep an unsent answer only on the same assignment, with an exact
+    /// queued copy and its original decision. No submitted answer is replayed.
+    fn verify_saved_answers(
+        &self,
+        target: &Target,
+        pending: &mut BTreeMap<&str, &Message>,
+    ) -> bool {
+        let Ok(node) = self.node(target) else {
+            return false;
+        };
+        for (id, decision) in &node.inbox.questions {
+            if !same_assignment(&decision.original, target) {
+                continue;
+            }
+            let Some(answer) = &decision.answer else {
+                return false;
+            };
+            if answer.reply.is_some() {
+                continue;
+            }
+            let correlation = key("answer", &[target.lease_id(), id, &answer.request]);
+            let event = key("fact", &[target.lease_id(), "human-decision", &correlation]);
+            let Some(wake) = self.events.get(&event) else {
+                return false;
+            };
+            if answer.submitted
+                || answer.message != correlation
+                || wake.origin.owner_id != target.owner_id
+                || wake.origin.epoch != target.epoch
+                || !same_assignment(&wake.origin, target)
+                || wake.envelope.acknowledgement != Acknowledgement::Acknowledged
+                || wake.envelope.message_id != event
+                || self.decision_links(wake).is_none_or(|links| {
+                    links.question.id != *id || links.submitted || links.reply.is_some()
+                })
+                || pending.remove(correlation.as_str())
+                    != Some(&decision_message(id, &correlation, &answer.text))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Recovery may keep never-sent notifications on this exact assignment.
     pub(crate) fn verified_notices(
         &self,
         target: &Target,
         mut pending: BTreeMap<&str, &Message>,
     ) -> bool {
+        if !self.verify_saved_answers(target, &mut pending) {
+            return false;
+        }
         if pending.is_empty() {
             return true;
         }
@@ -612,15 +690,22 @@ impl Tree {
             return Err("decision already accepted".into());
         }
         let correlation = key("answer", &[target.lease_id(), question_id, request_id]);
-        let result = message(
-            correlation.clone(),
-            format!("Decision for {question_id}. Reply using correlation {correlation}.\n{text}"),
-        );
+        let result = decision_message(question_id, &correlation, text);
         if decision.answer.is_some() {
             return Ok(result);
         }
         self.check_reporting_route(target, |_| false)?;
         let node = self.edit(target);
+        // A child's question is relayed to its parent. The direct answer
+        // itself is the child's single continuation, including after handoff.
+        for wait in node.inbox.waits.values_mut() {
+            if !wait.resolved
+                && wait.trigger == question_id
+                && same_assignment(&wait.target, target)
+            {
+                wait.resolved = true;
+            }
+        }
         if let Some(a) = &mut node.assignment {
             a.task
                 .answer_decision(question_id, target.revision, None, text.into())?;
@@ -715,9 +800,13 @@ impl Tree {
             return Err("wait backlog full".into());
         }
         let resolved = inbox
-            .received
-            .iter()
-            .any(|event| self.events[event].envelope.correlation_id == trigger);
+            .questions
+            .get(trigger)
+            .is_some_and(|q| same_assignment(&q.original, actor) && q.answer.is_some())
+            || inbox
+                .received
+                .iter()
+                .any(|event| self.events[event].envelope.correlation_id == trigger);
         self.edit(actor).inbox.waits.insert(
             id.into(),
             Wait {

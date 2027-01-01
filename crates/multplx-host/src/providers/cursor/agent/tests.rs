@@ -315,7 +315,12 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
             })
             .unwrap();
         assert_eq!(sent(&out)["params"]["sessionId"], "managed");
-        let call = json!({"kind":"other","toolCallId":"echo","title":format!("{transport}: fixture_echo"),
+        let wire = if transport == "http" {
+            "echo"
+        } else {
+            "call-abc-1\nfc_def_0"
+        };
+        let call = json!({"kind":"other","toolCallId":wire,"title":format!("{transport}: fixture_echo"),
             "sessionUpdate":"tool_call","status":"pending"});
         let update = |body: Value| {
             Input::Frame(
@@ -323,10 +328,16 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
             )
         };
         let out = a.handle(update(call.clone())).unwrap();
-        assert!(matches!(
-            out.last(),
-            Some(Output::Event(Event::Tool { active: true, .. }))
-        ));
+        let Some(Output::Event(Event::Tool {
+            active: true,
+            id: observed,
+            ..
+        })) = out.last()
+        else {
+            panic!("missing tool announcement")
+        };
+        let observed = observed.clone();
+        assert!(!observed.contains('\n'));
         let out = a
             .handle(Input::Frame(json!({
                 "jsonrpc":"2.0","id":12,"method":"session/request_permission",
@@ -355,10 +366,14 @@ fn native_mcp_permissions_and_session_recovery_across_cli_versions() {
             })
             .unwrap();
         assert_eq!(sent(&out)["result"]["outcome"]["optionId"], "one");
-        let out=a.handle(update(json!({"sessionUpdate":"tool_call_update","toolCallId":"echo","status":"completed"}))).unwrap();
+        let out = a
+            .handle(update(
+                json!({"sessionUpdate":"tool_call_update","toolCallId":wire,"status":"completed"}),
+            ))
+            .unwrap();
         assert!(matches!(
             out.last(),
-            Some(Output::Event(Event::Tool { active: false, .. }))
+            Some(Output::Event(Event::Tool { active: false, id, .. })) if *id == observed
         ));
         let out = a
             .handle(Input::Frame(
