@@ -210,11 +210,19 @@ fn main() {
         trace.record("trusted", json!(env::current_dir().unwrap()));
         args.remove(3);
     }
-    let full_access = args[1..] == ["--sandbox", "disabled", "acp"];
+    let full_access = args[1..] == ["--sandbox", "disabled", "--disable-codebase-ref", "acp"];
     assert!(
         full_access
-            || args[1..] == ["--sandbox", "enabled", "--mode", "ask", "acp"]
-            || args[1..] == ["--sandbox", "enabled", "acp"]
+            || args[1..]
+                == [
+                    "--sandbox",
+                    "enabled",
+                    "--mode",
+                    "ask",
+                    "--disable-codebase-ref",
+                    "acp"
+                ]
+            || args[1..] == ["--sandbox", "enabled", "--disable-codebase-ref", "acp"]
     );
     let mut controls = if enterprise {
         vec![

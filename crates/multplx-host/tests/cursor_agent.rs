@@ -213,7 +213,13 @@ fn explicit_private_browser_rechecks_identity_then_reuses_without_login() {
     assert_eq!(r, vec![Output::Event(Event::SignedOut)]);
     assert_eq!(
         a.args(),
-        ["/isolated/bin/index.js", "--sandbox", "enabled", "acp"]
+        [
+            "/isolated/bin/index.js",
+            "--sandbox",
+            "enabled",
+            "--disable-codebase-ref",
+            "acp"
+        ]
     );
     assert_eq!(
         a.status_args().unwrap(),
@@ -601,6 +607,47 @@ fn compact_is_never_a_custom_command_or_prompt_on_a_resumed_cursor_session() {
 }
 
 #[test]
+fn direct_resumed_and_prediction_launches_do_not_leave_a_codebase_worker() {
+    for c in [
+        config(),
+        Config {
+            resume: Some("saved".into()),
+            ..config()
+        },
+        Config {
+            prediction_only: true,
+            ..config()
+        },
+    ] {
+        let adapter = cursor::new(&c).unwrap();
+        assert_eq!(
+            adapter.args(),
+            [
+                "/isolated/bin/index.js",
+                "--sandbox",
+                "enabled",
+                "--mode",
+                "ask",
+                "--disable-codebase-ref",
+                "acp"
+            ]
+        );
+    }
+    let generic = Config {
+        version: "2.1.0".into(),
+        account: None,
+        ..config()
+    };
+    assert!(
+        !cursor::new(&generic)
+            .unwrap()
+            .args()
+            .iter()
+            .any(|a| a == "--disable-codebase-ref")
+    );
+}
+
+#[test]
 fn exact_resume_never_opens_a_new_session_or_replays_history() {
     let c = config();
     let (_, r) = session(&c);
@@ -809,7 +856,13 @@ fn full_access_requests_agent_without_trusting_or_answering_for_the_user() {
     let adapter = cursor::new(&c).unwrap();
     assert_eq!(
         adapter.args(),
-        ["/isolated/bin/index.js", "--sandbox", "disabled", "acp"]
+        [
+            "/isolated/bin/index.js",
+            "--sandbox",
+            "disabled",
+            "--disable-codebase-ref",
+            "acp"
+        ]
     );
     assert_eq!(adapter.env(), cursor::new(&config()).unwrap().env());
     assert_eq!(
@@ -872,7 +925,13 @@ fn full_checkpoint_only_verifies_saved_agent_mode_and_never_requests_run_everyth
     let (mut a, _) = session(&c);
     assert_eq!(
         a.args(),
-        ["/isolated/bin/index.js", "--sandbox", "enabled", "acp"]
+        [
+            "/isolated/bin/index.js",
+            "--sandbox",
+            "enabled",
+            "--disable-codebase-ref",
+            "acp"
+        ]
     );
     a.handle(reply(
         3,
