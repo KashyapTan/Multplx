@@ -21,12 +21,13 @@ struct ProjectsWidgetRow: Identifiable {
         if live.isEmpty { return work.isEmpty ? "No tasks yet" : "No active tasks" }
         let busy = running
         let pending = waiting
-        if live.count == 1, let task = live.first, task.title != label {
-            if task.nativeAgent?.paused == true { return "Queue paused for \(task.title)" }
-            if task.state == "blocked" { return "\(task.title) is blocked" }
-            if busy == 1 { return "\(task.title) is running" }
-            if pending == 1 { return "\(task.title) is waiting" }
-            return "\(task.title), \(task.statusLabel)"
+        if live.count == 1, let task = live.first, task.threadTitle != label {
+            let title = task.threadTitle
+            if task.nativeAgent?.paused == true { return "Queue paused for \(title)" }
+            if task.state == "blocked" { return "\(title) is blocked" }
+            if busy == 1 { return "\(title) is running" }
+            if pending == 1 { return "\(title) is waiting" }
+            return "\(title), \(task.statusLabel)"
         }
         let other = live.count - busy - pending
         return [busy > 0 ? "\(busy) running" : nil, pending > 0 ? "\(pending) waiting" : nil,
@@ -166,10 +167,11 @@ struct ProjectsWidgetRow: Identifiable {
                             close()
                             workspace.showTask(task.key)
                         } label: {
-                            WidgetRecordRow(title: task.title, badge: nil, subtitle: task.statusLabel)
+                            WidgetRecordRow(title: task.threadTitle, badge: nil, subtitle: task.statusLabel)
+                                .truncationMode(.middle)
                         }.astraSelection(false)
                         .help("Show this task on the board.")
-                        .accessibilityLabel(Text(verbatim: "Open \(task.title)"))
+                        .accessibilityLabel(Text(verbatim: "Open \(task.threadTitle)"))
                         .accessibilityValue(Text(verbatim: task.statusLabel))
                     }
                 }

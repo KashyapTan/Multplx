@@ -16,16 +16,22 @@ import SwiftUI
                 Text(context.collapsed ? "No positions" : "Close a conversation to save its position.")
                     .foregroundStyle(.secondary)
             } else if context.collapsed, let latest = points.first {
+                let name = context.distinctThreadTitles[latest.0.target] ?? latest.0.name
+                let project = latest.0.projectID.map(state.decisionProjectLabel)
+                let label = [name, project].compactMap { $0 }.joined(separator: " in ")
                 Text(verbatim: context.size.width < 68 ? String(points.count) :
-                     (context.stale ? "Stale, " : "") + label(latest.0, in: state))
-                    .lineLimit(1).accessibilityLabel("\(points.count) saved positions. Last visited \(latest.0.name)")
-                    .help(Text(verbatim: "\(points.count) saved positions. Last visited \(label(latest.0, in: state))"))
+                     (context.stale ? "Stale, " : "") + label)
+                    .lineLimit(1).truncationMode(.middle)
+                    .accessibilityLabel("\(points.count) saved positions. Last visited \(name)")
+                    .help(Text(verbatim: "\(points.count) saved positions. Last visited \(label)"))
             } else {
+                let titles = context.distinctThreadTitles
                 AstraScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if context.stale { Text("Reconnect to return").foregroundStyle(.secondary) }
                         if let problem { Text(problem).foregroundStyle(.orange) }
                         ForEach(points, id: \.1.id) { agent, point in
+                            let name = titles[agent.target] ?? agent.name
                             let available = agent.target.ownerID == state.ownerID && point.recordedTab(in: agent) != nil
                             let project = agent.projectID.map(state.decisionProjectLabel)
                             let tab = point.destinationTab?.rawValue ?? "Unavailable"
@@ -35,7 +41,7 @@ import SwiftUI
                                     HStack(spacing: 5) {
                                         WidgetSymbol(available ? .resume : .warning,
                                                      label: available ? "Return to saved position" : "Position unavailable")
-                                        Text(verbatim: agent.name).fontWeight(.medium).lineLimit(2)
+                                        Text(verbatim: name).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
                                     }
                                     Text(verbatim: place).lineLimit(2)
                                     if !context.compact || points.count == 1 {
@@ -54,10 +60,10 @@ import SwiftUI
                                 .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading).contentShape(Rectangle())
                             }
                             .disabled(!available || context.stale)
-                            .help(Text(verbatim: "\(agent.name)\n\(place)\n\(point.date.formatted())\n" + (available
+                            .help(Text(verbatim: "\(name)\n\(place)\n\(point.date.formatted())\n" + (available
                                 ? "Return to the saved position without sending a message."
                                 : "The saved message is unavailable.")))
-                            .accessibilityLabel(Text(verbatim: agent.name))
+                            .accessibilityLabel(Text(verbatim: name))
                             .accessibilityValue(Text(verbatim: "\(place), \(point.date.formatted())\(available ? "" : ", saved message unavailable")"))
                             .accessibilityHint("Return to this local position without sending anything")
                         }
@@ -67,11 +73,6 @@ import SwiftUI
         } else {
             Text("History unavailable")
         }
-    }
-
-    private func label(_ agent: NativeAgent, in state: NativeHostSnapshot) -> String {
-        let project = agent.projectID.map(state.decisionProjectLabel)
-        return [agent.name, project].compactMap { $0 }.joined(separator: " in ")
     }
 
     private func open(_ target: NativeTarget, _ point: ResumePoint) {

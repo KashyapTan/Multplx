@@ -117,6 +117,12 @@ struct AgentThreadsTests {
             return
         }
         #expect(match.agent.target == second.target && match.recipient == title + " · 22345")
+        navigation.query = match.recipient
+        #expect(original.filter(navigation.matches).map(\.agent.target) == [second.target])
+        let board = TaskFilter(project: "shop", search: match.recipient)
+        #expect(snapshot.tasks.filter { board.matches($0) }.map(\.nativeTarget) == [second.target])
+        let selectedTask = try #require(match.node.task)
+        #expect(!TaskFilter(project: "other", search: match.recipient).matches(selectedTask))
 
         state = AgentFixture.snapshot()
         let working = AgentFixture.sidebarThread(722345, state: "busy", turn: "next", title: title)

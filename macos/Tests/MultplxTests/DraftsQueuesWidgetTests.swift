@@ -1,8 +1,44 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
 @MainActor struct DraftsQueuesWidgetTests {
+    @Test(arguments: [false, true])
+    func pendingAndSavedPositionsUseTheSameDistinctThreadLabels(resume: Bool) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var state = AgentFixture.snapshot()
+        state.questions = []
+        state.agents = [state.agents[0]]
+        for number in [1234, 5678] {
+            var worker = AgentFixture.sidebarThread(number, title: "New conversation")
+            worker.queue = [.init(id: "item-\(number)", text: "Private draft", held: false, routed: false)]
+            state.agents.append(worker)
+        }
+        let host = NativeHostStore(home: AgentFixture.home, transport: ChatPeer(state))
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host, welcomeDefaults: defaults)
+        for agent in state.agents.dropFirst() {
+            let point = ResumePoint(id: ResumePoint.key(agent, in: state), tab: AgentWorkspaceTab.timeline.rawValue,
+                                    message: nil, date: Date(timeIntervalSince1970: 1_800_000_000))
+            workspace.resumePoints.record(point, defaults: defaults)
+        }
+        let context = WidgetContext(workspace: workspace, snapshot: try #require(workspace.store.snapshot),
+                                    size: CGSize(width: 272, height: 204), collapsed: false, stale: false)
+        let widget = resume ? AnyView(ResumePointsWidget(context: context)) : AnyView(DraftsQueuesWidget(context: context))
+        let view = HostedView(widget.environment(\.accessibilityEnabled, true), width: 272, height: 204)
+        defer { view.close() }
+        try await view.wait(for: "both thread links") {
+            view.widgetElements().filter { $0.label.hasPrefix("New conversation") }.count == 2
+        }
+        let links = view.widgetElements().map(\.label)
+        #expect(links.contains("New conversation · 1234"))
+        #expect(links.contains("New conversation · 5678"))
+        #expect(!links.contains { $0.contains("Private draft") })
+    }
+
     @Test func pendingReplyCountsCheckEachPendingQuestionOnceAndPreserveExactTargets() {
         let current = ChatFixture.agent("worker").target
         let previous = ChatFixture.agent("worker", revision: 1).target
