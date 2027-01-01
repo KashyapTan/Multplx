@@ -5,7 +5,7 @@ import Testing
 struct HostOperationTests {
     @Test func suggestionReadOutlastsTheHostInspection() {
         let op = HostOperation("read_prompt_suggestion", ordinary: 15)
-        #expect(op.readOnly && op.deadline > 45 && op.deadline <= 50)
+        #expect(op.readOnly && op.deadline > 125 && op.deadline <= 130)
     }
 
     @Test func skillViewerIsOnlyADirectDesktopRead() {

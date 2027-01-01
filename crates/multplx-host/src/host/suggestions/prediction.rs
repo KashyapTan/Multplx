@@ -1,19 +1,33 @@
 //! On-demand predictions for a completed chat. The client only names the
 //! answer. The host selects the account, model and context, never a draft.
 use super::*;
-use crate::providers::{Config, PREDICT};
+use crate::providers::{Config, PREDICT, driver::CursorPreparation};
 
 pub(in crate::host) struct Prediction {
     config: Config,
+    preparation: Option<CursorPreparation>,
     source: String,
     current: std::sync::Weak<Target>,
+    dispatched: Arc<AtomicBool>,
+    completed: u64,
+    main: bool,
 }
 
 impl Prediction {
-    pub(in crate::host) fn run(self) -> Option<String> {
-        crate::providers::driver::predict(self.config, &self.source, || {
-            self.current.strong_count() != 0
-        })
+    pub(in crate::host) fn run(self) -> (Option<String>, bool) {
+        let current =
+            || self.current.strong_count() != 0 && fresh(self.main, self.completed, now());
+        let text = crate::providers::driver::predict(
+            self.config,
+            self.preparation,
+            &self.source,
+            current,
+            &self.dispatched,
+        );
+        let retryable = matches!(text, Err(crate::providers::Error::Transport))
+            && current()
+            && !self.dispatched.load(Ordering::Acquire);
+        (text.ok().flatten(), retryable)
     }
 }
 
@@ -37,74 +51,55 @@ fn previous_request<'a>(messages: &'a [Message], brief: Option<&str>) -> Option<
 }
 
 impl Host {
-    pub(in crate::host) fn prepare_prediction(
-        &mut self,
-        target: &Target,
-        answer_id: &str,
-    ) -> Result<Option<Prediction>, Fault> {
+    pub(in crate::host) fn prepare_cursor(&mut self, target: &Target) {
         let state = self.store.state();
         let cid = &target.conversation_id;
         let Some(chat) = state.chats.get(cid) else {
-            return Ok(None);
+            return;
         };
-        let agent = &chat.agent;
-        if !state.prompt_suggestions_enabled
-            || self.quitting
+        if self.quitting
             || !self.connected
-            || !state.in_selected_session(cid)
-            || &agent.target != target
-            || target.is_side_chat()
+            || chat.agent.target != *target
             || target.session_id.is_none()
-            || agent.archived
-            || chat.queue.paused()
-            || chat.queue.has_pending()
-            || !chat.no_execution_effects()
-            || state.timing.active(target)
-            || !matches!(state.tree.state(target), Ok("idle" | "completed"))
-            || state.upgrades.blocked(&agent.provider).is_some()
+            || chat.agent.provider != "cursor"
+            || !state.prompt_suggestions_for(chat)
+            || target.is_side_chat() && state.side_source(target).is_err()
+            || state.upgrades.blocked("cursor").is_some()
+            || chat
+                .execution
+                .as_ref()
+                .is_none_or(|d| !d.submitted || d.failure.is_some() || d.lost.is_some())
+            || chat.queue.state() != "busy"
+            || self
+                .suggestions
+                .preparing
+                .as_ref()
+                .is_some_and(|(_, p)| !p.expired())
             || self.suggestions.entries.contains_key(cid)
-            || self.suggestions.attempted.get(cid) == Some(&target.execution_id)
+            || self
+                .suggestions
+                .attempted
+                .get(cid)
+                .is_some_and(|a| a.execution == target.execution_id)
         {
-            return Ok(None);
+            return;
         }
-        let Some(turn) = state.history.completed_turn_id(target) else {
-            return Ok(None);
-        };
-        let Some(answer) = agent
-            .messages
-            .iter()
-            .rev()
-            .find(|m| matches!(m.role.as_str(), "user" | "assistant"))
-        else {
-            return Ok(None);
-        };
-        if answer.id != answer_id
-            || answer.status != "completed"
-            || answer.role != "assistant"
-            || answer.text.trim().is_empty()
-            || (!target.is_main()
-                && !answer
-                    .timestamp_ms
-                    .or(agent.completed_at_ms)
-                    .is_some_and(|stamp| {
-                        now()
-                            .checked_sub(stamp)
-                            .is_some_and(|age| age <= 172_800_000)
-                    }))
+        if let Ok(Some(config)) = self.prediction_config(chat)
+            && let Some(prepared) = CursorPreparation::start(config)
         {
-            return Ok(None);
+            self.suggestions.preparing = Some((target.clone(), prepared));
         }
+    }
+
+    // Construct the full configuration again at use time. A changed account,
+    // model, working copy or CLI cannot inherit a speculative connection.
+    fn prediction_config(&self, chat: &Chat) -> Result<Option<Config>, Fault> {
+        let state = self.store.state();
+        let agent = &chat.agent;
+        let target = &agent.target;
+        let mut idle = target.clone();
+        idle.turn_id = None;
         let cursor = agent.provider == "cursor";
-        let brief =
-            (cursor && !target.is_main() && target.revision == 1).then(|| format!("brief-{cid}"));
-        let user = previous_request(&agent.messages, brief.as_deref());
-        if user.is_some_and(|m| {
-            !m.attachments.is_empty()
-                || titles::private_input(&m.text)
-                || m.text.trim_start().starts_with(['/', '$', '!'])
-        }) {
-            return Ok(None);
-        }
         let Ok(account) = chat.launch_account(state) else {
             return Ok(None);
         };
@@ -113,27 +108,15 @@ impl Host {
         };
         let (cwd, checkout) = self.saved_workspace(state, target)?;
         let codex = agent.provider == "codex";
-        let source = if codex {
-            turn.to_owned()
-        } else {
-            if !matches!(agent.provider.as_str(), "claude" | "cursor")
-                || titles::private_input(&answer.text)
-            {
-                return Ok(None);
-            }
-            serde_json::json!({
-                "previous_request":user.map(|m| excerpt(&m.text)),
-                "completed_answer":excerpt(&answer.text)
-            })
-            .to_string()
-        };
         let mut config = self
             .registry
             .prepare(
-                target,
+                &idle,
                 &agent.provider,
                 &agent.role,
-                PREDICT,
+                // For Cursor the verbatim instruction is a separate ACP text
+                // block or system append. Codex receives it in thread/sample.
+                if cursor { PREDICT } else { "" },
                 &cwd,
                 Some(model),
                 codex && chat.workspace_edit() && checkout.is_some(),
@@ -154,21 +137,19 @@ impl Host {
         } else {
             config.resume = None;
             config.apply_preferences = true;
-            if cursor {
-                // Fresh ACP sessions otherwise inherit the CLI's default effort,
-                // even when the completed worker explicitly selected Low.
-                let defaults = chat.launch_defaults(&settings::defaults(&self.home)?);
-                let assigned = chat.assigned_effort.as_ref();
-                let Ok((selected, effort)) = agent.launch_preferences(account, &defaults, assigned)
-                else {
-                    return Ok(None);
-                };
-                if selected != model {
-                    return Ok(None);
-                }
-                config.effort = effort;
-                config.options = agent.model_options(&defaults, assigned);
+            // Keep the model, effort and speed that actually worked.
+            // Advertised effort levels need not be available on this plan.
+            let defaults = chat.launch_defaults(&settings::defaults(&self.home)?);
+            let assigned = chat.assigned_effort.as_ref();
+            let Ok((selected, effort)) = agent.launch_preferences(account, &defaults, assigned)
+            else {
+                return Ok(None);
+            };
+            if selected != model {
+                return Ok(None);
             }
+            config.effort = effort;
+            config.options = agent.model_options(&defaults, assigned);
         }
         let Some(profile) = account.cli_profile.as_deref() else {
             return Ok(None);
@@ -177,14 +158,118 @@ impl Host {
             .use_cli_profile(&mut config, Some(profile))
             .map_err(|e| e.to_string())?;
         servers::prepare(&self.home, &mut config, servers::Purpose::Verification)?;
-        self.suggestions
-            .attempted
-            .insert(cid.clone(), target.execution_id.clone());
+        self.check_workspace_identity(&config)?;
+        Ok(Some(config))
+    }
+
+    pub(in crate::host) fn prepare_prediction(
+        &mut self,
+        target: &Target,
+        answer_id: &str,
+    ) -> Result<Option<Prediction>, Fault> {
+        let state = self.store.state();
+        let cid = &target.conversation_id;
+        let Some(chat) = state.chats.get(cid) else {
+            return Ok(None);
+        };
+        let agent = &chat.agent;
+        if !state.prompt_suggestions_enabled
+            || self.quitting
+            || !self.connected
+            || !state.in_selected_session(cid)
+            || &agent.target != target
+            || !matches!(agent.provider.as_str(), "cursor" | "codex")
+            || target.is_side_chat() && state.side_source(target).is_err()
+            || target.session_id.is_none()
+            || agent.archived
+            || chat.queue.paused()
+            || chat.queue.has_pending()
+            || !chat.no_execution_effects()
+            || state.timing.active(target)
+            || !matches!(state.tree.state(target), Ok("idle" | "completed"))
+            || state.upgrades.blocked(&agent.provider).is_some()
+            || self.suggestions.entries.contains_key(cid)
+            || self.suggestions.attempted.get(cid).is_some_and(|a| {
+                a.execution == target.execution_id && a.dispatched.load(Ordering::Acquire)
+            })
+            || self
+                .suggestions
+                .predicting
+                .get(cid)
+                .is_some_and(|t| **t == *target && Arc::weak_count(t) > 0)
+        {
+            return Ok(None);
+        }
+        let Some((turn, completed)) = state.history.completed_reply(target) else {
+            return Ok(None);
+        };
+        let Some(answer) = agent
+            .messages
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role.as_str(), "user" | "assistant"))
+        else {
+            return Ok(None);
+        };
+        if answer.id != answer_id
+            || answer.status != "completed"
+            || answer.role != "assistant"
+            || answer.text.trim().is_empty()
+            || !fresh(target.is_main(), completed, now())
+            || titles::private_input(&answer.text)
+        {
+            return Ok(None);
+        }
+        let cursor = agent.provider == "cursor";
+        let brief = (!target.is_main() && !target.is_side_chat() && target.revision == 1)
+            .then(|| format!("brief-{cid}"));
+        let user = previous_request(&agent.messages, brief.as_deref());
+        if user.is_none_or(|m| {
+            !m.attachments.is_empty()
+                || titles::private_input(&m.text)
+                || m.text.trim_start().starts_with(['/', '$', '!'])
+        }) {
+            return Ok(None);
+        }
+        let source = if !cursor {
+            turn.to_owned()
+        } else {
+            if crate::providers::cursor::plan_notice(&answer.text) {
+                return Ok(None);
+            }
+            serde_json::json!({
+                "previous_request":user.map(|m| excerpt(&m.text)),
+                "completed_answer":excerpt(&answer.text)
+            })
+            .to_string()
+        };
+        let Some(config) = self.prediction_config(chat)? else {
+            return Ok(None);
+        };
+        let preparation = self
+            .suggestions
+            .preparing
+            .take_if(|(t, _)| {
+                t.execution_id == target.execution_id && t.conversation_id == target.conversation_id
+            })
+            .map(|(_, p)| p);
+        let dispatched = Arc::new(AtomicBool::new(false));
+        self.suggestions.attempted.insert(
+            cid.clone(),
+            Attempt {
+                execution: target.execution_id.clone(),
+                dispatched: dispatched.clone(),
+            },
+        );
         let current = Arc::new(target.clone());
         let prediction = Prediction {
             config,
+            preparation,
             source,
             current: Arc::downgrade(&current),
+            dispatched,
+            completed,
+            main: target.is_main(),
         };
         self.suggestions.predicting.insert(cid.clone(), current);
         Ok(Some(prediction))

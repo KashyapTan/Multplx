@@ -440,21 +440,29 @@ Choose **Close image**, click outside the image or press Escape to return to Cha
 
 Prompt suggestions are on by default in new workspaces. Turn them on or off under **Settings → Chat → Workspace → Prompt suggestions**.
 Upgrading keeps your current setting. Older workspaces that have no saved value stay off because earlier versions also omitted the value when you turned suggestions off.
-Home and Chat share one suggestion for the orchestrator’s latest completed turn.
-Codex samples the conversation at low effort and can combine the first suggestion with the chat title.
-Claude Code can supply its own prompt suggestion on direct turns.
-A provider can return no suggestion. Multplx never substitutes a canned question or an on-device model.
+Home and Chat share the orchestrator’s suggestion, even when the latest reply is more than two days old.
+Opening an individual thread, worker, sub-orchestrator or Side Chat can show a suggestion for the latest completed reply up to and including 48 hours later.
+The window starts when the answer finishes.
+Pending work, approvals, uploads and sensitive requests can prevent suggestions.
 
-When you open an individual or delegated chat, Multplx requests a prediction for the latest completed reply if it is less than 48 hours old.
-This also works for an orchestrator response completed after an automatic report.
-For these requests Codex loads the verified thread in a separate process to sample it without sending a message or starting a turn. Claude and Cursor use a separate read-only request with excerpts from the same conversation on its assigned model.
-Suggestions are held in memory. Reopening the app can generate a new prediction.
-Some turns are ineligible, including pending approvals, sensitive prompts and uploads.
+- **Codex** samples the existing conversation at low effort without starting a new chat turn.
+  A first reply can supply a title and a suggestion in one request.
+- **Claude Code** sends its own suggestion after the reply.
+  If Claude sends none, Multplx leaves the composer empty.
+- **Cursor** can supply its own suggestion.
+  If it sends no suggestion update, Multplx asks the same model once in a separate read-only session using excerpts of the last exchange.
+  Multplx keeps the chat’s effort and speed settings.
+  While Cursor replies, Multplx may prepare a connection without sending any text.
+  If Cursor returns an upgrade notice, check the model, effort and Fast setting for your plan.
+  Multplx never uses that notice as a suggestion.
 
-Press Tab or click the Tab key beside a suggestion to insert it as an editable draft without sending it.
-Clearing the draft brings the suggestion back. Escape dismisses it in the current view.
-Suggestions can be up to three sentences long.
+Press Tab or Right Arrow, or click the Tab key beside a suggestion, to insert an editable draft.
+This never sends a message.
+Typing hides the suggestion. Clearing the draft or undoing the insertion brings it back.
+Escape dismisses it for that reply across both views.
 
+Suggestions are held in memory.
+Reopening the app can cause a new request.
 Predictions can count toward plan limits or incur charges even if you ignore them.
 The **Usage** widget can undercount costs for provider-generated suggestions and on-demand reads.
 

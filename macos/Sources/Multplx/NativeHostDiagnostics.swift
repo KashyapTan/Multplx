@@ -63,7 +63,7 @@ struct HostDiagnostic: Identifiable, Sendable {
              "preview_worker_thread", "create_worker_thread",
              "read_session_pull_requests", "read_chat_image", "save_chat_image", "read_sent_attachment",
              "set_model", "read_dependencies", "read_decisions", "read_events", "mark_event", "quit_confirmed",
-             "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work", "read_prompt_suggestion",
+             "quit_for_update", "read_performance", "replace_session", "end_session", "transfer", "read_work", "prepare_prompt_suggestion", "read_prompt_suggestion",
              "read_changes", "set_commit_identity", "read_evidence", "complete", "hide_from_graph", "restore_to_graph",
              "settings.application", "settings.review_workspace", "settings.trust_workspace", "settings.provider_diagnostics",
              "settings.native_page", "settings.native_apply", "settings.personal_instructions",

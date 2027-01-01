@@ -21,6 +21,14 @@ pub use shell::ShellPolicy;
 mod setup;
 mod stream;
 mod suggestions;
+pub(super) use suggestions::sample_notice;
+
+fn global_warning(params: &Value) -> bool {
+    params.get("threadId") == Some(&Value::Null)
+        && params["message"].is_string()
+        && params.as_object().is_some_and(|fields| fields.len() == 2)
+}
+
 mod usage;
 
 pub const MAX_EXCLUSIONS: usize = 256;

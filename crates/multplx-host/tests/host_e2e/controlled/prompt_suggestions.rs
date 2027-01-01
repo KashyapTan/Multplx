@@ -342,7 +342,11 @@ fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns()
     assert_eq!(count(&lab, "thread/sample"), 0);
     toggle(&mut h, true);
     let mut previous = Value::Null;
-    for text in ["suggestion fixture before", "suggestion fixture"] {
+    for text in [
+        "suggestion fixture before",
+        "suggestion fixture",
+        "suggestion fixture late",
+    ] {
         h.queue(text);
         let settled = h.idle();
         assert_eq!(offer(&settled)["text"], CLAUDE);
@@ -361,6 +365,7 @@ fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns()
             "suggestion fixture before",
             "suggestion fixture",
             "suggestion fixture late",
+            "suggestion fixture late",
             "continue"
         ]
     );
@@ -370,7 +375,7 @@ fn claude_can_deliver_before_or_after_result_and_late_hints_cannot_cross_turns()
         .filter(|row| row["event"] == "suggestions_enabled")
         .map(|row| row["data"].as_bool().unwrap())
         .collect();
-    assert_eq!(opt_ins, [false, true, true, true]);
+    assert_eq!(opt_ins, [false, true, true, true, true]);
     assert_eq!(count(&lab, "thread/sample"), 0);
     h.quit();
     lab.no_children();
@@ -538,6 +543,7 @@ fn opened_prediction(provider: &str) {
     let lab = Lab::new();
     if provider == "cursor" {
         lab.mark("enterprise");
+        lab.mark("advertise-low");
     }
     let mut h = accounts::adopt(&lab, provider);
     let setup = accounts::verified(&mut h, &lab, provider);
@@ -547,9 +553,12 @@ fn opened_prediction(provider: &str) {
         choice["options"] = json!({"thinking":"true"});
     }
     h.accept(choice);
-    toggle(&mut h, false);
+    // The provider was subscribed during the turn but sent no native
+    // suggestion. Subscription must not consume the single on-demand read.
     h.queue("invoice testing");
     let first = h.idle();
+    assert!(offer(&first).is_null());
+    toggle(&mut h, false);
     let a = agent(&first, "main");
     let answer = a["messages"]
         .as_array()
@@ -564,6 +573,14 @@ fn opened_prediction(provider: &str) {
     toggle(&mut h, true);
     lab.mark("predict-only");
     let response = h.ask(request.clone());
+    if provider == "claude" {
+        assert!(response["value"]["text"].is_null());
+        assert_eq!(lab.inputs(), ["invoice testing"]);
+        assert_eq!(count(&lab, "selection"), 1);
+        h.quit();
+        lab.no_children();
+        return;
+    }
     assert_eq!(
         response["value"]["text"],
         "How should we test the invoice totals?",
@@ -577,6 +594,7 @@ fn opened_prediction(provider: &str) {
             .filter(|row| row["event"] == "selection")
             .map(|row| row["data"].clone())
             .collect();
+        // The fixture advertises Low but the active account selected High.
         assert_eq!(selections, vec![json!(["test-model", "high", "true"]); 2]);
     }
     assert!(h.ask(request)["value"]["text"].is_null());
@@ -590,12 +608,105 @@ fn opened_prediction(provider: &str) {
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic peers"]
-fn opened_claude_prediction() {
+fn opened_claude_without_native_event_never_sends_a_fallback() {
     opened_prediction("claude");
 }
 
 #[test]
 #[ignore = "run host_e2e.sh to pin the synthetic peers"]
-fn opened_cursor_prediction() {
+fn opened_cursor_prediction_preserves_the_selected_effort_even_if_low_is_advertised() {
     opened_prediction("cursor");
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn cursor_prepares_once_without_opening_a_session_or_sending_text_until_reply() {
+    let lab = Lab::new();
+    lab.mark("enterprise");
+    lab.mark("trace-cursor-setup");
+    let mut h = accounts::adopt(&lab, "cursor");
+    let setup = accounts::verified(&mut h, &lab, "cursor");
+    h.accept(accounts::select(&setup, "cursor"));
+    lab.mark("hold-cursor-turn");
+    h.queue("invoice testing");
+    let live = held_sample(&mut h, &lab);
+    let before = count(&lab, "cursor/list_available_models");
+    let opened = count(&lab, "open");
+    let prepare = json!({"op":"prepare_prompt_suggestion","target":main_target(&live)});
+    for _ in 0..2 {
+        let reply = h.ask(prepare.clone());
+        assert_eq!(reply["value"], json!({}), "{reply}");
+    }
+    h.until(|_| count(&lab, "cursor/list_available_models") > before);
+    assert_eq!(count(&lab, "open"), opened);
+    assert_eq!(lab.inputs(), ["invoice testing"]);
+
+    lab.mark("predict-only");
+    release(&lab, "hold-cursor-turn");
+    let idle = h.idle();
+    let a = agent(&idle, "main");
+    let answer = a["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    let request =
+        json!({"op":"read_prompt_suggestion","target":a["target"],"answer_id":answer["id"]});
+    let predicted = h.ask(request.clone());
+    assert_eq!(
+        predicted["value"]["text"], "How should we test the invoice totals?",
+        "{predicted}"
+    );
+    assert!(h.ask(request)["value"]["text"].is_null());
+    assert_eq!(count(&lab, "open"), opened + 1);
+    assert_eq!(
+        count(&lab, "cursor/list_available_models"),
+        before + 1,
+        "no second setup"
+    );
+    assert_eq!(lab.inputs().len(), 2);
+    h.quit();
+    lab.no_children();
+}
+
+#[test]
+#[ignore = "run host_e2e.sh to pin the synthetic peers"]
+fn cursor_native_hint_or_explicit_withdrawal_prevents_an_extra_prediction() {
+    let lab = Lab::new();
+    lab.mark("enterprise");
+    lab.mark("trace-cursor-setup");
+    let mut h = accounts::adopt(&lab, "cursor");
+    let setup = accounts::verified(&mut h, &lab, "cursor");
+    h.accept(accounts::select(&setup, "cursor"));
+    for (n, text) in ["native offer", "native withdrawal"]
+        .into_iter()
+        .enumerate()
+    {
+        h.queue(text);
+        let idle = h.idle();
+        let a = agent(&idle, "main");
+        if n == 0 {
+            assert_eq!(offer(&idle)["text"], "Inspect the latest patch.");
+        } else {
+            assert!(offer(&idle).is_null());
+        }
+        let answer = a["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant")
+            .unwrap();
+        let request =
+            json!({"op":"read_prompt_suggestion","target":a["target"],"answer_id":answer["id"]});
+        let before = count(&lab, "initialize");
+        assert!(before > 0, "the original session must have initialized");
+        assert!(h.ask(request)["value"]["text"].is_null());
+        assert_eq!(count(&lab, "initialize"), before);
+        assert_eq!(lab.inputs().len(), n + 1);
+    }
+    h.quit();
+    lab.no_children();
 }

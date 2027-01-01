@@ -308,7 +308,9 @@ impl State {
             } if attachments.is_empty() && chat_reference_ids.is_empty() => {
                 self.side_source(target)?;
             }
-            Command::Resume { .. } => {
+            Command::Resume { .. }
+            | Command::PreparePromptSuggestion { .. }
+            | Command::ReadPromptSuggestion { .. } => {
                 self.side_source(target)?;
             }
             Command::Answer { question_id, .. } if question_id.starts_with("codex-input.") => {

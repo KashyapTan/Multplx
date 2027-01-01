@@ -232,16 +232,7 @@ fn main() {
                     serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
                 )
             })
-            .unwrap_or_else(|| {
-                if text.contains("Predict the next message")
-                    && text.contains("completed_answer")
-                    && text.contains("invoice testing")
-                {
-                    "How should we test the invoice totals?".to_string()
-                } else {
-                    format!("Received: {text}")
-                }
-            });
+            .unwrap_or_else(|| format!("Received: {text}"));
             if text == "/example check" {
                 use_tool(
                     &trace,

@@ -185,7 +185,7 @@ fn first_turn_title_and_optional_hint_share_one_low_effort_metered_request() {
         let mut a = start_with_title(hints, true, "Review the release.", true);
         receipt(&mut a, "message");
         let out = answer(&mut a);
-        let instruction = if hints { BOTH } else { TITLE };
+        let instruction = if hints { BOTH.as_str() } else { TITLE };
         assert!(
             matches!(out.as_slice(), [Output::Event(Event::Final{..}), Output::Send(v)]
             if *v==json!({"id":2,"method":"thread/sample","params":{"threadId":"session","expectedTurnId":"t",
@@ -328,7 +328,7 @@ fn first_title_after_tools_uses_the_normal_answer_slot() {
     let out = phased_answer(&mut a, Some("final_answer"), "Done.");
     assert!(
         matches!(out.as_slice(), [Output::Event(Event::FinalAnswer{..}), Output::Send(v)]
-        if v["method"] == "thread/sample" && v["params"]["prompt"] == BOTH)
+        if v["method"] == "thread/sample" && v["params"]["prompt"] == BOTH.as_str())
     );
     assert_eq!(answer(&mut a).len(), 1);
 }
@@ -397,6 +397,9 @@ fn discarded_text_is_still_metered_but_missing_counters_are_never_invented() {
         json!("a\nb"),
         json!("long ".repeat(220)),
         json!("No suggestion."),
+        json!("The next step is unclear, so no suggestions."),
+        json!("Finished; nothing to suggest!"),
+        json!("Ultrathink: [User attached one or more files without additional text."),
         json!("…"),
         json!("Delegated task finished"),
     ] {
@@ -506,10 +509,12 @@ fn verified_completion_precedes_optional_read_only_tail() {
 }
 
 #[test]
-fn matching_idle_and_usage_after_completion_do_not_lose_the_response() {
+fn matching_startup_idle_and_usage_after_completion_do_not_lose_the_response() {
     let mut a = ended();
     let deadline = a.suggestion.deadline;
     for frame in [
+        json!({"method":"warning","params":{"threadId":null,"message":"Marketplace unavailable"}}),
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"session","name":"fixture","status":"ready"}}),
         json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"idle"}}}),
         json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"t","tokenUsage":{"total":{}}}}),
     ] {
@@ -525,6 +530,9 @@ fn matching_idle_and_usage_after_completion_do_not_lose_the_response() {
 #[test]
 fn malformed_or_crossed_trailer_never_authorizes_output() {
     for frame in [
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"other"}}),
+        json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"session","turnId":"other"}}),
+        json!({"method":"mcpServer/startupStatus/updated","id":2,"params":{"threadId":"session"}}),
         json!({"method":"thread/status/changed","params":{"threadId":"other","status":{"type":"idle"}}}),
         json!({"method":"thread/status/changed","params":{"threadId":"session","status":{"type":"active"}}}),
         json!({"method":"thread/tokenUsage/updated","params":{"threadId":"session","turnId":"other","tokenUsage":{}}}),
@@ -634,7 +642,7 @@ fn extended_follow_up_keeps_the_complete_provider_text_and_title_limits() {
         |o| matches!(o, Output::Event(Event::PromptSuggestion { text, .. }) if text == message)
     ));
     assert!(title_text(message).is_none());
-    for instruction in [PROMPT, BOTH] {
-        assert!(instruction.contains("at most three sentences"));
-    }
+    let exact = "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
+    assert_eq!(PROMPT, exact);
+    assert_eq!(BOTH.matches(exact).count(), 1);
 }

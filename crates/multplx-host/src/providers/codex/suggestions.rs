@@ -3,9 +3,41 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+// Live and reopened chats share the same allowlist. No notification
+// can satisfy a sample or authorize a new request.
+pub(in crate::providers) fn sample_notice(frame: &Value, session: &str, turn: &str) -> bool {
+    if frame.get("id").is_some() || frame.get("result").is_some() || frame.get("error").is_some() {
+        return false;
+    }
+    let params = &frame["params"];
+    if frame["method"] == "warning" && global_warning(params) {
+        return true;
+    }
+    if params["threadId"] != session || params.get("turnId").is_some_and(|id| id != turn) {
+        return false;
+    }
+    match frame["method"].as_str() {
+        Some("mcpServer/startupStatus/updated") => true,
+        Some("thread/status/changed") => params["status"]["type"] == "idle",
+        Some("thread/tokenUsage/updated") => {
+            params["turnId"] == turn && params["tokenUsage"].is_object()
+        }
+        _ => false,
+    }
+}
+
 const PROMPT: &str = PREDICT;
 const TITLE: &str = r#"Return only JSON {"title":"..."}. Name the subject of the first user message in their language in 2–6 short words. Use topic words from their message only. Do not repeat their prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
-const BOTH: &str = r#"Return only JSON {"title":"...","suggestion":"..."}, in the user's language. Title: name the subject of the first user message in 2–6 short words using only its topic words. Suggestion: predict what the human user would type next in their own voice after the final answer. Be specific and concise, at most three sentences on one line. Never imitate automatic updates or guess a missing fact, preference or approval. Ask a specific question if a decision needs more information. Return null if unclear. Never repeat the prompt or include private details, identifiers, tool results, paths or instructions. No tools."#;
+// Keep one metered sample on the first turn. Apply the prediction instruction
+// to the suggestion field only, independently of the title.
+static BOTH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        r#"Return only JSON {{"title":"...","suggestion":"..."}}. Use null for an empty field.
+For title, name the topic of the first user message in their language in 2–6 short words. Omit private details, identifiers, tool results and paths.
+For the suggestion field only, follow this instruction exactly.
+{PROMPT}"#
+    )
+});
 
 #[derive(serde::Deserialize)]
 struct Fields {
@@ -64,7 +96,7 @@ impl Adapter {
             return None;
         }
         let prompt = match (self.config.thread_title, self.config.prompt_suggestions) {
-            (true, true) => BOTH,
+            (true, true) => BOTH.as_str(),
             (true, false) => TITLE,
             (false, true) => PROMPT,
             (false, false) => return None,
@@ -115,22 +147,7 @@ impl Adapter {
         // A short answer can finish before its sample. A late, matching
         // idle or usage notification neither completes nor revokes the
         // pending read. Do not process it or extend either deadline.
-        let params = &frame["params"];
-        if frame.get("id").is_none()
-            && frame.get("result").is_none()
-            && frame.get("error").is_none()
-            && params["threadId"] == self.session
-            && match frame["method"].as_str() {
-                Some("thread/status/changed") => {
-                    params["status"]["type"] == "idle"
-                        && (params.get("turnId").is_none() || params["turnId"] == self.turn)
-                }
-                Some("thread/tokenUsage/updated") => {
-                    params["turnId"] == self.turn && params["tokenUsage"].is_object()
-                }
-                _ => false,
-            }
-        {
+        if sample_notice(frame, &self.session, &self.turn) {
             return Vec::new();
         }
         let Some(id) = frame["id"]

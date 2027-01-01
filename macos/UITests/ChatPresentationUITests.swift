@@ -956,6 +956,33 @@ extension ChatUITests {
     }
 
     @MainActor @objc
+    func testPromptSuggestionFollowsMainAcrossGraphAndChatWithoutSending() async throws {
+        let app = try await launch(connectedChat: true)
+        let request = "suggestion fixture"
+        let expected = "Which checks should I run next?"
+        send(request, in: app)
+        let hint = element("composer-insert-suggestion", app)
+        try requireSetup(hint.existsOrWait(timeout: 15), "No Tab hint on Home")
+        let editor = element("chat-composer", app)
+        editor.click()
+        editor.typeKey(XCUIKeyboardKey.tab.rawValue, modifierFlags: [])
+        expect(editor, NSPredicate(format: "value == %@", expected))
+        XCTAssertTrue(hint.waitForNonExistence(timeout: 4))
+        editor.typeKey("a", modifierFlags: .command)
+        editor.typeKey(XCUIKeyboardKey.delete.rawValue, modifierFlags: [])
+        try requireSetup(hint.existsOrWait(timeout: 5), "Clearing the draft lost the suggestion")
+
+        primary(app)
+        let chatEditor = element("chat-composer", app)
+        try requireSetup(hint.existsOrWait(timeout: 5), "No hint in the same chat")
+        chatEditor.click()
+        chatEditor.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        expect(chatEditor, NSPredicate(format: "value == %@", expected))
+        let events = try await observed([request])
+        XCTAssertEqual(events.filter { $0.name == "thread/sample" }.count, 1)
+    }
+
+    @MainActor @objc
     func testConsecutiveRepliesRemainOrderedAndCopyExcludesProviderInternals() async throws {
         let app = try await launch(connectedChat: true)
         resizeWorkspace(window: app.windows["Multplx"], toWidth: 850)

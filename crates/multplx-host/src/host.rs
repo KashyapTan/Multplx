@@ -309,6 +309,7 @@ impl State {
             needs_session_recovery: false,
             follow_up_message_id: None,
             prompt_suggestion: None,
+            prompt_reply_at_ms: None,
             chat_reference: None,
             chat_references: Default::default(),
             saved_images: vec![],
@@ -409,6 +410,7 @@ impl Chat {
     fn project(&self, state: &State) -> Agent {
         let mut agent = self.agent.clone();
         agent.prompt_suggestion = None;
+        agent.prompt_reply_at_ms = None;
         agent.work_log.clear();
         agent.has_pending_effects = Some(self.has_pending_effects());
         let live = self.active_guidance_target();
@@ -917,9 +919,10 @@ impl Host {
             if snapshot
                 .agents
                 .iter()
+                .chain(&snapshot.side_chats)
                 .any(|a| a.prompt_suggestion.is_some())
             {
-                for agent in &mut snapshot.agents {
+                for agent in snapshot.agents.iter_mut().chain(&mut snapshot.side_chats) {
                     agent.prompt_suggestion = None;
                 }
                 continue;

@@ -26,10 +26,12 @@ impl State {
         let enabled = config.prompt_suggestions
             && !config.probe
             && !config.verify_checkpoint
-            && config
+            // Side chats never receive slash-command authority. Their
+            // direct send is already checked by the host before dispatch.
+            && (config.role == "side_chat" || config
                 .native_command_message
                 .as_ref()
-                .is_some_and(|id| !id.is_empty())
+                .is_some_and(|id| !id.is_empty()))
             && !disabled_by_user;
         Self {
             enabled,

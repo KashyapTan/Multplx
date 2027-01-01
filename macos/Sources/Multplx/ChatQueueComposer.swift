@@ -87,6 +87,8 @@ struct ChatQueueComposer: View {
         let label = editing ? "Save edit" : active ? BusyFollowUp.title(for: mode) : "Send"
         let main = agent?.target.taskID == "main" || agent == nil
         let side = agent?.role == "side_chat"
+        let prepare = !main && !compact && !editing && controller.hasLiveSnapshot
+            ? ThreadSuggestions.preparationTarget(agent, snapshot: controller.snapshot) : nil
         let key = agent.flatMap { agent -> ThreadSuggestions.Key? in
             guard main || !compact, !editing, canSend, controller.hasLiveSnapshot,
                   let snapshot = controller.snapshot else { return nil }
@@ -135,7 +137,7 @@ struct ChatQueueComposer: View {
                     return canSend
                 },
                 retainedDraft: message, recipient: side ? nil : agent, sideChat: side ? agent : nil, compact: compact,
-                providerPrediction: key.flatMap { controller.threadSuggestions.values[$0] },
+                threadSuggestions: controller.threadSuggestions,
                 canSuggest: {
                     guard !editing, drafts.edit == nil, !drafts.managing, drafts.draft === message,
                           canSend, let agent else { return false }
@@ -163,6 +165,10 @@ struct ChatQueueComposer: View {
             // A separate AppKit editor and undo history for each message.
             .id(ObjectIdentifier(message))
             .disabled(drafts.managing && editing)
+            .task(id: prepare) {
+                guard let prepare, let host = controller.host else { return }
+                await controller.threadSuggestions.prepare(prepare, host: host)
+            }
             .task(id: key) {
                 guard let key, let host = controller.host else { return }
                 await controller.threadSuggestions.load(key, host: host)

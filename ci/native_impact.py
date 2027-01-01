@@ -16,6 +16,7 @@ JOURNEYS = (
     ("github|pullrequest", ("testSessionPullRequests", "testGitHubCLIAccounts")),
     ("artifact|visualization|markdown|chatreader", ("testInlineDiagrams", "testChatAppearanceChanges")),
     ("composer|chat|message|transcript", ("testConsecutiveReplies",)),
+    ("^ComposerPromptSuggestion$|^MessageComposer$", ("testPromptSuggestionFollowsMain",)),
     ("^Chat(QueueComposer|ActivityIndicator|TurnActivity|WorkView|View)$", ("testChatActivityFollows",)),
     ("^Agent(RailSubagents|Threads?|ThreadRail|ThreadSplit|ThreadsSidebar)$", ("testIndividualThreadDelegates",)),
     ("^Chat(MessageView|Transcript)$|^MessageComposer$", ("testAskInSideChatQuotes",)),

@@ -104,8 +104,9 @@ class Evidence(unittest.TestCase):
     def test_chat_journeys_follow_production_changes(self):
         available = {native.SMOKE, "testConsecutiveRepliesFixture", "testOpenTaskBoardFixture",
                      "testChatActivityFollowsFixture", "testIndividualThreadDelegatesFixture",
-                     "testAskInSideChatQuotesFixture"}
+                     "testAskInSideChatQuotesFixture", "testPromptSuggestionFollowsMainFixture"}
         for source, existing, expected in [
+            ("ComposerPromptSuggestion", "testConsecutiveRepliesFixture", "testPromptSuggestionFollowsMainFixture"),
             ("ChatQueueComposer", "testConsecutiveRepliesFixture", "testChatActivityFollowsFixture"),
             ("AgentRailSubagents", "testOpenTaskBoardFixture", "testIndividualThreadDelegatesFixture"),
             ("ChatTranscript", "testConsecutiveRepliesFixture", "testAskInSideChatQuotesFixture"),

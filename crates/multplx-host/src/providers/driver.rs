@@ -3,7 +3,7 @@
 //! the shared lifecycle before any send and before publishing an observation.
 mod auth;
 mod prediction;
-pub(crate) use prediction::{CURSOR_BUDGET, predict};
+pub(crate) use prediction::{CURSOR_BUDGET, CursorPreparation, predict};
 pub(crate) mod environment;
 use super::{claude, codex, common::*, cursor, cursor_bridge::Bridge};
 use crate::owner::{ExitProof, Guard, ProcessProof};
@@ -606,10 +606,10 @@ impl Session {
             } if running && id(message) && self.turn.as_ref() == Some(turn) => {}
             Event::Usage { .. } | Event::ContextWindow(_)
                 if running || self.phase == Phase::Compacting => {}
-            Event::PromptSuggestion { turn, .. }
+            Event::PromptSuggestion { turn, .. } | Event::SuggestionHandled { turn }
                 if self.phase == Phase::Active
                     && self.config.prompt_suggestions
-                    && matches!(self.config.provider.as_str(), "claude" | "codex")
+                    && matches!(self.config.provider.as_str(), "claude" | "codex" | "cursor")
                     && self.turn.as_ref() == Some(turn) => {}
             Event::ThreadTitle { turn, .. }
                 if self.phase == Phase::Active
@@ -932,6 +932,16 @@ impl Driver {
                         self.guard.send(&line)
                     }
                     .map_err(|_| Error::Transport)?;
+                    if c.provider == "codex"
+                        && c.prompt_suggestions
+                        && value["method"] == "thread/sample"
+                    {
+                        // A launch or an unsent sample has spent nothing. Once
+                        // sent, even a silent or timed-out answer is final.
+                        if let Some(turn) = self.state.turn.clone() {
+                            events.push(Event::SuggestionHandled { turn });
+                        }
+                    }
                 }
                 Output::CloseStdin => self.guard.close_stdin().map_err(|_| Error::Transport)?,
                 Output::Event(event) => {
@@ -977,7 +987,10 @@ impl Driver {
             // cancels the sample immediately, without delaying the answer.
             Duration::from_secs(8)
         } else {
-            Duration::from_millis(1500)
+            // Claude can emit its native event several seconds after
+            // result. The foreground already accepts new input, which
+            // cancels this read on the next READ_SLICE.
+            Duration::from_secs(5)
         };
         let until = std::time::Instant::now() + limit;
         while !cancelled() && self.adapter.awaiting_suggestion() {
@@ -1110,7 +1123,7 @@ mod tests {
             session.config.thread_title = false;
             session.config.prompt_suggestions = true;
             assert_eq!(session.observe(&offer("stale")), Err(Error::Protocol));
-            assert_eq!(session.observe(&offer("t")).is_ok(), provider != "cursor");
+            session.observe(&offer("t")).unwrap();
             assert_eq!(session.observe(&usage).is_ok(), provider == "codex");
             session.observe(&end()).unwrap();
             assert_eq!(session.observe(&offer("t")), Err(Error::Protocol));

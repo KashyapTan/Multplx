@@ -178,6 +178,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
 
     mutating func prepareForOfflineCache() {
         promptSuggestion = nil
+        promptReplyAtMs = nil
         workLog = nil
         canResumeChat = false
         sentFilePreviews = nil
@@ -194,6 +195,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
     var usage: NativeUsage?
     var reportedContext: NativeContextWindow?
     var promptSuggestion: NativePromptSuggestion?
+    var promptReplyAtMs: UInt64?
     var workLog: [String: NativeWorkDetail]?
     // This address is for an eligible source. The dictionary belongs to
     // user rows in this destination, including messages still in the queue.
@@ -248,6 +250,7 @@ struct NativeAgent: Codable, Equatable, Sendable, Identifiable {
         case reportedContext = "context_window", savedImages = "saved_images"
         case workLog = "work_log"
         case promptSuggestion = "prompt_suggestion"
+        case promptReplyAtMs = "prompt_reply_at_ms"
         case chatReference = "chat_reference", chatReferences = "chat_references"
         case sentFilePreviews = "sent_file_previews"
         case graphHidden = "graph_hidden", retirementBlocker = "retirement_blocker"

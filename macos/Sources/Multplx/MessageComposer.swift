@@ -132,7 +132,8 @@ struct MessageComposer: View {
     var recipient: NativeAgent? = nil
     var sideChat: NativeAgent?
     var compact = false
-    var providerPrediction: NativePromptSuggestion?
+    var threadSuggestions: ThreadSuggestions?
+    @State private var expiredOffer: ComposerPromptSuggestion.Execution?
     @State private var dismissedPrompt: ComposerPromptSuggestion.Execution?
     var canSuggest: () -> Bool = { false }
     var settingsWritable = true
@@ -435,9 +436,11 @@ struct MessageComposer: View {
         guard visible, isEnabled, settingsWritable, modelEditor == nil, !tools.open, onCancel == nil,
               reviewing == nil, !widgetPresented,
               !content.hasContent, !content.unconfirmed, !content.busy, !content.changingSettings,
-              content.error == nil, let recipient, canSuggest(),
+              content.error == nil, let recipient = recipient ?? sideChat, canSuggest(),
               let host, host.hasLiveSnapshot, let snapshot = host.snapshot,
-              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot, prediction: providerPrediction),
+              let hint = ComposerPromptSuggestion(agent: recipient, snapshot: snapshot,
+                  prediction: ThreadSuggestions.Key(recipient, snapshot: snapshot).flatMap { threadSuggestions?.values[$0] }),
+              threadSuggestions?.isDismissed(hint) != true, expiredOffer != ComposerPromptSuggestion.Execution(hint.target),
               dismissedPrompt != ComposerPromptSuggestion.Execution(hint.target), canSend(hint.text, []) else { return nil }
         return hint
     }
@@ -464,9 +467,19 @@ struct MessageComposer: View {
                           onCompletion: { tools.handle($0, select: select) },
                           suggestion: rendered, consume: { insert in
                               guard host?.isReady == true, let rendered, rendered == prompt else { return false }
-                              if !insert { dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target) }
+                              if !insert {
+                                  if let threadSuggestions { threadSuggestions.dismiss(rendered) }
+                                  else { dismissedPrompt = ComposerPromptSuggestion.Execution(rendered.target) }
+                              }
                               return true
                           })
+            .task(id: rendered) {
+                guard let rendered, let deadline = rendered.expiresAt else { return }
+                do {
+                    try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.001))
+                    expiredOffer = .init(rendered.target)
+                } catch {}
+            }
             .overlay(alignment: .topLeading) {
                 if let rendered {
                     ComposerPromptHint(suggestion: rendered, size: textSize) {
@@ -1374,6 +1387,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         editor.setAccessibilityIdentifier(identifier)
         control.view = editor
         editor.delegate = context.coordinator
+        editor.observeHistory()
         editor.focusOnAppear = focusOnAppear
         editor.onAttachments = onAttachments
         editor.onSecret = onSecret
@@ -1488,8 +1502,9 @@ private struct ComposerTextInput: NSViewRepresentable {
                 window.selectPreviousKeyView(nil)
                 return true
             }
-            if command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.cancelOperation(_:)),
-               let editor = textView as? Editor, editor.handlePrompt(insert: command == #selector(NSResponder.insertTab(_:))) {
+            let accept = command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.moveRight(_:))
+            if accept || command == #selector(NSResponder.cancelOperation(_:)),
+               let editor = textView as? Editor, editor.handlePrompt(insert: accept) {
                 return true
             }
             if command == #selector(NSResponder.cancelOperation(_:)), let onEscape = parent.onEscape {
@@ -1545,8 +1560,10 @@ private struct ComposerTextInput: NSViewRepresentable {
             if let clicked {
                 guard clicked == suggestion, window.makeFirstResponder(self) else { return false }
             } else if let event = event ?? NSApp.currentEvent, event.type == .keyDown {
-                guard event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty,
-                      !event.isARepeat else { return false }
+                // macOS adds the function flag to the physical arrow keys.
+                let modifiers: NSEvent.ModifierFlags = event.keyCode == 124
+                    ? [.shift, .control, .option, .command] : [.shift, .control, .option, .command, .function]
+                guard event.modifierFlags.intersection(modifiers).isEmpty, !event.isARepeat else { return false }
             }
             guard window.firstResponder === self, coordinator.parent.consume(insert) else { return false }
             if insert {
@@ -1563,6 +1580,23 @@ private struct ComposerTextInput: NSViewRepresentable {
         // any other editor sharing this window.
         private let history = UndoManager()
         override var undoManager: UndoManager? { history }
+
+        func observeHistory() {
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(historyChanged(_:)),
+                                                       name: name, object: history)
+            }
+        }
+
+        // AppKit can undo a rendered insertion without notifying the text
+        // delegate when we use a private undo manager. Keep the retained
+        // draft in sync so a cleared field can offer the same hint again.
+        @objc private func historyChanged(_ notification: Notification) {
+            guard isEditable, !hasMarkedText(), window?.firstResponder === self,
+                  let coordinator = delegate as? Coordinator, coordinator.parent.text != string else { return }
+            didChangeText()
+        }
+
         var focusOnAppear = false
         var onStop: (() -> Void)?
 

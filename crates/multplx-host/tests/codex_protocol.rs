@@ -287,6 +287,46 @@ fn cancel_before_login_response_and_deny_stale_or_untrusted_url() {
 }
 
 #[test]
+fn global_marketplace_warning_does_not_pause_new_or_resumed_turns() {
+    for (mut peer, method) in [
+        (Peer::new(config()), "thread/start"),
+        (Peer::resume(), "thread/resume"),
+    ] {
+        peer.until("account/read");
+        let before = peer.events.clone();
+        let warning =
+            json!({"threadId":null,"message":"Could not update marketplace: git ls-remote failed"});
+        peer.notify("warning", warning.clone()).unwrap();
+        assert!(peer.events == before);
+        assert_eq!(peer.method(), "account/read");
+        peer.until(method);
+        peer.notify("warning", warning).unwrap();
+        peer.result(defaults(method, true)).unwrap();
+        if method == "thread/resume" {
+            peer.until("thread/backgroundTerminals/list");
+            peer.result(empty()).unwrap();
+        }
+        peer.apply(start()).unwrap();
+        assert_eq!(peer.method(), "turn/start");
+    }
+}
+
+#[test]
+fn global_warning_exception_does_not_accept_foreign_or_unowned_activity() {
+    for (method, params) in [
+        ("warning", json!({"threadId":"other","message":"foreign"})),
+        (
+            "warning",
+            json!({"threadId":null,"message":"extra","turnId":"t"}),
+        ),
+        ("turn/started", json!({"threadId":null,"turn":{"id":"t"}})),
+        ("error", json!({"threadId":null,"message":"failed"})),
+    ] {
+        assert_eq!(Peer::active().notify(method, params), Err(Error::Stale));
+    }
+}
+
+#[test]
 fn routing_ready_after_login_is_same_owner_metadata_only() {
     let ready = json!({"authMode":"chatgpt","planType":"plus","reason":"workspaceRoutingReady"});
     let mut p = Peer::new(config());
