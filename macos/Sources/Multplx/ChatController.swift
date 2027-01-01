@@ -10,11 +10,13 @@ enum ChatHarness: String, CaseIterable, Identifiable, Codable, Sendable {
 enum ChatFailure: LocalizedError {
     case unavailable(String)
     case uncertain(String)
+    case rejectedImport(String)
     case attachment(UUID, String, supportedBy: String? = nil)
 
     var errorDescription: String? {
         switch self {
-        case .unavailable(let reason), .uncertain(let reason), .attachment(_, let reason, _): reason
+        case .unavailable(let reason), .uncertain(let reason), .rejectedImport(let reason),
+             .attachment(_, let reason, _): reason
         }
     }
 

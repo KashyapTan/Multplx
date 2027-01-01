@@ -307,6 +307,35 @@ extension SideChatTests {
 }
 
 extension SideChatTests {
+    @Test func privateFirstQuestionSurvivesOnlyTheParentsOwnTurnEnding() {
+        let busy = ChatFixture.agent()
+        let idle = ChatFixture.agent(state: "idle", turn: nil)
+        func target(_ agent: NativeAgent, account: String = "fixture") -> ComposerPasteTarget {
+            var snapshot = ChatFixture.projection([agent])
+            snapshot.providers[0].account = account
+            return ComposerPasteTarget(target: agent.target, source: .init(agent.target, in: snapshot))
+        }
+        let paste = target(busy)
+        #expect(paste.matches(target(idle)))
+        #expect(!paste.matches(target(idle, account: "different")))
+        #expect(!paste.matches(target(ChatFixture.agent(state: "idle", revision: 3, turn: nil))))
+        #expect(!paste.matches(target(ChatFixture.agent(turn: "new turn"))))
+        #expect(!target(idle).matches(paste))
+        var handoff = idle
+        handoff.handoffID = "new handoff"
+        #expect(!paste.matches(target(handoff)))
+        let t = idle.target
+        let replacement = NativeTarget(homeID: t.homeID, ownerID: t.ownerID, epoch: t.epoch,
+                                       conversationID: t.conversationID, taskID: t.taskID, attemptID: t.attemptID,
+                                       generation: t.generation, revision: t.revision, executionID: "new execution",
+                                       sessionID: t.sessionID, turnID: nil)
+        #expect(!paste.matches(.init(target: replacement, source: target(idle).source)))
+        // Ordinary recipients and already started Side Chats keep exact target checks.
+        let direct = ComposerPasteTarget(target: busy.target, source: nil)
+        #expect(!direct.matches(.init(target: idle.target, source: nil)))
+        #expect(direct.matches(direct))
+    }
+
     @Test func handoffAndAccountChangesNeverRetargetAnUnsentQuote() async throws {
         let worker = ChatFixture.agent("worker")
         let before = ChatFixture.projection([ChatFixture.agent(), worker])

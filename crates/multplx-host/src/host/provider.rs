@@ -885,6 +885,35 @@ impl Host {
         Ok(())
     }
 
+    // A side conversation may already be running a tool in the source
+    // checkout. Only a live run on this host can vouch for its process tree.
+    fn checkout_borrowers(&self, state: &State, target: &Target) -> Vec<ProcessProof> {
+        self.runs
+            .values()
+            .filter_map(|run| {
+                let side = &run.target;
+                if !side.is_side_chat()
+                    || side.turn_id.is_none()
+                    || state.side_source(side).ok()?.agent.target != *target
+                {
+                    return None;
+                }
+                let chat = &state.chats[&side.conversation_id];
+                let active = chat.execution.as_ref()?;
+                if chat.agent.archived
+                    || chat.queue.paused()
+                    || !active.submitted
+                    || active.lost.is_some()
+                    || active.terminal.is_some()
+                    || active.failure.is_some()
+                {
+                    return None;
+                }
+                active.proof.clone()
+            })
+            .collect()
+    }
+
     fn dispatch(&mut self) -> Result<(), Fault> {
         self.schedule = false;
         self.recheck()?;
@@ -947,6 +976,7 @@ impl Host {
             .and_then(|pin| next.projects.pin_review(&target, pin));
         let mut projects = next.projects.clone();
         let scope = bridge::Scope::new(&next.chats[&target.conversation_id]);
+        let borrowers = self.checkout_borrowers(&next, &target);
         let home = self.home.clone();
         self.store.commit(next)?;
         let readers = self.suggestions.reclaim_checkout(&target.conversation_id);
@@ -954,7 +984,7 @@ impl Host {
         thread::spawn(move || {
             readers.wait();
             let result = review
-                .and_then(|()| projects.prepare(&target))
+                .and_then(|()| projects.prepare_with_side_chats(&target, &borrowers))
                 .map(|_| projects);
             // Catalog failure must never prevent an ordinary conversation.
             let access = result

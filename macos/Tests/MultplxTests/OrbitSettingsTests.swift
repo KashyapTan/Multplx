@@ -296,6 +296,8 @@ struct OrbitSettingsTests {
         await peer.pauseLaunch("first", canReduce: true)
         let earlier = try await review()
         #expect(earlier.reductionOnly)
+        #expect(earlier.restriction?.contains("You can lower access") == true)
+        #expect(earlier.restriction?.contains("Resume queue") == true)
         #expect(earlier.permits(choice, permission: .workspaceEdit, host: host))
         await peer.simulate(.switchedAccount)
         await host.refresh()

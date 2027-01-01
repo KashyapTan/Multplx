@@ -63,8 +63,20 @@ struct ComposerBackdrop: View {
 
 /// State follows the original recipient when switching chats during an operation.
 @Observable final class MessageDraft {
-    var text = "" { didSet { isWidgetDraft = false; changed?() } }
-    var attachments: [ChatAttachment] = [] { didSet { checkAttachmentError(); changed?() } }
+    var text = "" {
+        didSet {
+            isWidgetDraft = false
+            if oldValue != text { clearImportWarning() }
+            changed?()
+        }
+    }
+    var attachments: [ChatAttachment] = [] {
+        didSet {
+            clearImportWarning()
+            checkAttachmentError()
+            changed?()
+        }
+    }
     var chatReferences: [ChatReference] = [] { didSet { changed?() } }
     var secretReferences: [ComposerSecretReference] = [] { didSet { changed?() } }
     var submissionText: String { ComposerSecretReference.message(text, references: secretReferences) }
@@ -82,6 +94,17 @@ struct ComposerBackdrop: View {
 
     func showSendError(_ error: Error) {
         failure = (error as? ChatFailure) ?? .unavailable(error.localizedDescription)
+    }
+
+    // Rejected files never became chips. Describe the failed import only
+    // until the next edit, independently of errors about a retained file.
+    func showImportWarnings(_ failures: [String]) {
+        guard let first = failures.first else { return }
+        failure = .rejectedImport(failures.count == 1 ? first : "\(failures.count) attachments couldn’t be added. \(first)")
+    }
+
+    private func clearImportWarning() {
+        if case .rejectedImport = failure { failure = nil }
     }
 
     func checkAttachmentError(provider: String? = nil) {
@@ -149,6 +172,23 @@ struct ComposerStop {
     let perform: () -> Void
 }
 
+struct ComposerPasteTarget {
+    let target: NativeTarget?
+    let source: SideChats.Source?
+
+    func matches(_ current: Self) -> Bool {
+        guard source == current.source else { return false }
+        if target == current.target { return true }
+        // An unsent first Side Chat question belongs to the source, not
+        // the parent's live turn. Settlement clears only its turn ID.
+        // Keep the execution, provider session and host fences intact.
+        guard source != nil, let old = target, let next = current.target,
+              old.turnID != nil, next.turnID == nil else { return false }
+        return ChatActionScope(old) == ChatActionScope(next) &&
+            old.executionID == next.executionID && old.sessionID == next.sessionID
+    }
+}
+
 struct MessageComposer: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
@@ -169,6 +209,7 @@ struct MessageComposer: View {
     var retainedDraft: MessageDraft? = nil
     var recipient: NativeAgent? = nil
     var sideChat: NativeAgent?
+    var sideDraftSource: SideChats.Source? = nil
     var compact = false
     var threadSuggestions: ThreadSuggestions?
     @State private var expiredOffer: ComposerPromptSuggestion.Execution?
@@ -598,11 +639,11 @@ struct MessageComposer: View {
         let draft: ObjectIdentifier
         let originalText: String
         var version: UUID?
-        let target: NativeTarget?
+        let target: ComposerPasteTarget
         let scope: WidgetSecretScope?
 
         init(paste: ComposerSecretPaste, range: NSRange, draft: MessageDraft,
-             target: NativeTarget?, scope: WidgetSecretScope?) {
+             target: ComposerPasteTarget, scope: WidgetSecretScope?) {
             self.paste = paste
             self.range = range
             self.draft = ObjectIdentifier(draft)
@@ -611,6 +652,10 @@ struct MessageComposer: View {
             self.target = target
             self.scope = scope
         }
+    }
+
+    private var pasteTarget: ComposerPasteTarget {
+        ComposerPasteTarget(target: (recipient ?? sideChat)?.target, source: sideDraftSource)
     }
 
     private var secretScope: WidgetSecretScope? {
@@ -632,14 +677,14 @@ struct MessageComposer: View {
         tools.update(nil)
         content.error = nil
         reviewing = PrivatePaste(paste: paste, range: range, draft: content,
-                                 target: (recipient ?? sideChat)?.target, scope: secretScope)
+                                 target: pasteTarget, scope: secretScope)
     }
 
     private func isCurrent(_ request: PrivatePaste) -> Bool {
         reviewing?.id == request.id && isEnabled && visible && !busy && !content.unconfirmed
             && request.draft == ObjectIdentifier(content) && request.version == content.archiveVersion
             && request.originalText == content.text
-            && request.target == (recipient ?? sideChat)?.target && request.scope == secretScope
+            && request.target.matches(pasteTarget) && request.scope == secretScope
             && editorControl.view?.isEditable == true && editorControl.view?.string == content.text
             && Range(request.range, in: content.text) != nil
     }
@@ -862,9 +907,7 @@ struct MessageComposer: View {
                     }
                 }
             }
-            if let first = failures.first {
-                content.error = failures.count == 1 ? first : "\(failures.count) attachments couldn’t be added. \(first)"
-            }
+            content.showImportWarnings(failures)
             content.importing = false
         }
     }
@@ -1447,6 +1490,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let editor = scroll.documentView as? Editor else { return }
+        let newWidgetDraft = isWidgetDraft && !context.coordinator.parent.isWidgetDraft
         context.coordinator.parent = self
         if draftOwner?.chatEditor !== editor { draftOwner?.chatEditor = editor }
         editor.onAttachments = onAttachments
@@ -1468,6 +1512,7 @@ private struct ComposerTextInput: NSViewRepresentable {
         if editor.string != text {
             editor.replaceDraft(with: text, widget: isWidgetDraft)
         }
+        if newWidgetDraft { editor.focusApprovedDraft() }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
             DispatchQueue.main.async { [weak editor] in
@@ -1629,6 +1674,35 @@ private struct ComposerTextInput: NSViewRepresentable {
         // any other editor sharing this window.
         private let history = UndoManager()
         override var undoManager: UndoManager? { history }
+
+        // The proposing web view is normally the previous first responder.
+        // Transfer keyboard edits only to the visible recipient, after its
+        // review sheet has finished restoring the old responder.
+        func focusApprovedDraft() {
+            guard isEditable, let window, !isHiddenOrHasHiddenAncestor else { return }
+            if window.attachedSheet != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(reviewEnded(_:)),
+                                                       name: NSWindow.didEndSheetNotification, object: window)
+            } else {
+                focusIfStillApproved(in: window)
+            }
+        }
+
+        @objc private func reviewEnded(_ note: Notification) {
+            guard let parent = note.object as? NSWindow else { return }
+            NotificationCenter.default.removeObserver(self, name: note.name, object: parent)
+            focusIfStillApproved(in: parent)
+        }
+
+        private func focusIfStillApproved(in parent: NSWindow) {
+            DispatchQueue.main.async { [weak self, weak parent] in
+                guard let self, let parent, window === parent, parent.attachedSheet == nil,
+                      isEditable, !isHiddenOrHasHiddenAncestor, !hasMarkedText(),
+                      let coordinator = delegate as? Coordinator, coordinator.parent.isWidgetDraft,
+                      coordinator.parent.text == string else { return }
+                parent.makeFirstResponder(self)
+            }
+        }
 
         // An external replacement can invalidate every range in AppKit's
         // undo stack. Ordinary edits already match the binding and keep it.

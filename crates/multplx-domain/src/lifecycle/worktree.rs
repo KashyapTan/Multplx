@@ -1064,6 +1064,17 @@ impl Store {
         token: &AllocationBinding,
         owner_home: &Path,
     ) -> Result<()> {
+        self.verify_launch_with_borrowers(token, owner_home, |_| false)
+    }
+
+    /// Only the current owner resuming an existing checkout may vouch for
+    /// every observed PID. Acquisition, transfer and cleanup remain exclusive.
+    pub fn verify_launch_with_borrowers(
+        &self,
+        token: &AllocationBinding,
+        owner_home: &Path,
+        verify: impl FnOnce(&[u32]) -> bool,
+    ) -> Result<()> {
         let current = self.token(token)?;
         if current.owner_home != super::home_seed::resolved(owner_home)
             || current.state != State::Active
@@ -1074,7 +1085,7 @@ impl Store {
             );
         }
         self.verify_worktree(&current, false)?;
-        occupants(Path::new(&token.path))
+        occupants_except(Path::new(&token.path), verify)
     }
 
     /// Explicit same-task implementation handoff. Persistence still forbids
@@ -1314,20 +1325,63 @@ impl Store {
 }
 
 pub(super) fn occupants(path: &Path) -> Result<()> {
+    occupants_except(path, |_| false)
+}
+
+fn occupants_except(path: &Path, verify: impl FnOnce(&[u32]) -> bool) -> Result<()> {
     let output = command_output(
         Command::new(if cfg!(target_os = "macos") {
             "/usr/sbin/lsof"
         } else {
             "lsof"
         })
-        .args(["-nP", "-t", "+D"])
+        // Terse output normally suppresses warnings. A partial directory
+        // scan must never be treated as proof of exclusive use.
+        .args(["-nP", "-t", "+w", "+D"])
         .arg(path),
     )
     .map_err(|e| format!("occupant liveness unknown; retained: {e}"))?;
     if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
         return Ok(());
     }
+    // With +D, lsof can exit 1 while listing the matching PIDs when
+    // some files in the tree have no open descriptors (notably on macOS).
+    if matches!(output.status.code(), Some(0 | 1))
+        && output.stderr.is_empty()
+        && let Some(pids) = occupant_ids(&output.stdout)
+        && verify(&pids)
+    {
+        return Ok(());
+    }
     Err("worktree occupants present or liveness unknown; retained".into())
+}
+
+fn occupant_ids(output: &[u8]) -> Option<Vec<u32>> {
+    let rows = std::str::from_utf8(output).ok()?.strip_suffix('\n')?;
+    rows.split('\n')
+        .map(|row| {
+            let pid = row.parse::<u32>().ok()?;
+            (pid > 1 && row == pid.to_string()).then_some(pid)
+        })
+        .collect()
+}
+
+#[test]
+fn incomplete_or_ambiguous_occupant_lists_never_reach_the_owner() {
+    assert_eq!(occupant_ids(b"211\n318\n"), Some(vec![211, 318]));
+    for raw in [
+        "",
+        "\n",
+        "1\n",
+        "0\n",
+        "2\n32",
+        "2\n\n3\n",
+        "7\n?\n",
+        " 32\n",
+        "4294967296\n",
+    ] {
+        assert_eq!(occupant_ids(raw.as_bytes()), None);
+    }
 }
 
 /// Probe the installed Git's actual option surface without requiring or
