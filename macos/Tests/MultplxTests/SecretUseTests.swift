@@ -113,6 +113,21 @@ extension SecretEntryField {
         #expect(await f.peer.calls.isEmpty)
     }
 
+    @Test func matchingDelegatesUseTheirChatLabelsOnlyForDisplay() async throws {
+        let fixture = try await SecretUseFixture(child: true)
+        let decision = try await fixture.decision()
+        var display = try #require(fixture.host.snapshot)
+        display.agents.append(NativeAgent(target: AgentFixture.target("chat-1234"), name: "Delegate",
+                                          role: "implementer", provider: "two", state: "idle", parentID: "main"))
+        let snapshot = try PortfolioSnapshot(native: display, home: AgentFixture.home)
+        #expect(decision.ticket.threadTitle(in: snapshot) == "Delegate · hild")
+        display.agents.removeAll { $0.target == decision.ticket.request.target }
+        let stale = try PortfolioSnapshot(native: display, home: AgentFixture.home)
+        #expect(decision.ticket.threadTitle(in: stale) == nil)
+        #expect(decision.ticket.requester.name == "Delegate")
+        #expect(await fixture.peer.calls.isEmpty)
+    }
+
     @Test func reviewDeadlineUsesTheOriginalHostExpiryAcrossReopens() async throws {
         let f = try await SecretUseFixture()
         await f.peer.changePhase("pending", lifetime: 32_125)

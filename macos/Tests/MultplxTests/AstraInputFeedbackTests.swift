@@ -36,6 +36,53 @@ struct AstraInputFeedbackTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func iconTabStopHasItsOwnKeyboardCue(_ dark: Bool) async throws {
+        let input = AstraInputMode()
+        let view = HostedView(
+            HStack(spacing: 12) {
+                AstraIconButton("Alerts", icon: "bell", minimumTarget: 36) {}
+                AstraIconButton("Quit", icon: "power", minimumTarget: 36) {}
+            }
+                .frame(width: 108, height: 48)
+                .background(dark ? Color.black : Color.white)
+                .environment(input)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.accessibilityEnabled, true),
+            width: 108, height: 48)
+        defer { view.close() }
+        view.window.simulatesKeyWindow = true
+        view.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.host.layoutSubtreeIfNeeded()
+        view.window.selectNextKeyView(nil)
+        let first = try #require(view.window.firstResponder as? NSView)
+        try #require(first.isDescendant(of: view.host))
+        func hasCue(at offset: CGFloat) -> Bool {
+            let host = view.host
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let x = Int(offset * CGFloat(rep.pixelsWide) / host.bounds.width)
+            guard let color = rep.colorAt(x: x, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else { return false }
+            return abs(color.redComponent - color.blueComponent) < 0.08
+                && (dark ? color.redComponent : 1 - color.redComponent) > 0.4
+        }
+        // AppKit may already have focused the first icon when the window
+        // was laid out. Check the actual responder on both sides of Tab.
+        let edge = first.convert(first.bounds, to: view.host).minX + 1
+        let other: CGFloat = edge < view.host.bounds.midX ? 61 : 13
+        try await view.wait(for: "neutral cue on only the focused icon") { hasCue(at: edge) && !hasCue(at: other) }
+        view.window.selectNextKeyView(nil)
+        let responder = try #require(view.window.firstResponder as? NSView)
+        try #require(responder !== first)
+        try #require(responder.convert(responder.bounds, to: view.host).minX + 1 == other)
+        try await view.wait(for: "Tab moves the cue") { hasCue(at: other) && !hasCue(at: edge) }
+        input.observe(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: view.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        try await view.wait(for: "pointer removes the cue") { !hasCue(at: 61) && !hasCue(at: 13) }
+        #expect(view.window.firstResponder === responder)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func focusFollowsKeyboardWithoutStealingTheClick(_ dark: Bool, _ toolbar: Bool) async throws {
         var presses = 0

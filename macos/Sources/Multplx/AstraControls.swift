@@ -90,6 +90,7 @@ struct AstraIconButton: View {
     let help: String?
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
+    @FocusState private var iconFocused: Bool
 
     init(_ title: String, icon: String, size: CGFloat = 16, minimumTarget: CGFloat = 24,
          targetWidth: CGFloat? = nil, selected: Bool = false, role: ButtonRole? = nil, help: String? = nil, action: @escaping () -> Void) {
@@ -114,7 +115,8 @@ struct AstraIconButton: View {
         .astraButtonStyle(.plain)
         .astraSelection(selected)
         .astraRenderTrace(.icon)
-        .focusable(enabled).astraKeyboardFocus()
+        .focusable(enabled).focused($iconFocused)
+        .astraKeyboardFocus(controlFocused: iconFocused)
         .onKeyPress(keys: [.space, .return], phases: .down) { press in
             guard enabled, press.modifiers.isEmpty else { return .ignored }
             action()

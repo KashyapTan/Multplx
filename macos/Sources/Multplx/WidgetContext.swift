@@ -12,6 +12,16 @@ import SwiftUI
     let expanded: Bool
     var compact: Bool { collapsed || size.width < 194 || size.height < 94 }
 
+    // Resolve collisions across the session, before a widget filters its rows.
+    // Join once by exact target so a stale widget cannot label another attempt.
+    var distinctThreadTitles: [NativeTarget: String] {
+        snapshot.tasks.reduce(into: [:]) { titles, task in
+            if task.threadSuffix != nil, let target = task.nativeTarget {
+                titles[target] = task.threadTitle
+            }
+        }
+    }
+
     struct Inspector {
         let style: WidgetInspectorStyle
         let content: @MainActor (@escaping () -> Void) -> AnyView

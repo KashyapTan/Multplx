@@ -222,6 +222,9 @@ struct StatusPanel: View {
             AstraIconButton("Quit Multplx", icon: "power", size: 20) { confirmQuit = true }
         }
         .astraButtonStyle(.plain)
+        // Use the custom keyboard cue in the panel's fixed action bar.
+        // The scrolling task list must retain its native accessibility tree.
+        .focusEffectDisabled()
     }
 
     @ViewBuilder
@@ -264,7 +267,7 @@ struct StatusPanel: View {
             .accessibilityIdentifier("status-attention-\(item.id)")
         }
         ForEach(StatusScope.attention.tasks(in: snapshot)) { task in
-            StatusRow(title: task.title, detail: task.summary.map { task.statusLabel + " · " + $0 } ?? task.statusLabel,
+            StatusRow(title: task.threadTitle, detail: task.summary.map { task.statusLabel + " · " + $0 } ?? task.statusLabel,
                       icon: "circle-alert", expanded: inWorkspace) {
                 reveal(.tasks, task: task.id)
             }.accessibilityIdentifier("status-recovery-\(task.id)")
@@ -277,7 +280,7 @@ struct StatusPanel: View {
         let tasks = tasks(in: scope)
         if tasks.isEmpty { empty(scope == .active ? "No active tasks" : "No completed tasks") }
         ForEach(tasks) { task in
-            StatusRow(title: task.title, detail: "\(task.project.displayName) · \(task.statusLabel)",
+            StatusRow(title: task.threadTitle, detail: "\(task.project.displayName) · \(task.statusLabel)",
                       icon: scope == .active ? "circle-dashed" : "circle-check", expanded: inWorkspace) {
                 reveal(.tasks, task: task.id)
             }
@@ -301,7 +304,7 @@ private struct StatusRow: View {
             HStack(spacing: 10) {
                 AstraIcon(icon)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: title).lineLimit(expanded ? 2 : 1)
+                    Text(verbatim: title).lineLimit(expanded ? 2 : 1).truncationMode(.middle)
                     if let detail {
                         Text(verbatim: detail).font(.astra(size: expanded ? 14 : 12))
                             .foregroundStyle(AstraStyle.muted).lineLimit(3)

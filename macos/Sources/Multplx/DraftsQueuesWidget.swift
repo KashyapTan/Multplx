@@ -138,10 +138,12 @@ struct DraftsQueuesRow: Identifiable {
                     if let problem { Text(problem).foregroundStyle(.orange) }
                     if loading { Text("Checking drafts…").foregroundStyle(.secondary) }
                     else if rows.isEmpty { Text("No drafts or queued messages").foregroundStyle(.secondary) }
+                    let titles = context.distinctThreadTitles
                     ForEach(rows) { row in
+                        let title = titles[row.target] ?? row.name
                         Button { open(row) } label: {
                             VStack(alignment: .leading, spacing: context.compact ? 2 : 5) {
-                                Text(verbatim: row.name).fontWeight(.medium).lineLimit(2)
+                                Text(verbatim: title).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
                                 if row.drafts > 0 {
                                     HStack(spacing: 6) {
                                         WidgetSymbol(.draft, label: "Unsent draft")
@@ -165,8 +167,8 @@ struct DraftsQueuesRow: Identifiable {
                             .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading).contentShape(Rectangle())
                         }
                         .disabled(context.stale)
-                        .help(Text(verbatim: "\(row.name)\n\(row.detail)\nOpen the chat to review pending messages."))
-                        .accessibilityLabel(Text(verbatim: row.name))
+                        .help(Text(verbatim: "\(title)\n\(row.detail)\nOpen the chat to review pending messages."))
+                        .accessibilityLabel(Text(verbatim: title))
                         .accessibilityValue(Text(verbatim: row.detail))
                         .accessibilityHint("Open this chat to review drafts or manage pending messages")
                     }

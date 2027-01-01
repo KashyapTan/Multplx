@@ -16,7 +16,7 @@ struct TaskFilter: Equatable, Sendable {
         if task.nativeAgent?.graphHidden == true, "Hidden from graph".localizedCaseInsensitiveContains(term) {
             return true
         }
-        let fields = [task.title, task.taskID, task.project.name, task.role, task.statusLabel, task.boardStatus.label,
+        let fields = [task.threadTitle, task.taskID, task.project.name, task.role, task.statusLabel, task.boardStatus.label,
                       task.summary ?? "", task.latestChange ?? "", task.requestedModel ?? "",
                       task.actualModel ?? "", task.provider ?? "", task.nativeTarget?.conversationID ?? ""]
         return (fields + task.project.groupNames).contains { $0.localizedCaseInsensitiveContains(term) }

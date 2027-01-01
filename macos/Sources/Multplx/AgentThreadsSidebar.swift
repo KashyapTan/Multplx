@@ -70,7 +70,7 @@ struct AgentThreadNavigation {
     var search: String { searching ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
 
     func matches(_ row: AgentThreads.Row) -> Bool {
-        search.isEmpty || [row.node.title, row.agent.name, row.agent.id, row.roleDescription, row.node.statusLabel,
+        search.isEmpty || [row.recipient, row.agent.name, row.agent.id, row.roleDescription, row.node.statusLabel,
                            row.node.task?.project.displayName ?? ""].contains { $0.localizedStandardContains(search) }
     }
 

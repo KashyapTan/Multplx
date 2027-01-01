@@ -34,15 +34,41 @@ struct AgentThreadsTests {
         #expect(tree[1].node.graphHidden)
         #expect(tree[2].continuing == IndexSet(integer: 0))
         #expect(tree[3].node.isHistorical)
+        // The reviewer under Launch and the direct sibling have the same title
+        // and task ID. Only their conversation IDs identify them in this session.
+        #expect(tree[2].agent.target.taskID == tree[3].agent.target.taskID)
+        #expect(tree[2].recipient == "Details · leaf")
+        #expect(tree[3].recipient == "Details · ther")
+        #expect(tree[2].node.task?.cardTitle == tree[2].recipient)
+        #expect(tree[3].node.task?.cardTitle == tree[3].recipient)
         #expect(tree.map(\.status) == [.waiting, .waiting, .needsMe, .done])
         var filter = AgentThreadNavigation()
         filter.searching = true
         filter.query = "  details  "
         #expect(tree.filter(filter.matches).map(\.agent.id) == ["leaf", "other"])
+        filter.query = "Details · ther"
+        #expect(tree.filter(filter.matches).map(\.agent.id) == ["other"])
         filter.query = "SHOP"
         #expect(tree.filter(filter.matches).map(\.agent.id) == ["leaf"])
         filter.searching = false
         #expect(tree.filter(filter.matches).count == 4)
+    }
+
+    @Test func workerTitlesCanCollideWithTheMainChatAndIndividualThreads() throws {
+        var state = AgentFixture.snapshot()
+        let coordinator = NativeAgent(target: AgentFixture.target("chat-935f"), name: "Orchestrator",
+                                      role: "coordinator", provider: "codex", state: "busy", parentID: "main")
+        let worker = NativeAgent(target: AgentFixture.target("chat-81864"), name: "Bridge",
+                                 role: "researcher", provider: "codex", state: "idle", parentID: coordinator.id)
+        let individual = AgentFixture.sidebarThread(21864, title: "Bridge")
+        state.agents = [state.agents[0], coordinator, worker, individual]
+        state.questions = []
+        state.evidence = []
+        let titles = try Dictionary(uniqueKeysWithValues: rows(state).map { ($0.agent.id, $0.recipient) })
+        #expect(titles["main"] == "Orchestrator")
+        #expect(titles[coordinator.id] == "Orchestrator · 935f")
+        #expect(titles[worker.id] == "Bridge · 81864")
+        #expect(titles[individual.id] == "Bridge · 21864")
     }
 
     @Test func individualThreadsAreSearchablePeersWithNoTreeGuides() throws {
@@ -117,6 +143,12 @@ struct AgentThreadsTests {
             return
         }
         #expect(match.agent.target == second.target && match.recipient == title + " · 22345")
+        navigation.query = match.recipient
+        #expect(original.filter(navigation.matches).map(\.agent.target) == [second.target])
+        let board = TaskFilter(project: "shop", search: match.recipient)
+        #expect(snapshot.tasks.filter { board.matches($0) }.map(\.nativeTarget) == [second.target])
+        let selectedTask = try #require(match.node.task)
+        #expect(!TaskFilter(project: "other", search: match.recipient).matches(selectedTask))
 
         state = AgentFixture.snapshot()
         let working = AgentFixture.sidebarThread(722345, state: "busy", turn: "next", title: title)

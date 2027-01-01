@@ -1,8 +1,38 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Multplx
 
 struct ProjectsWidgetTests {
+    @MainActor @Test func projectLinksDistinguishThreadsAndOpenTheRightTask() async throws {
+        var state = AgentFixture.snapshot()
+        let first = AgentFixture.sidebarThread(1234, title: "New conversation")
+        let second = AgentFixture.sidebarThread(5678, title: "New conversation")
+        state.agents = [state.agents[0], first, second]
+        state.agents[0].projectID = "shop"
+        state.questions = []
+        let host = NativeHostStore(home: AgentFixture.home, transport: ChatPeer(state))
+        await host.refresh()
+        let workspace = Workspace(demo: false, host: host)
+        let snapshot = try #require(workspace.store.snapshot)
+        var detail: WidgetContext.Inspector?
+        let context = WidgetContext(workspace: workspace, snapshot: snapshot, size: CGSize(width: 272, height: 204),
+                                    collapsed: false, stale: false) { detail = $0 }
+        let view = HostedView(ProjectsWidget(context: context).environment(\.accessibilityEnabled, true))
+        defer { view.close() }
+        try await view.pressWidget("Shop")
+        let inspector = try #require(detail)
+        let project = HostedView(inspector {}.environment(\.accessibilityEnabled, true), width: 410, height: 388)
+        defer { project.close() }
+        try await project.wait(for: "project links") {
+            project.widgetElements().filter { $0.label.hasPrefix("Open New conversation") }.count == 2
+        }
+        let links = project.widgetElements().map(\.label)
+        #expect(links.contains("Open New conversation · 1234"))
+        try await project.pressWidget("Open New conversation · 5678")
+        #expect(workspace.selected == PortfolioTask.key(for: second.target))
+    }
+
     @Test func registeredCheckoutsRemainDistinctAndDefaultNeverMovesWork() throws {
         var host = AgentFixture.snapshot()
         host.projects.append(NativeProject(id: "two", name: "Shop", path: "/fixture/two"))

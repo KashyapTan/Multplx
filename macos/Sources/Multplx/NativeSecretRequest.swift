@@ -38,8 +38,7 @@ struct SecretUseTicket: Identifiable, Equatable, Sendable, WidgetSecretRedacted 
     // A display suffix can change as chats appear. Never store it in the
     // permission, the principal or the requester's identity.
     func threadTitle(in snapshot: PortfolioSnapshot?) -> String? {
-        guard request.target.isWorkerThread,
-              let suffix = snapshot?.tasks.first(where: { $0.nativeTarget == request.target })?.threadSuffix,
+        guard let suffix = snapshot?.tasks.first(where: { $0.nativeTarget == request.target })?.threadSuffix,
               suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
         else { return nil }
         return requester.name + " · " + suffix
